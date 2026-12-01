@@ -20,6 +20,7 @@ jobs:
           unzip Xiaomi-Air-Remote-HID-Test.zip -d /tmp/project
           cp -a /tmp/project/XiaomiAirRemote-HID-Test/. .
           rm Xiaomi-Air-Remote-HID-Test.zip
+          rm -rf .github/workflows/build.yml
 
       - name: Commit project files
         run: |
