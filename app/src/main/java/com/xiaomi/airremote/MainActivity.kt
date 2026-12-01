@@ -38,38 +38,59 @@ class MainActivity : Activity(), SensorEventListener {
     private var host: BluetoothDevice? = null
     private var registered = false
     private var serviceBound = false
-    private var airMouseEnabled = false
     private var deviceChooserShown = false
 
-    private var lastX = 0f
-    private var lastY = 0f
-    private var remainderX = 0f
-    private var remainderY = 0f
-    private var touchMoved = false
-    private var downX = 0f
-    private var downY = 0f
-    private var lastSensorTimestamp = 0L
-    private var airSensitivity = 420f
+    private var airMouseEnabled = false
+    private var touchMode = true
 
+    private lateinit var sensorManager: SensorManager
     private lateinit var status: TextView
-    private lateinit var connectionInfo: TextView
     private lateinit var connectButton: TextView
     private lateinit var airButton: TextView
+    private lateinit var touchModeButton: TextView
+    private lateinit var navModeButton: TextView
+    private lateinit var controlArea: FrameLayout
+    private lateinit var touchPad: TextView
+    private lateinit var navPad: LinearLayout
     private lateinit var sensitivityLabel: TextView
-    private lateinit var sensorManager: SensorManager
-    private lateinit var root: LinearLayout
+    private lateinit var volumeBar: SeekBar
+    private lateinit var airState: TextView
+
+    private var airSensitivity = 650f
+    private var lastSensorTimestamp = 0L
+    private var smoothX = 0f
+    private var smoothY = 0f
+
+    private var calibrationCount = 0
+    private var calibrationX = 0f
+    private var calibrationY = 0f
+    private var calibrationZ = 0f
+    private var gyroBiasX = 0f
+    private var gyroBiasY = 0f
+    private var gyroBiasZ = 0f
+
+    private var lastTouchX = 0f
+    private var lastTouchY = 0f
+    private var touchMoved = false
+    private var twoFingerGesture = false
+    private var lastTwoFingerY = 0f
+    private var touchRemainderX = 0f
+    private var touchRemainderY = 0f
+
+    private var volumeStart = 50
+    private var volumeProgress = 50
 
     private val touchSlop by lazy {
         ViewConfiguration.get(this).scaledTouchSlop
     }
 
-    private val bg = Color.rgb(16, 18, 24)
-    private val cardColor = Color.rgb(29, 33, 43)
-    private val buttonColor = Color.rgb(43, 49, 63)
-    private val accent = Color.rgb(138, 180, 248)
-    private val white = Color.rgb(245, 247, 252)
-    private val muted = Color.rgb(166, 176, 194)
-    private val green = Color.rgb(129, 201, 149)
+    private val backgroundColor = Color.rgb(14, 18, 27)
+    private val cardColor = Color.rgb(27, 35, 49)
+    private val buttonColor = Color.rgb(43, 54, 72)
+    private val accentColor = Color.rgb(101, 199, 255)
+    private val whiteColor = Color.rgb(245, 248, 255)
+    private val mutedColor = Color.rgb(160, 174, 194)
+    private val greenColor = Color.rgb(105, 210, 150)
 
     private val descriptor = byteArrayOf(
         0x05,0x01,0x09,0x02,0xA1.toByte(),0x01,
@@ -115,13 +136,13 @@ class MainActivity : Activity(), SensorEventListener {
                     runOnUiThread {
                         registered = value
                         if (value) {
-                            status.text = "HID جاهز — اختر التلفزيون"
-                            status.setTextColor(green)
+                            status.text = "HID جاهز"
+                            status.setTextColor(greenColor)
                             connectButton.text = "اختيار التلفزيون"
                             showBondedDevices()
                         } else {
                             status.text = "تسجيل HID غير مكتمل"
-                            status.setTextColor(accent)
+                            status.setTextColor(accentColor)
                         }
                     }
                 }
@@ -134,16 +155,15 @@ class MainActivity : Activity(), SensorEventListener {
                         when (state) {
                             BluetoothProfile.STATE_CONNECTED -> {
                                 host = device
-                                status.text = "متصل"
-                                status.setTextColor(green)
-                                connectionInfo.text = deviceName(device)
-                                connectButton.text = "متصل بالتلفزيون"
+                                status.text = "متصل بالتلفزيون"
+                                status.setTextColor(greenColor)
+                                connectButton.text = deviceName(device)
                                 show("تم اتصال Bluetooth")
                             }
 
                             BluetoothProfile.STATE_CONNECTING -> {
                                 status.text = "جارٍ الاتصال..."
-                                status.setTextColor(accent)
+                                status.setTextColor(accentColor)
                             }
 
                             BluetoothProfile.STATE_DISCONNECTED -> {
@@ -151,8 +171,8 @@ class MainActivity : Activity(), SensorEventListener {
                                     host = null
                                 }
                                 status.text = "غير متصل"
-                                status.setTextColor(accent)
-                                connectionInfo.text = "Xiaomi Mi Box"
+                                status.setTextColor(mutedColor)
+                                connectButton.text = "الاتصال بالتلفزيون"
                             }
                         }
                     }
@@ -171,7 +191,7 @@ class MainActivity : Activity(), SensorEventListener {
             if (!registered) {
                 hidService?.startRegistration(descriptor)
             } else {
-                status.text = "HID جاهز — اختر التلفزيون"
+                status.text = "HID جاهز"
                 showBondedDevices()
             }
         }
@@ -182,14 +202,12 @@ class MainActivity : Activity(), SensorEventListener {
             registered = false
             host = null
             status.text = "انقطع اتصال الخدمة"
-            status.setTextColor(accent)
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        sensorManager =
-            getSystemService(Context.SENSOR_SERVICE) as SensorManager
+        sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
         buildInterface()
         requestBluetoothPermissions()
     }
@@ -199,7 +217,7 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun shape(
         color: Int,
-        radius: Int = 20,
+        radius: Int = 18,
         stroke: Int = 0
     ): GradientDrawable {
         return GradientDrawable().apply {
@@ -209,155 +227,251 @@ class MainActivity : Activity(), SensorEventListener {
         }
     }
 
-    private fun text(
+    private fun makeText(
         value: String,
         size: Float,
-        color: Int = white,
+        color: Int = whiteColor,
         bold: Boolean = false
-    ) = TextView(this).apply {
-        text = value
-        textSize = size
-        setTextColor(color)
-        gravity = Gravity.CENTER_VERTICAL
-        if (bold) setTypeface(null, Typeface.BOLD)
-    }
-
-    private fun space(height: Int) =
-        View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(-1, dp(height))
-        }
-
-    private fun card() = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(dp(16), dp(16), dp(16), dp(16))
-        background = shape(cardColor, 24)
-        layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
-            bottomMargin = dp(14)
-        }
-    }
-
-    private fun sectionTitle(value: String) {
-        val title = text(value, 14f, muted, true)
-        title.setPadding(dp(4), dp(8), dp(4), dp(10))
-        root.addView(title)
-    }
-
-    private fun action(
-        value: String,
-        size: Float = 17f,
-        onAction: () -> Unit
     ): TextView {
         return TextView(this).apply {
             text = value
             textSize = size
-            setTextColor(white)
+            setTextColor(color)
             gravity = Gravity.CENTER
-            typeface = Typeface.DEFAULT_BOLD
-            background = shape(buttonColor, 18)
+            if (bold) setTypeface(null, Typeface.BOLD)
+        }
+    }
+
+    private fun makeButton(
+        value: String,
+        onClick: () -> Unit
+    ): TextView {
+        return makeText(value, 14f, whiteColor, true).apply {
+            background = shape(buttonColor, 14)
             isClickable = true
             isFocusable = true
-            setOnClickListener { onAction() }
+            setOnClickListener { onClick() }
         }
     }
 
-    private fun row() = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER
+    private fun horizontalRow(): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
     }
 
-    private fun addButtonRow(
+    private fun weightedButton(
         parent: LinearLayout,
-        items: List<Pair<String, () -> Unit>>,
-        height: Int = 54
-    ) {
-        val line = row()
-        items.forEach { item ->
-            val view = action(item.first, 16f, item.second)
-            line.addView(
-                view,
-                LinearLayout.LayoutParams(0, dp(height), 1f).apply {
-                    setMargins(dp(4), dp(4), dp(4), dp(4))
-                }
-            )
-        }
-        parent.addView(line)
+        value: String,
+        weight: Float = 1f,
+        onClick: () -> Unit
+    ): TextView {
+        val button = makeButton(value, onClick)
+        parent.addView(
+            button,
+            LinearLayout.LayoutParams(0, -1, weight).apply {
+                setMargins(dp(3), dp(3), dp(3), dp(3))
+            }
+        )
+        return button
     }
 
     private fun buildInterface() {
-        root = LinearLayout(this).apply {
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(22), dp(18), dp(28))
-            setBackgroundColor(bg)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setBackgroundColor(backgroundColor)
         }
 
-        val scroll = ScrollView(this).apply {
-            clipToPadding = false
-            isFillViewport = true
-            addView(root)
-        }
+        // Header
+        val header = horizontalRow()
+        header.gravity = Gravity.CENTER_VERTICAL
 
-        val header = LinearLayout(this).apply {
+        val titleColumn = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(0, dp(8), 0, dp(22))
         }
 
-        header.addView(
-            text("Xiaomi Air Remote", 27f, white, true).apply {
-                gravity = Gravity.CENTER
+        titleColumn.addView(
+            makeText("Xiaomi Air Remote", 19f, whiteColor, true).apply {
+                gravity = Gravity.CENTER_VERTICAL
+            }
+        )
+
+        titleColumn.addView(
+            makeText("التحكم بالتلفزيون", 10f, mutedColor).apply {
+                gravity = Gravity.CENTER_VERTICAL
             }
         )
 
         header.addView(
-            text("تحكم ذكي بالتلفزيون", 13f, muted).apply {
-                gravity = Gravity.CENTER
-                setPadding(0, dp(5), 0, dp(16))
-            }
+            titleColumn,
+            LinearLayout.LayoutParams(0, dp(42), 1f)
         )
 
-        val statusRow = row()
-        status = text("غير متصل", 15f, accent, true)
-        statusRow.addView(status)
-        header.addView(statusRow)
-        root.addView(header)
+        status = makeText("غير متصل", 11f, mutedColor, true)
+        header.addView(status)
 
-        val deviceCard = card()
-        deviceCard.addView(text("جهاز التحكم", 13f, muted))
-        deviceCard.addView(space(5))
-        deviceCard.addView(text("Xiaomi Mi Box S", 20f, white, true))
-        connectionInfo = text("بانتظار الاتصال", 13f, muted)
-        deviceCard.addView(connectionInfo)
-        deviceCard.addView(space(14))
-
-        connectButton = action("تفعيل Bluetooth والاتصال", 15f) {
+        connectButton = makeButton("اتصال") {
             registerHid()
         }
 
-        deviceCard.addView(
+        header.addView(
             connectButton,
-            LinearLayout.LayoutParams(-1, dp(52))
+            LinearLayout.LayoutParams(dp(88), dp(40)).apply {
+                setMargins(dp(5), 0, 0, 0)
+            }
         )
-        root.addView(deviceCard)
 
-        sectionTitle("الفأرة الحركية")
-        val airCard = card()
+        root.addView(header)
 
-        airCard.addView(
-            text("حرّك الهاتف برفق لتحريك المؤشر", 14f, muted)
+        // Home / Back / Menu
+        val systemRow = horizontalRow()
+        systemRow.layoutParams =
+            LinearLayout.LayoutParams(-1, dp(42)).apply {
+                topMargin = dp(5)
+                bottomMargin = dp(5)
+            }
+
+        weightedButton(systemRow, "⌂ الرئيسية") {
+            sendConsumer(0x0223)
+        }
+        weightedButton(systemRow, "رجوع") {
+            sendConsumer(0x0224)
+        }
+        weightedButton(systemRow, "القائمة") {
+            sendConsumer(0x0040)
+        }
+
+        root.addView(systemRow)
+
+        // Mode switch
+        val modeRow = horizontalRow()
+        modeRow.layoutParams =
+            LinearLayout.LayoutParams(-1, dp(38)).apply {
+                bottomMargin = dp(5)
+            }
+
+        touchModeButton = makeButton("لوحة اللمس") {
+            setControlMode(true)
+        }
+
+        navModeButton = makeButton("أزرار التنقل") {
+            setControlMode(false)
+        }
+
+        modeRow.addView(
+            touchModeButton,
+            LinearLayout.LayoutParams(0, -1, 1f).apply {
+                setMargins(dp(3), 0, dp(3), 0)
+            }
         )
-        airCard.addView(space(8))
 
-        sensitivityLabel = text(
-            "حساسية الحركة: 420",
-            13f,
-            muted
+        modeRow.addView(
+            navModeButton,
+            LinearLayout.LayoutParams(0, -1, 1f).apply {
+                setMargins(dp(3), 0, dp(3), 0)
+            }
         )
-        airCard.addView(sensitivityLabel)
+
+        root.addView(modeRow)
+
+        // Main control area
+        controlArea = FrameLayout(this).apply {
+            background = shape(cardColor, 22)
+        }
+
+        touchPad = makeText(
+            "منطقة التحكم\n\nحرّك إصبعك لتحريك المؤشر\nإصبعان للتمرير • نقرة للاختيار",
+            14f,
+            whiteColor,
+            true
+        ).apply {
+            background = shape(Color.rgb(31, 43, 60), 20)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            setOnTouchListener { view, event ->
+                handleTouchPad(view, event)
+            }
+        }
+
+        controlArea.addView(
+            touchPad,
+            FrameLayout.LayoutParams(-1, -1).apply {
+                setMargins(dp(7), dp(7), dp(7), dp(7))
+            }
+        )
+
+        navPad = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+        }
+
+        val upRow = horizontalRow()
+        weightedButton(upRow, "", 1f) {}
+        weightedButton(upRow, "▲", 1f) { sendKey(0x52) }
+        weightedButton(upRow, "", 1f) {}
+        navPad.addView(upRow, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        val middleRow = horizontalRow()
+        weightedButton(middleRow, "◀", 1f) { sendKey(0x50) }
+        weightedButton(middleRow, "OK", 1.2f) { sendKey(0x28) }
+        weightedButton(middleRow, "▶", 1f) { sendKey(0x4F) }
+        navPad.addView(middleRow, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        val downRow = horizontalRow()
+        weightedButton(downRow, "", 1f) {}
+        weightedButton(downRow, "▼", 1f) { sendKey(0x51) }
+        weightedButton(downRow, "", 1f) {}
+        navPad.addView(downRow, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        controlArea.addView(
+            navPad,
+            FrameLayout.LayoutParams(-1, -1)
+        )
+
+        root.addView(
+            controlArea,
+            LinearLayout.LayoutParams(-1, 0, 1f).apply {
+                bottomMargin = dp(6)
+            }
+        )
+
+        // Air mouse controls
+        val airRow = horizontalRow()
+        airRow.layoutParams =
+            LinearLayout.LayoutParams(-1, dp(42)).apply {
+                bottomMargin = dp(5)
+            }
+
+        airButton = makeButton("تشغيل Air Mouse") {
+            toggleAirMouse()
+        }
+
+        airRow.addView(
+            airButton,
+            LinearLayout.LayoutParams(dp(132), -1).apply {
+                setMargins(dp(3), 0, dp(5), 0)
+            }
+        )
+
+        val sensitivityColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        sensitivityLabel = makeText(
+            "الحساسية 650",
+            10f,
+            mutedColor
+        )
+
+        sensitivityColumn.addView(sensitivityLabel)
 
         val sensitivity = SeekBar(this).apply {
-            max = 750
-            progress = 270
-
+            max = 1000
+            progress = 500
             setOnSeekBarChangeListener(
                 object : SeekBar.OnSeekBarChangeListener {
                     override fun onProgressChanged(
@@ -365,9 +479,9 @@ class MainActivity : Activity(), SensorEventListener {
                         progress: Int,
                         fromUser: Boolean
                     ) {
-                        airSensitivity = (150 + progress).toFloat()
+                        airSensitivity = 150f + progress * 1.0f
                         sensitivityLabel.text =
-                            "حساسية الحركة: ${airSensitivity.toInt()}"
+                            "الحساسية ${airSensitivity.toInt()}"
                     }
 
                     override fun onStartTrackingTouch(seekBar: SeekBar?) {}
@@ -376,244 +490,407 @@ class MainActivity : Activity(), SensorEventListener {
             )
         }
 
-        airCard.addView(sensitivity)
-        airCard.addView(space(8))
+        sensitivityColumn.addView(
+            sensitivity,
+            LinearLayout.LayoutParams(-1, dp(25))
+        )
 
-        airButton = action("تشغيل Air Mouse", 15f) {
-            airMouseEnabled = !airMouseEnabled
+        airRow.addView(
+            sensitivityColumn,
+            LinearLayout.LayoutParams(0, -1, 1f)
+        )
 
-            if (airMouseEnabled) {
-                startGyroscope()
-                if (airMouseEnabled) {
-                    airButton.text = "إيقاف Air Mouse"
+        val calibrate = makeButton("معايرة") {
+            calibrateGyroscope()
+        }
+
+        airRow.addView(
+            calibrate,
+            LinearLayout.LayoutParams(dp(72), -1).apply {
+                setMargins(dp(5), 0, dp(3), 0)
+            }
+        )
+
+        root.addView(airRow)
+
+        airState = makeText("Air Mouse متوقف", 10f, mutedColor)
+        root.addView(
+            airState,
+            LinearLayout.LayoutParams(-1, dp(18))
+        )
+
+        // Volume
+        val volumeRow = horizontalRow()
+        volumeRow.layoutParams =
+            LinearLayout.LayoutParams(-1, dp(38)).apply {
+                topMargin = dp(3)
+                bottomMargin = dp(4)
+            }
+
+        weightedButton(volumeRow, "−") {
+            sendConsumer(0x00EA)
+        }
+
+        val mute = makeButton("كتم") {
+            sendConsumer(0x00E2)
+        }
+
+        volumeRow.addView(
+            mute,
+            LinearLayout.LayoutParams(dp(55), -1).apply {
+                setMargins(dp(4), dp(3), dp(4), dp(3))
+            }
+        )
+
+        volumeBar = SeekBar(this).apply {
+            max = 100
+            progress = 50
+
+            setOnSeekBarChangeListener(
+                object : SeekBar.OnSeekBarChangeListener {
+                    override fun onStartTrackingTouch(seekBar: SeekBar?) {
+                        volumeStart = progress
+                    }
+
+                    override fun onProgressChanged(
+                        seekBar: SeekBar?,
+                        progress: Int,
+                        fromUser: Boolean
+                    ) {
+                        volumeProgress = progress
+                    }
+
+                    override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                        val difference = volumeProgress - volumeStart
+                        val steps = (abs(difference) / 5).coerceIn(0, 10)
+
+                        repeat(steps) {
+                            if (difference > 0) {
+                                sendConsumer(0x00E9)
+                            } else if (difference < 0) {
+                                sendConsumer(0x00EA)
+                            }
+                        }
+                    }
                 }
-            } else {
-                stopGyroscope()
-                airButton.text = "تشغيل Air Mouse"
+            )
+        }
+
+        volumeRow.addView(
+            volumeBar,
+            LinearLayout.LayoutParams(0, -1, 2f).apply {
+                setMargins(dp(5), 0, dp(5), 0)
+            }
+        )
+
+        weightedButton(volumeRow, "+") {
+            sendConsumer(0x00E9)
+        }
+
+        root.addView(volumeRow)
+
+        // Media and keyboard
+        val bottomRow = horizontalRow()
+        bottomRow.layoutParams =
+            LinearLayout.LayoutParams(-1, dp(42)).apply {
+                topMargin = dp(2)
+            }
+
+        weightedButton(bottomRow, "⏮") {
+            sendConsumer(0x00B6)
+        }
+        weightedButton(bottomRow, "▶/⏸") {
+            sendConsumer(0x00CD)
+        }
+        weightedButton(bottomRow, "⏭") {
+            sendConsumer(0x00B5)
+        }
+        weightedButton(bottomRow, "⌨ كتابة") {
+            showKeyboardDialog()
+        }
+
+        root.addView(bottomRow)
+
+        setContentView(root)
+        setControlMode(true)
+    }
+
+    private fun setControlMode(useTouch: Boolean) {
+        touchMode = useTouch
+
+        touchPad.visibility =
+            if (useTouch) View.VISIBLE else View.GONE
+
+        navPad.visibility =
+            if (useTouch) View.GONE else View.VISIBLE
+
+        touchModeButton.setTextColor(
+            if (useTouch) accentColor else whiteColor
+        )
+
+        navModeButton.setTextColor(
+            if (!useTouch) accentColor else whiteColor
+        )
+
+        touchModeButton.background = shape(
+            if (useTouch) Color.rgb(34, 61, 83) else buttonColor,
+            14
+        )
+
+        navModeButton.background = shape(
+            if (!useTouch) Color.rgb(34, 61, 83) else buttonColor,
+            14
+        )
+    }
+
+    private fun handleTouchPad(
+        view: View,
+        event: MotionEvent
+    ): Boolean {
+        when (event.actionMasked) {
+
+            MotionEvent.ACTION_DOWN -> {
+                view.parent.requestDisallowInterceptTouchEvent(true)
+                lastTouchX = event.x
+                lastTouchY = event.y
+                touchMoved = false
+                twoFingerGesture = false
+                touchRemainderX = 0f
+                touchRemainderY = 0f
+                return true
+            }
+
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                if (event.pointerCount >= 2) {
+                    twoFingerGesture = true
+                    lastTwoFingerY = averagePointerY(event)
+                    touchMoved = true
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                if (event.pointerCount >= 2) {
+                    twoFingerGesture = true
+                    val currentY = averagePointerY(event)
+                    val delta = currentY - lastTwoFingerY
+
+                    if (abs(delta) >= dp(3)) {
+                        val wheel = (-delta / dp(12)).roundToInt()
+                        if (wheel != 0) {
+                            sendMouse(0, 0, 0, wheel)
+                            lastTwoFingerY = currentY
+                        }
+                    }
+                    return true
+                }
+
+                if (twoFingerGesture) return true
+
+                val rawX =
+                    (event.x - lastTouchX) * 1.8f + touchRemainderX
+                val rawY =
+                    (event.y - lastTouchY) * 1.8f + touchRemainderY
+
+                val dx = rawX.toInt()
+                val dy = rawY.toInt()
+
+                touchRemainderX = rawX - dx
+                touchRemainderY = rawY - dy
+
+                if (
+                    abs(event.x - lastTouchX) > touchSlop ||
+                    abs(event.y - lastTouchY) > touchSlop
+                ) {
+                    touchMoved = true
+                }
+
+                if (dx != 0 || dy != 0) {
+                    sendMouse(dx, dy, 0, 0)
+                }
+
+                lastTouchX = event.x
+                lastTouchY = event.y
+                return true
+            }
+
+            MotionEvent.ACTION_POINTER_UP -> {
+                twoFingerGesture = true
+                return true
+            }
+
+            MotionEvent.ACTION_UP -> {
+                view.parent.requestDisallowInterceptTouchEvent(false)
+
+                if (!touchMoved && !twoFingerGesture) {
+                    sendMouse(0, 0, 1, 0)
+                    sendMouse(0, 0, 0, 0)
+                }
+
+                view.performClick()
+                return true
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                view.parent.requestDisallowInterceptTouchEvent(false)
+                return true
             }
         }
 
-        airCard.addView(
-            airButton,
-            LinearLayout.LayoutParams(-1, dp(50))
-        )
-        root.addView(airCard)
+        return true
+    }
 
-        sectionTitle("لوحة اللمس")
-        val touchCard = card()
+    private fun averagePointerY(event: MotionEvent): Float {
+        var total = 0f
+        for (i in 0 until event.pointerCount) {
+            total += event.getY(i)
+        }
+        return total / event.pointerCount
+    }
 
-        val pad = TextView(this).apply {
-            text = "منطقة التحكم باللمس\n\nاسحب لتحريك المؤشر واضغط للنقر"
-            textSize = 15f
-            gravity = Gravity.CENTER
-            setTextColor(white)
-            background = shape(Color.rgb(37, 43, 56), 20)
-            setPadding(dp(12), dp(24), dp(12), dp(24))
-            isClickable = true
-            isFocusable = true
-
-            setOnTouchListener { view, event ->
-                when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> {
-                        view.parent.requestDisallowInterceptTouchEvent(true)
-                        lastX = event.x
-                        lastY = event.y
-                        downX = event.x
-                        downY = event.y
-                        remainderX = 0f
-                        remainderY = 0f
-                        touchMoved = false
-                        true
-                    }
-
-                    MotionEvent.ACTION_MOVE -> {
-                        view.parent.requestDisallowInterceptTouchEvent(true)
-
-                        val rawDx =
-                            (event.x - lastX) * 2.0f + remainderX
-                        val rawDy =
-                            (event.y - lastY) * 2.0f + remainderY
-
-                        val dx = rawDx.toInt()
-                        val dy = rawDy.toInt()
-
-                        remainderX = rawDx - dx
-                        remainderY = rawDy - dy
-
-                        if (
-                            abs(event.x - downX) > touchSlop ||
-                            abs(event.y - downY) > touchSlop
-                        ) {
-                            touchMoved = true
-                        }
-
-                        if (dx != 0 || dy != 0) {
-                            sendMouse(dx, dy, 0, 0)
-                        }
-
-                        lastX = event.x
-                        lastY = event.y
-                        true
-                    }
-
-                    MotionEvent.ACTION_UP -> {
-                        view.parent.requestDisallowInterceptTouchEvent(false)
-
-                        if (!touchMoved) {
-                            sendMouse(0, 0, 1, 0)
-                            sendMouse(0, 0, 0, 0)
-                        }
-
-                        view.performClick()
-                        true
-                    }
-
-                    MotionEvent.ACTION_CANCEL -> {
-                        view.parent.requestDisallowInterceptTouchEvent(false)
-                        true
-                    }
-
-                    else -> true
-                }
+    private fun toggleAirMouse() {
+        if (!airMouseEnabled) {
+            val sensor = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+            if (sensor == null) {
+                show("الجيروسكوب غير متاح في الهاتف")
+                return
             }
+
+            airMouseEnabled = true
+            smoothX = 0f
+            smoothY = 0f
+            lastSensorTimestamp = 0L
+            startGyroscope()
+
+            airButton.text = "إيقاف Air Mouse"
+            airState.text = "Air Mouse يعمل — حرّك الهاتف برفق"
+            airState.setTextColor(greenColor)
+        } else {
+            airMouseEnabled = false
+            stopGyroscope()
+
+            airButton.text = "تشغيل Air Mouse"
+            airState.text = "Air Mouse متوقف"
+            airState.setTextColor(mutedColor)
+        }
+    }
+
+    private fun calibrateGyroscope() {
+        if (!airMouseEnabled) {
+            show("شغّل Air Mouse أولاً ثم عاير الهاتف")
+            return
         }
 
-        touchCard.addView(
-            pad,
-            LinearLayout.LayoutParams(-1, dp(190))
-        )
-        root.addView(touchCard)
+        calibrationCount = 30
+        calibrationX = 0f
+        calibrationY = 0f
+        calibrationZ = 0f
+        airState.text = "ثبّت الهاتف دون تحريك للمعايرة..."
+        show("ثبّت الهاتف لمدة ثانية تقريباً")
+    }
 
-        sectionTitle("أزرار التنقل")
-        val navCard = card()
+    private fun startGyroscope() {
+        val sensor = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+        if (sensor == null) return
 
-        val upRow = row()
-        upRow.addView(
-            View(this),
-            LinearLayout.LayoutParams(0, dp(52), 1f)
+        lastSensorTimestamp = 0L
+        sensorManager.registerListener(
+            this,
+            sensor,
+            SensorManager.SENSOR_DELAY_GAME
         )
-        upRow.addView(
-            action("⌃", 25f) { sendKey(0x52) },
-            LinearLayout.LayoutParams(0, dp(52), 1f).apply {
-                setMargins(dp(4), dp(4), dp(4), dp(4))
+    }
+
+    private fun stopGyroscope() {
+        sensorManager.unregisterListener(this)
+        lastSensorTimestamp = 0L
+    }
+
+    override fun onSensorChanged(event: SensorEvent?) {
+        if (!airMouseEnabled || event == null) return
+
+        if (calibrationCount > 0) {
+            calibrationX += event.values[0]
+            calibrationY += event.values[1]
+            calibrationZ += event.values[2]
+            calibrationCount--
+
+            if (calibrationCount == 0) {
+                gyroBiasX = calibrationX / 30f
+                gyroBiasY = calibrationY / 30f
+                gyroBiasZ = calibrationZ / 30f
+                airState.text = "اكتملت المعايرة"
+                airState.setTextColor(greenColor)
             }
-        )
-        upRow.addView(
-            View(this),
-            LinearLayout.LayoutParams(0, dp(52), 1f)
-        )
-        navCard.addView(upRow)
+            return
+        }
 
-        addButtonRow(
-            navCard,
-            listOf(
-                "‹" to { sendKey(0x50) },
-                "OK" to { sendKey(0x28) },
-                "›" to { sendKey(0x4F) }
-            ),
-            58
-        )
+        if (host == null) return
 
-        val downRow = row()
-        downRow.addView(
-            View(this),
-            LinearLayout.LayoutParams(0, dp(52), 1f)
-        )
-        downRow.addView(
-            action("⌄", 25f) { sendKey(0x51) },
-            LinearLayout.LayoutParams(0, dp(52), 1f).apply {
-                setMargins(dp(4), dp(4), dp(4), dp(4))
-            }
-        )
-        downRow.addView(
-            View(this),
-            LinearLayout.LayoutParams(0, dp(52), 1f)
-        )
-        navCard.addView(downRow)
+        if (lastSensorTimestamp == 0L) {
+            lastSensorTimestamp = event.timestamp
+            return
+        }
 
-        addButtonRow(
-            navCard,
-            listOf(
-                "⌂ الرئيسية" to { sendConsumer(0x0223) },
-                "رجوع" to { sendConsumer(0x0224) },
-                "القائمة" to { sendConsumer(0x0040) }
-            ),
-            52
-        )
+        val dt = (
+            (event.timestamp - lastSensorTimestamp) / 1_000_000_000f
+        ).coerceIn(0f, 0.04f)
 
-        root.addView(navCard)
+        lastSensorTimestamp = event.timestamp
+        if (dt <= 0f) return
 
-        sectionTitle("الصوت والوسائط")
-        val mediaCard = card()
+        var angularX = event.values[1] - gyroBiasY
+        var angularY = event.values[0] - gyroBiasX
 
-        addButtonRow(
-            mediaCard,
-            listOf(
-                "− الصوت" to { sendConsumer(0x00EA) },
-                "كتم" to { sendConsumer(0x00E2) },
-                "+ الصوت" to { sendConsumer(0x00E9) }
-            )
-        )
+        val deadZone = 0.025f
 
-        addButtonRow(
-            mediaCard,
-            listOf(
-                "⏮" to { sendConsumer(0x00B6) },
-                "▶ / ⏸" to { sendConsumer(0x00CD) },
-                "⏭" to { sendConsumer(0x00B5) }
-            )
-        )
+        if (abs(angularX) < deadZone) angularX = 0f
+        if (abs(angularY) < deadZone) angularY = 0f
 
-        root.addView(mediaCard)
+        val targetX = -angularX * dt * airSensitivity
+        val targetY = angularY * dt * airSensitivity
 
-        sectionTitle("لوحة المفاتيح")
-        val keyboardCard = card()
+        smoothX = smoothX * 0.55f + targetX * 0.45f
+        smoothY = smoothY * 0.55f + targetY * 0.45f
 
-        val textInput = EditText(this).apply {
-            hint = "اكتب النص هنا"
-            setHintTextColor(muted)
-            setTextColor(white)
-            textSize = 16f
+        val dx = smoothX.roundToInt()
+        val dy = smoothY.roundToInt()
+
+        smoothX -= dx
+        smoothY -= dy
+
+        if (dx != 0 || dy != 0) {
+            sendMouse(dx, dy, 0, 0)
+        }
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+
+    private fun showKeyboardDialog() {
+        val input = EditText(this).apply {
+            hint = "اكتب النص الإنجليزي أو الأرقام"
             setSingleLine(true)
-            textDirection = View.TEXT_DIRECTION_FIRST_STRONG
-            background = shape(Color.rgb(37, 43, 56), 16)
-            setPadding(dp(14), dp(12), dp(14), dp(12))
+            textSize = 17f
         }
 
-        keyboardCard.addView(
-            textInput,
-            LinearLayout.LayoutParams(-1, dp(54))
-        )
-        keyboardCard.addView(space(10))
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("إرسال نص إلى التلفزيون")
+            .setView(input)
+            .setPositiveButton("إرسال", null)
+            .setNegativeButton("إلغاء", null)
+            .create()
 
-        keyboardCard.addView(
-            action("إرسال النص إلى التلفزيون", 15f) {
-                val value = textInput.text.toString()
-
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val value = input.text.toString()
                 if (value.isNotEmpty()) {
                     sendText(value)
-                    (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
-                        .hideSoftInputFromWindow(textInput.windowToken, 0)
+                    dialog.dismiss()
                 }
-            },
-            LinearLayout.LayoutParams(-1, dp(50))
-        )
+            }
+        }
 
-        root.addView(keyboardCard)
-
-        sectionTitle("الاتصال")
-        val infoCard = card()
-        infoCard.addView(text("Bluetooth HID", 16f, white, true))
-        infoCard.addView(
-            text(
-                "يجب إقران الهاتف بالتلفزيون من إعدادات Bluetooth في Google TV أولاً. اتصال Wi-Fi غير مفعّل في هذا الإصدار.",
-                13f,
-                muted
-            )
-        )
-        root.addView(infoCard)
-
-        setContentView(scroll)
+        dialog.show()
     }
 
     private fun requestBluetoothPermissions() {
@@ -642,22 +919,16 @@ class MainActivity : Activity(), SensorEventListener {
         permissions: Array<out String>,
         grantResults: IntArray
     ) {
-        super.onRequestPermissionsResult(
-            requestCode,
-            permissions,
-            grantResults
-        )
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
 
         if (requestCode == 100) {
-            val bluetoothGranted =
+            val granted =
                 Build.VERSION.SDK_INT < 31 ||
                 checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) ==
                 PackageManager.PERMISSION_GRANTED
 
-            if (bluetoothGranted) {
-                show("تم منح صلاحيات Bluetooth")
-            } else {
-                show("يلزم السماح بصلاحية Bluetooth للاتصال")
+            if (!granted) {
+                show("يلزم السماح بصلاحية Bluetooth")
             }
         }
     }
@@ -687,18 +958,14 @@ class MainActivity : Activity(), SensorEventListener {
             }
 
             if (!adapter.isEnabled) {
-                startActivity(
-                    Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)
-                )
+                startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
                 return
             }
 
-            status.text = "جارٍ تشغيل خدمة Bluetooth HID..."
-            status.setTextColor(accent)
+            status.text = "جارٍ تشغيل Bluetooth HID..."
             deviceChooserShown = false
 
-            val serviceIntent =
-                Intent(this, BluetoothHidService::class.java)
+            val serviceIntent = Intent(this, BluetoothHidService::class.java)
 
             if (Build.VERSION.SDK_INT >= 26) {
                 startForegroundService(serviceIntent)
@@ -731,25 +998,19 @@ class MainActivity : Activity(), SensorEventListener {
             val devices = adapter?.bondedDevices?.toList() ?: emptyList()
 
             if (devices.isEmpty()) {
-                show(
-                    "لا توجد أجهزة مقترنة. افتح إعدادات Bluetooth في التلفزيون واقرن الهاتف أولاً."
-                )
+                show("اقرن الهاتف بالتلفزيون أولاً من إعدادات Bluetooth")
                 startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
                 return
             }
 
-            val names = devices.map {
-                deviceName(it)
-            }.toTypedArray()
+            val names = devices.map { deviceName(it) }.toTypedArray()
 
             AlertDialog.Builder(this)
                 .setTitle("اختر التلفزيون")
                 .setItems(names) { _, which ->
                     val selected = devices[which]
                     host = selected
-                    connectionInfo.text = deviceName(selected)
-                    status.text = "جارٍ الاتصال بالتلفزيون..."
-                    status.setTextColor(accent)
+                    status.text = "جارٍ الاتصال..."
                     hidService?.connect(selected)
                 }
                 .setNegativeButton("إلغاء", null)
@@ -758,7 +1019,7 @@ class MainActivity : Activity(), SensorEventListener {
             deviceChooserShown = true
 
         } catch (e: SecurityException) {
-            show("لا توجد صلاحية لقراءة أجهزة Bluetooth المقترنة")
+            show("لا توجد صلاحية لقراءة أجهزة Bluetooth")
         } catch (e: Exception) {
             show("تعذر عرض الأجهزة: ${e.message}")
         }
@@ -796,11 +1057,7 @@ class MainActivity : Activity(), SensorEventListener {
             )
         )
 
-        hidService?.sendReport(
-            device,
-            2,
-            ByteArray(8)
-        )
+        hidService?.sendReport(device, 2, ByteArray(8))
     }
 
     private fun sendConsumer(usage: Int) {
@@ -815,11 +1072,7 @@ class MainActivity : Activity(), SensorEventListener {
             )
         )
 
-        hidService?.sendReport(
-            device,
-            3,
-            byteArrayOf(0, 0)
-        )
+        hidService?.sendReport(device, 3, byteArrayOf(0, 0))
     }
 
     private fun sendText(value: String) {
@@ -830,12 +1083,8 @@ class MainActivity : Activity(), SensorEventListener {
             val shift = character.isUpperCase()
 
             val key = when (code) {
-                in 'a'..'z' ->
-                    code.code - 'a'.code + 0x04
-
-                in '1'..'9' ->
-                    code.code - '1'.code + 0x1E
-
+                in 'a'..'z' -> code.code - 'a'.code + 0x04
+                in '1'..'9' -> code.code - '1'.code + 0x1E
                 '0' -> 0x27
                 ' ' -> 0x2C
                 '\n' -> 0x28
@@ -850,78 +1099,9 @@ class MainActivity : Activity(), SensorEventListener {
         }
 
         if (unsupported) {
-            show(
-                "الإرسال الحالي يدعم الأحرف الإنجليزية والأرقام الأساسية فقط"
-            )
+            show("الإرسال يدعم الأحرف الإنجليزية والأرقام الأساسية فقط")
         }
     }
-
-    private fun startGyroscope() {
-        val sensor =
-            sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
-
-        if (sensor == null) {
-            airMouseEnabled = false
-            airButton.text = "الجيروسكوب غير متاح"
-            show("لم يتم العثور على جيروسكوب")
-            return
-        }
-
-        lastSensorTimestamp = 0L
-
-        sensorManager.registerListener(
-            this,
-            sensor,
-            SensorManager.SENSOR_DELAY_GAME
-        )
-    }
-
-    private fun stopGyroscope() {
-        sensorManager.unregisterListener(this)
-        lastSensorTimestamp = 0L
-    }
-
-    override fun onSensorChanged(event: SensorEvent?) {
-        if (!airMouseEnabled || host == null || event == null) return
-
-        if (lastSensorTimestamp == 0L) {
-            lastSensorTimestamp = event.timestamp
-            return
-        }
-
-        val deltaSeconds =
-            ((event.timestamp - lastSensorTimestamp) / 1_000_000_000f)
-                .coerceIn(0f, 0.05f)
-
-        lastSensorTimestamp = event.timestamp
-
-        if (deltaSeconds <= 0f) return
-
-        val deadZone = 0.035f
-
-        val angularX =
-            if (abs(event.values[1]) < deadZone) 0f
-            else event.values[1]
-
-        val angularY =
-            if (abs(event.values[0]) < deadZone) 0f
-            else event.values[0]
-
-        val dx =
-            (-angularX * deltaSeconds * airSensitivity).roundToInt()
-
-        val dy =
-            (angularY * deltaSeconds * airSensitivity).roundToInt()
-
-        if (dx != 0 || dy != 0) {
-            sendMouse(dx, dy, 0, 0)
-        }
-    }
-
-    override fun onAccuracyChanged(
-        sensor: Sensor?,
-        accuracy: Int
-    ) {}
 
     private fun deviceName(device: BluetoothDevice): String {
         return try {
@@ -932,11 +1112,7 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     private fun show(message: String) {
-        Toast.makeText(
-            this,
-            message,
-            Toast.LENGTH_LONG
-        ).show()
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     }
 
     override fun onPause() {
@@ -967,4 +1143,3 @@ class MainActivity : Activity(), SensorEventListener {
 
         super.onDestroy()
     }
-}
