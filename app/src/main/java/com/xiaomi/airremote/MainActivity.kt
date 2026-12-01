@@ -3,9 +3,13 @@ package com.xiaomi.airremote
 
 import android.Manifest
 import android.app.Activity
-import android.bluetooth.*
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothProfile
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
@@ -16,20 +20,23 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.os.Build
 import android.os.Bundle
+import android.os.IBinder
+import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.widget.*
-import java.util.concurrent.Executor
 import kotlin.math.abs
 
 class MainActivity : Activity(), SensorEventListener {
 
-    private var hid: BluetoothHidDevice? = null
+    private var hidService: BluetoothHidService? = null
     private var host: BluetoothDevice? = null
     private var registered = false
+    private var serviceBound = false
     private var airMouseEnabled = false
+    private var deviceChooserShown = false
     private var lastX = 0f
     private var lastY = 0f
 
@@ -39,8 +46,6 @@ class MainActivity : Activity(), SensorEventListener {
     private lateinit var airButton: TextView
     private lateinit var sensorManager: SensorManager
     private lateinit var root: LinearLayout
-
-    private val executor = Executor { runOnUiThread(it) }
 
     private val bg = Color.rgb(16, 18, 24)
     private val cardColor = Color.rgb(29, 33, 43)
@@ -79,50 +84,98 @@ class MainActivity : Activity(), SensorEventListener {
         0x95.toByte(),0x01,0x81.toByte(),0x00,0xC0.toByte()
     )
 
-    private val callback = object : BluetoothHidDevice.Callback() {
-        override fun onAppStatusChanged(
-            pluggedDevice: BluetoothDevice?,
-            isRegistered: Boolean
+    private val serviceConnection = object : ServiceConnection {
+        override fun onServiceConnected(
+            name: ComponentName?,
+            binder: IBinder?
         ) {
-            runOnUiThread {
-                registered = isRegistered
-                status.text = if (isRegistered) "جاهز للاقتران" else "غير متصل"
-                connectButton.text =
-                    if (isRegistered) "HID جاهز — افتح Bluetooth في التلفزيون"
-                    else "تفعيل Bluetooth والاتصال"
+            val localBinder = binder as? BluetoothHidService.LocalBinder
+                ?: return
+
+            hidService = localBinder.getService()
+
+            hidService?.setListener(object : BluetoothHidService.Listener {
+
+                override fun onRegistrationChanged(value: Boolean) {
+                    runOnUiThread {
+                        registered = value
+
+                        if (value) {
+                            status.text = "HID جاهز — اختر التلفزيون"
+                            status.setTextColor(green)
+                            connectButton.text = "اختيار التلفزيون"
+                            showBondedDevices()
+                        } else {
+                            status.text = "تسجيل HID غير مكتمل"
+                            status.setTextColor(accent)
+                        }
+                    }
+                }
+
+                override fun onConnectionChanged(
+                    device: BluetoothDevice,
+                    state: Int
+                ) {
+                    runOnUiThread {
+                        when (state) {
+                            BluetoothProfile.STATE_CONNECTED -> {
+                                host = device
+                                status.text = "متصل"
+                                status.setTextColor(green)
+                                connectionInfo.text = deviceName(device)
+                                connectButton.text = "متصل بالتلفزيون"
+                                show("تم اتصال Bluetooth")
+                            }
+
+                            BluetoothProfile.STATE_CONNECTING -> {
+                                status.text = "جارٍ الاتصال..."
+                                status.setTextColor(accent)
+                            }
+
+                            BluetoothProfile.STATE_DISCONNECTED -> {
+                                host = null
+                                status.text = "غير متصل"
+                                status.setTextColor(accent)
+                                connectionInfo.text = "Xiaomi Mi Box"
+                            }
+                        }
+                    }
+                }
+
+                override fun onError(message: String) {
+                    runOnUiThread {
+                        status.text = message
+                        show(message)
+                    }
+                }
+            })
+
+            registered = hidService?.isRegistered() == true
+
+            if (!registered) {
+                hidService?.startRegistration(descriptor)
+            } else {
+                status.text = "HID جاهز — اختر التلفزيون"
+                showBondedDevices()
             }
         }
 
-        override fun onConnectionStateChanged(
-            device: BluetoothDevice,
-            state: Int
-        ) {
-            runOnUiThread {
-                when (state) {
-                    BluetoothProfile.STATE_CONNECTED -> {
-                        host = device
-                        status.text = "متصل"
-                        status.setTextColor(green)
-                        connectionInfo.text = deviceName(device)
-                    }
-                    BluetoothProfile.STATE_CONNECTING -> {
-                        status.text = "جارٍ الاتصال..."
-                    }
-                    BluetoothProfile.STATE_DISCONNECTED -> {
-                        host = null
-                        status.text = "غير متصل"
-                        status.setTextColor(accent)
-                        connectionInfo.text = "Xiaomi Mi Box"
-                    }
-                }
-            }
+        override fun onServiceDisconnected(name: ComponentName?) {
+            hidService?.setListener(null)
+            hidService = null
+            registered = false
+            host = null
+            status.text = "انقطع اتصال الخدمة"
+            status.setTextColor(accent)
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
         sensorManager =
             getSystemService(Context.SENSOR_SERVICE) as SensorManager
+
         buildInterface()
         requestBluetoothPermissions()
     }
@@ -210,9 +263,12 @@ class MainActivity : Activity(), SensorEventListener {
         val line = row()
         items.forEach { item ->
             val view = action(item.first, 16f, item.second)
-            line.addView(view, LinearLayout.LayoutParams(0, dp(height), 1f).apply {
-                setMargins(dp(4), dp(4), dp(4), dp(4))
-            })
+            line.addView(
+                view,
+                LinearLayout.LayoutParams(0, dp(height), 1f).apply {
+                    setMargins(dp(4), dp(4), dp(4), dp(4))
+                }
+            )
         }
         parent.addView(line)
     }
@@ -236,13 +292,18 @@ class MainActivity : Activity(), SensorEventListener {
             setPadding(0, dp(8), 0, dp(22))
         }
 
-        header.addView(text("Xiaomi Air Remote", 27f, white, true).apply {
-            gravity = Gravity.CENTER
-        })
-        header.addView(text("تحكم ذكي بالتلفزيون", 13f, muted).apply {
-            gravity = Gravity.CENTER
-            setPadding(0, dp(5), 0, dp(16))
-        })
+        header.addView(
+            text("Xiaomi Air Remote", 27f, white, true).apply {
+                gravity = Gravity.CENTER
+            }
+        )
+
+        header.addView(
+            text("تحكم ذكي بالتلفزيون", 13f, muted).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, dp(5), 0, dp(16))
+            }
+        )
 
         val statusRow = row()
         status = text("غير متصل", 15f, accent, true)
@@ -250,7 +311,6 @@ class MainActivity : Activity(), SensorEventListener {
         header.addView(statusRow)
         root.addView(header)
 
-        // Device card
         val deviceCard = card()
         deviceCard.addView(text("جهاز التحكم", 13f, muted))
         deviceCard.addView(space(5))
@@ -262,16 +322,23 @@ class MainActivity : Activity(), SensorEventListener {
         connectButton = action("تفعيل Bluetooth والاتصال", 15f) {
             registerHid()
         }
-        deviceCard.addView(connectButton, LinearLayout.LayoutParams(-1, dp(52)))
+
+        deviceCard.addView(
+            connectButton,
+            LinearLayout.LayoutParams(-1, dp(52))
+        )
         root.addView(deviceCard)
 
-        // Air mouse
         sectionTitle("الفأرة الحركية")
         val airCard = card()
-        airCard.addView(text("حرّك هاتفك لتحريك المؤشر على الشاشة", 14f, muted))
+        airCard.addView(
+            text("حرّك هاتفك لتحريك المؤشر على الشاشة", 14f, muted)
+        )
         airCard.addView(space(12))
+
         airButton = action("تشغيل Air Mouse", 15f) {
             airMouseEnabled = !airMouseEnabled
+
             if (airMouseEnabled) {
                 startGyroscope()
                 airButton.text = "إيقاف Air Mouse"
@@ -280,12 +347,16 @@ class MainActivity : Activity(), SensorEventListener {
                 airButton.text = "تشغيل Air Mouse"
             }
         }
-        airCard.addView(airButton, LinearLayout.LayoutParams(-1, dp(50)))
+
+        airCard.addView(
+            airButton,
+            LinearLayout.LayoutParams(-1, dp(50))
+        )
         root.addView(airCard)
 
-        // Touchpad
         sectionTitle("لوحة اللمس")
         val touchCard = card()
+
         val pad = TextView(this).apply {
             text = "منطقة التحكم باللمس\n\nاسحب لتحريك المؤشر واضغط للنقر"
             textSize = 15f
@@ -301,6 +372,7 @@ class MainActivity : Activity(), SensorEventListener {
                         lastY = event.y
                         true
                     }
+
                     MotionEvent.ACTION_MOVE -> {
                         val dx = ((event.x - lastX) * 1.5f).toInt()
                         val dy = ((event.y - lastY) * 1.5f).toInt()
@@ -309,71 +381,92 @@ class MainActivity : Activity(), SensorEventListener {
                         lastY = event.y
                         true
                     }
+
                     MotionEvent.ACTION_UP -> {
                         sendMouse(0, 0, 1, 0)
                         sendMouse(0, 0, 0, 0)
                         true
                     }
+
                     else -> true
                 }
             }
         }
+
         touchCard.addView(pad, LinearLayout.LayoutParams(-1, dp(175)))
         root.addView(touchCard)
 
-        // D-pad
         sectionTitle("أزرار التنقل")
         val navCard = card()
 
         val upRow = row()
         upRow.addView(View(this), LinearLayout.LayoutParams(0, dp(52), 1f))
-        upRow.addView(action("⌃", 25f) { sendKey(0x52) },
+        upRow.addView(
+            action("⌃", 25f) { sendKey(0x52) },
             LinearLayout.LayoutParams(0, dp(52), 1f).apply {
                 setMargins(dp(4), dp(4), dp(4), dp(4))
-            })
+            }
+        )
         upRow.addView(View(this), LinearLayout.LayoutParams(0, dp(52), 1f))
         navCard.addView(upRow)
 
-        addButtonRow(navCard, listOf(
-            "‹" to { sendKey(0x50) },
-            "OK" to { sendKey(0x28) },
-            "›" to { sendKey(0x4F) }
-        ), 58)
+        addButtonRow(
+            navCard,
+            listOf(
+                "‹" to { sendKey(0x50) },
+                "OK" to { sendKey(0x28) },
+                "›" to { sendKey(0x4F) }
+            ),
+            58
+        )
 
         val downRow = row()
         downRow.addView(View(this), LinearLayout.LayoutParams(0, dp(52), 1f))
-        downRow.addView(action("⌄", 25f) { sendKey(0x51) },
+        downRow.addView(
+            action("⌄", 25f) { sendKey(0x51) },
             LinearLayout.LayoutParams(0, dp(52), 1f).apply {
                 setMargins(dp(4), dp(4), dp(4), dp(4))
-            })
+            }
+        )
         downRow.addView(View(this), LinearLayout.LayoutParams(0, dp(52), 1f))
         navCard.addView(downRow)
 
-        addButtonRow(navCard, listOf(
-            "⌂ الرئيسية" to { sendKey(0x4A) },
-            "رجوع" to { sendKey(0x29) },
-            "القائمة" to { sendKey(0x65) }
-        ), 50)
+        addButtonRow(
+            navCard,
+            listOf(
+                "⌂ الرئيسية" to { sendKey(0x4A) },
+                "رجوع" to { sendKey(0x29) },
+                "القائمة" to { sendKey(0x65) }
+            ),
+            50
+        )
         root.addView(navCard)
 
-        // Volume and media
         sectionTitle("الصوت والوسائط")
         val mediaCard = card()
-        addButtonRow(mediaCard, listOf(
-            "− الصوت" to { sendConsumer(0x00EA) },
-            "كتم" to { sendConsumer(0x00E2) },
-            "+ الصوت" to { sendConsumer(0x00E9) }
-        ))
-        addButtonRow(mediaCard, listOf(
-            "⏮" to { sendConsumer(0x00B6) },
-            "▶ / ⏸" to { sendConsumer(0x00CD) },
-            "⏭" to { sendConsumer(0x00B5) }
-        ))
+
+        addButtonRow(
+            mediaCard,
+            listOf(
+                "− الصوت" to { sendConsumer(0x00EA) },
+                "كتم" to { sendConsumer(0x00E2) },
+                "+ الصوت" to { sendConsumer(0x00E9) }
+            )
+        )
+
+        addButtonRow(
+            mediaCard,
+            listOf(
+                "⏮" to { sendConsumer(0x00B6) },
+                "▶ / ⏸" to { sendConsumer(0x00CD) },
+                "⏭" to { sendConsumer(0x00B5) }
+            )
+        )
         root.addView(mediaCard)
 
-        // Keyboard
         sectionTitle("لوحة المفاتيح")
         val keyboardCard = card()
+
         val textInput = EditText(this).apply {
             hint = "اكتب النص هنا"
             setHintTextColor(muted)
@@ -384,26 +477,37 @@ class MainActivity : Activity(), SensorEventListener {
             background = shape(Color.rgb(37, 43, 56), 16)
             setPadding(dp(14), dp(12), dp(14), dp(12))
         }
-        keyboardCard.addView(textInput, LinearLayout.LayoutParams(-1, dp(54)))
+
+        keyboardCard.addView(
+            textInput,
+            LinearLayout.LayoutParams(-1, dp(54))
+        )
         keyboardCard.addView(space(10))
-        keyboardCard.addView(action("إرسال النص إلى التلفزيون", 15f) {
-            val value = textInput.text.toString()
-            if (value.isNotEmpty()) {
-                sendText(value)
-                (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
-                    .hideSoftInputFromWindow(textInput.windowToken, 0)
-            }
-        }, LinearLayout.LayoutParams(-1, dp(50)))
+
+        keyboardCard.addView(
+            action("إرسال النص إلى التلفزيون", 15f) {
+                val value = textInput.text.toString()
+
+                if (value.isNotEmpty()) {
+                    sendText(value)
+                    (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
+                        .hideSoftInputFromWindow(textInput.windowToken, 0)
+                }
+            },
+            LinearLayout.LayoutParams(-1, dp(50))
+        )
         root.addView(keyboardCard)
 
-        // Connection details
         sectionTitle("الاتصال")
         val infoCard = card()
         infoCard.addView(text("Bluetooth HID", 16f, white, true))
-        infoCard.addView(text(
-            "الاتصال عبر Wi-Fi غير مفعّل بعد، ويتطلب تنفيذ بروتوكول Android TV Remote والاقتران.",
-            13f, muted
-        ))
+        infoCard.addView(
+            text(
+                "يجب إقران الهاتف بالتلفزيون من إعدادات Bluetooth في Google TV أولاً. اتصال Wi-Fi غير مفعّل في هذا الإصدار.",
+                13f,
+                muted
+            )
+        )
         root.addView(infoCard)
 
         setContentView(scroll)
@@ -411,15 +515,46 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun requestBluetoothPermissions() {
         if (Build.VERSION.SDK_INT >= 31) {
-            val permissions = arrayOf(
+            val permissions = mutableListOf(
                 Manifest.permission.BLUETOOTH_CONNECT,
                 Manifest.permission.BLUETOOTH_ADVERTISE
             )
+
+            if (Build.VERSION.SDK_INT >= 33) {
+                permissions.add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+
             val missing = permissions.filter {
                 checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
             }
+
             if (missing.isNotEmpty()) {
                 requestPermissions(missing.toTypedArray(), 100)
+            }
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(
+            requestCode,
+            permissions,
+            grantResults
+        )
+
+        if (requestCode == 100) {
+            val bluetoothGranted =
+                Build.VERSION.SDK_INT < 31 ||
+                checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) ==
+                PackageManager.PERMISSION_GRANTED
+
+            if (bluetoothGranted) {
+                show("تم منح صلاحيات Bluetooth")
+            } else {
+                show("يلزم السماح بصلاحية Bluetooth للاتصال")
             }
         }
     }
@@ -431,8 +566,8 @@ class MainActivity : Activity(), SensorEventListener {
         }
 
         if (Build.VERSION.SDK_INT >= 31 &&
-            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
-            != PackageManager.PERMISSION_GRANTED
+            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) !=
+            PackageManager.PERMISSION_GRANTED
         ) {
             requestBluetoothPermissions()
             show("اسمح بصلاحيات Bluetooth أولاً")
@@ -441,104 +576,138 @@ class MainActivity : Activity(), SensorEventListener {
 
         try {
             val adapter = BluetoothAdapter.getDefaultAdapter()
+
             if (adapter == null) {
                 show("Bluetooth غير متاح")
                 return
             }
 
             if (!adapter.isEnabled) {
-                startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+                startActivity(
+                    Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)
+                )
                 return
             }
 
-            status.text = "جارٍ تجهيز الاتصال..."
+            status.text = "جارٍ تشغيل خدمة Bluetooth HID..."
+            status.setTextColor(accent)
+            deviceChooserShown = false
 
-            val opened = adapter.getProfileProxy(
-                this,
-                object : BluetoothProfile.ServiceListener {
-                    override fun onServiceConnected(
-                        profile: Int,
-                        proxy: BluetoothProfile
-                    ) {
-                        if (profile != BluetoothProfile.HID_DEVICE) return
+            val serviceIntent = Intent(this, BluetoothHidService::class.java)
 
-                        hid = proxy as BluetoothHidDevice
-                        val settings = BluetoothHidDeviceAppSdpSettings(
-                            "Xiaomi Air Remote",
-                            "Wireless Remote, Mouse and Keyboard",
-                            "Xiaomi Air Remote",
-                            BluetoothHidDevice.SUBCLASS1_COMBO,
-                            descriptor
-                        )
+            if (Build.VERSION.SDK_INT >= 26) {
+                startForegroundService(serviceIntent)
+            } else {
+                startService(serviceIntent)
+            }
 
-                        val accepted = hid?.registerApp(
-                            settings, null, null, executor, callback
-                        ) ?: false
-
-                        status.text = if (accepted) {
-                            "جارٍ تسجيل Bluetooth HID..."
-                        } else {
-                            "تعذّر تسجيل HID"
-                        }
-                    }
-
-                    override fun onServiceDisconnected(profile: Int) {
-                        hid = null
-                        host = null
-                        registered = false
-                        status.text = "انقطع اتصال Bluetooth"
-                    }
-                },
-                BluetoothProfile.HID_DEVICE
-            )
-
-            if (!opened) status.text = "ملف HID غير متاح حالياً"
+            if (!serviceBound) {
+                serviceBound = bindService(
+                    serviceIntent,
+                    serviceConnection,
+                    Context.BIND_AUTO_CREATE
+                )
+            }
 
         } catch (e: SecurityException) {
             show("تحقق من صلاحيات Bluetooth")
         } catch (e: Exception) {
-            show("تعذّر بدء Bluetooth: ${e.message}")
+            show("تعذر بدء Bluetooth: ${e.message}")
         }
     }
 
-    private fun sendMouse(dx: Int, dy: Int, buttons: Int, wheel: Int) {
+    private fun showBondedDevices() {
+        if (!registered || deviceChooserShown) return
+
+        try {
+            val adapter = BluetoothAdapter.getDefaultAdapter()
+            val devices = adapter?.bondedDevices?.toList() ?: emptyList()
+
+            if (devices.isEmpty()) {
+                show("لا توجد أجهزة مقترنة. افتح إعدادات Bluetooth في التلفزيون واقرن الهاتف أولاً.")
+                startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                return
+            }
+
+            val names = devices.map { deviceName(it) }.toTypedArray()
+
+            AlertDialog.Builder(this)
+                .setTitle("اختر التلفزيون")
+                .setItems(names) { _, which ->
+                    val selected = devices[which]
+                    host = selected
+                    connectionInfo.text = deviceName(selected)
+                    status.text = "جارٍ الاتصال بالتلفزيون..."
+                    status.setTextColor(accent)
+                    hidService?.connect(selected)
+                }
+                .setNegativeButton("إلغاء", null)
+                .show()
+
+            deviceChooserShown = true
+
+        } catch (e: SecurityException) {
+            show("لا توجد صلاحية لقراءة أجهزة Bluetooth المقترنة")
+        } catch (e: Exception) {
+            show("تعذر عرض الأجهزة: ${e.message}")
+        }
+    }
+
+    private fun sendMouse(
+        dx: Int,
+        dy: Int,
+        buttons: Int,
+        wheel: Int
+    ) {
         val device = host ?: return
+
         val report = byteArrayOf(
             buttons.toByte(),
             dx.coerceIn(-127, 127).toByte(),
             dy.coerceIn(-127, 127).toByte(),
             wheel.coerceIn(-127, 127).toByte()
         )
-        try {
-            hid?.sendReport(device, 1, report)
-        } catch (_: Exception) {}
+
+        hidService?.sendReport(device, 1, report)
     }
 
     private fun sendKey(code: Int, modifier: Int = 0) {
         val device = host ?: return
-        try {
-            hid?.sendReport(device, 2, byteArrayOf(
-                modifier.toByte(), 0, code.toByte(), 0, 0, 0, 0, 0
-            ))
-            hid?.sendReport(device, 2, ByteArray(8))
-        } catch (_: Exception) {}
+
+        hidService?.sendReport(
+            device,
+            2,
+            byteArrayOf(
+                modifier.toByte(), 0, code.toByte(),
+                0, 0, 0, 0, 0
+            )
+        )
+
+        hidService?.sendReport(device, 2, ByteArray(8))
     }
 
     private fun sendConsumer(usage: Int) {
         val device = host ?: return
-        try {
-            hid?.sendReport(device, 3, byteArrayOf(
+
+        hidService?.sendReport(
+            device,
+            3,
+            byteArrayOf(
                 (usage and 0xFF).toByte(),
                 ((usage shr 8) and 0xFF).toByte()
-            ))
-            hid?.sendReport(device, 3, byteArrayOf(0, 0))
-        } catch (_: Exception) {}
+            )
+        )
+
+        hidService?.sendReport(device, 3, byteArrayOf(0, 0))
     }
 
     private fun sendText(value: String) {
+        var unsupported = false
+
         for (character in value) {
             val code = character.lowercaseChar()
             val shift = character.isUpperCase()
+
             val key = when (code) {
                 in 'a'..'z' -> code.code - 'a'.code + 0x04
                 in '1'..'9' -> code.code - '1'.code + 0x1E
@@ -547,20 +716,33 @@ class MainActivity : Activity(), SensorEventListener {
                 '\n' -> 0x28
                 else -> 0
             }
-            if (key != 0) sendKey(key, if (shift) 0x02 else 0)
+
+            if (key != 0) {
+                sendKey(key, if (shift) 0x02 else 0)
+            } else {
+                unsupported = true
+            }
+        }
+
+        if (unsupported) {
+            show("الإرسال الحالي يدعم الأحرف الإنجليزية والأرقام الأساسية فقط")
         }
     }
 
     private fun startGyroscope() {
         val sensor = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+
         if (sensor == null) {
             airMouseEnabled = false
             airButton.text = "الجيروسكوب غير متاح"
             show("لم يتم العثور على جيروسكوب")
             return
         }
+
         sensorManager.registerListener(
-            this, sensor, SensorManager.SENSOR_DELAY_GAME
+            this,
+            sensor,
+            SensorManager.SENSOR_DELAY_GAME
         )
     }
 
@@ -570,9 +752,13 @@ class MainActivity : Activity(), SensorEventListener {
 
     override fun onSensorChanged(event: SensorEvent?) {
         if (!airMouseEnabled || host == null || event == null) return
+
         val dx = (-event.values[1] * 18f).toInt()
         val dy = (event.values[0] * 18f).toInt()
-        if (abs(dx) + abs(dy) > 0) sendMouse(dx, dy, 0, 0)
+
+        if (abs(dx) + abs(dy) > 0) {
+            sendMouse(dx, dy, 0, 0)
+        }
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
@@ -601,14 +787,20 @@ class MainActivity : Activity(), SensorEventListener {
 
     override fun onDestroy() {
         stopGyroscope()
+
         try {
-            hid?.unregisterApp()
-        } catch (_: Exception) {}
-        try {
-            BluetoothAdapter.getDefaultAdapter()?.closeProfileProxy(
-                BluetoothProfile.HID_DEVICE, hid
-            )
-        } catch (_: Exception) {}
+            hidService?.setListener(null)
+        } catch (_: Exception) {
+        }
+
+        if (serviceBound) {
+            try {
+                unbindService(serviceConnection)
+            } catch (_: Exception) {
+            }
+            serviceBound = false
+        }
+
         super.onDestroy()
     }
 }
