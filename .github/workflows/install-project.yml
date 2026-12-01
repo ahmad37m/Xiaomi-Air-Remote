@@ -1,0 +1,30 @@
+
+name: Install Android project files
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract project
+        run: |
+          set -e
+          unzip Xiaomi-Air-Remote-HID-Test.zip -d /tmp/project
+          cp -a /tmp/project/XiaomiAirRemote-HID-Test/. .
+          rm Xiaomi-Air-Remote-HID-Test.zip
+
+      - name: Commit project files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Install Xiaomi Air Remote project"
+          git push
