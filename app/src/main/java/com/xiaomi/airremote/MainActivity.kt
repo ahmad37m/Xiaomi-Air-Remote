@@ -1,4 +1,3 @@
-
 package com.xiaomi.airremote
 
 import android.Manifest
@@ -62,11 +61,23 @@ class MainActivity : Activity(), SensorEventListener {
     private var smoothY = 0f
 
     private var calibrationCount = 0
-    private var calibrationYawSin = 0f
-    private var calibrationYawCos = 0f
-    private var calibrationPitch = 0f
-    private var baseYaw = 0f
-    private var basePitch = 0f
+
+    private var sumForwardX = 0f
+    private var sumForwardY = 0f
+    private var sumForwardZ = 0f
+
+    private var sumRightX = 0f
+    private var sumRightY = 0f
+    private var sumRightZ = 0f
+
+    private var baseForwardX = 0f
+    private var baseForwardY = 1f
+    private var baseForwardZ = 0f
+
+    private var baseRightX = 1f
+    private var baseRightY = 0f
+    private var baseRightZ = 0f
+
     private var previousTargetX = 0f
     private var previousTargetY = 0f
     private var rotationSensor: Sensor? = null
@@ -282,11 +293,10 @@ class MainActivity : Activity(), SensorEventListener {
     private fun buildInterface() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(8), dp(2), dp(8), dp(2))
+            setPadding(dp(10), dp(8), dp(10), dp(8))
             setBackgroundColor(backgroundColor)
         }
 
-        // Header
         val header = horizontalRow()
         header.gravity = Gravity.CENTER_VERTICAL
 
@@ -308,7 +318,7 @@ class MainActivity : Activity(), SensorEventListener {
 
         header.addView(
             titleColumn,
-            LinearLayout.LayoutParams(0, dp(36), 1f)
+            LinearLayout.LayoutParams(0, dp(42), 1f)
         )
 
         status = makeText("غير متصل", 11f, mutedColor, true)
@@ -320,19 +330,18 @@ class MainActivity : Activity(), SensorEventListener {
 
         header.addView(
             connectButton,
-            LinearLayout.LayoutParams(dp(82), dp(34)).apply {
+            LinearLayout.LayoutParams(dp(88), dp(40)).apply {
                 setMargins(dp(5), 0, 0, 0)
             }
         )
 
         root.addView(header)
 
-        // Home / Back / Menu
         val systemRow = horizontalRow()
         systemRow.layoutParams =
-            LinearLayout.LayoutParams(-1, dp(36)).apply {
-                topMargin = dp(2)
-                bottomMargin = dp(2)
+            LinearLayout.LayoutParams(-1, dp(42)).apply {
+                topMargin = dp(5)
+                bottomMargin = dp(5)
             }
 
         weightedButton(systemRow, "⌂ الرئيسية") {
@@ -347,11 +356,10 @@ class MainActivity : Activity(), SensorEventListener {
 
         root.addView(systemRow)
 
-        // Mode switch
         val modeRow = horizontalRow()
         modeRow.layoutParams =
-            LinearLayout.LayoutParams(-1, dp(32)).apply {
-                bottomMargin = dp(3)
+            LinearLayout.LayoutParams(-1, dp(38)).apply {
+                bottomMargin = dp(5)
             }
 
         touchModeButton = makeButton("لوحة اللمس") {
@@ -378,7 +386,6 @@ class MainActivity : Activity(), SensorEventListener {
 
         root.addView(modeRow)
 
-        // Main control area
         controlArea = FrameLayout(this).apply {
             background = shape(cardColor, 22)
         }
@@ -435,16 +442,15 @@ class MainActivity : Activity(), SensorEventListener {
 
         root.addView(
             controlArea,
-            LinearLayout.LayoutParams(-1, dp(118)).apply {
-                bottomMargin = dp(4)
+            LinearLayout.LayoutParams(-1, 0, 1f).apply {
+                bottomMargin = dp(5)
             }
         )
 
-        // Air mouse controls
         val airRow = horizontalRow()
         airRow.layoutParams =
-            LinearLayout.LayoutParams(-1, dp(36)).apply {
-                bottomMargin = dp(2)
+            LinearLayout.LayoutParams(-1, dp(42)).apply {
+                bottomMargin = dp(3)
             }
 
         airButton = makeButton("تشغيل Air Mouse") {
@@ -518,15 +524,14 @@ class MainActivity : Activity(), SensorEventListener {
         airState = makeText("Air Mouse متوقف", 10f, mutedColor)
         root.addView(
             airState,
-            LinearLayout.LayoutParams(-1, dp(15))
+            LinearLayout.LayoutParams(-1, dp(18))
         )
 
-        // Volume
         val volumeRow = horizontalRow()
         volumeRow.layoutParams =
-            LinearLayout.LayoutParams(-1, dp(32)).apply {
-                topMargin = dp(1)
-                bottomMargin = dp(2)
+            LinearLayout.LayoutParams(-1, dp(38)).apply {
+                topMargin = dp(2)
+                bottomMargin = dp(3)
             }
 
         weightedButton(volumeRow, "−") {
@@ -591,11 +596,10 @@ class MainActivity : Activity(), SensorEventListener {
 
         root.addView(volumeRow)
 
-        // Media and keyboard
         val bottomRow = horizontalRow()
         bottomRow.layoutParams =
-            LinearLayout.LayoutParams(-1, dp(36)).apply {
-                topMargin = dp(1)
+            LinearLayout.LayoutParams(-1, dp(42)).apply {
+                topMargin = dp(2)
             }
 
         weightedButton(bottomRow, "⏮") {
@@ -614,6 +618,7 @@ class MainActivity : Activity(), SensorEventListener {
         root.addView(bottomRow)
 
         setContentView(root)
+
         root.setOnApplyWindowInsetsListener { view, insets ->
             val topBottom = if (Build.VERSION.SDK_INT >= 30) {
                 val bars = insets.getInsets(WindowInsets.Type.systemBars())
@@ -622,14 +627,16 @@ class MainActivity : Activity(), SensorEventListener {
                 @Suppress("DEPRECATION")
                 Pair(insets.systemWindowInsetTop, insets.systemWindowInsetBottom)
             }
+
             view.setPadding(
-                dp(8),
-                dp(2) + topBottom.first,
-                dp(8),
-                dp(2) + topBottom.second
+                dp(10),
+                dp(8) + topBottom.first,
+                dp(10),
+                dp(8) + topBottom.second
             )
             insets
         }
+
         root.requestApplyInsets()
         setControlMode(true)
     }
@@ -806,13 +813,20 @@ class MainActivity : Activity(), SensorEventListener {
         }
 
         calibrationCount = 30
-        calibrationYawSin = 0f
-        calibrationYawCos = 0f
-        calibrationPitch = 0f
+
+        sumForwardX = 0f
+        sumForwardY = 0f
+        sumForwardZ = 0f
+
+        sumRightX = 0f
+        sumRightY = 0f
+        sumRightZ = 0f
+
         smoothX = 0f
         smoothY = 0f
         previousTargetX = 0f
         previousTargetY = 0f
+
         airState.text = "وجّه الهاتف إلى منتصف الشاشة وثبّته..."
         airState.setTextColor(accentColor)
         show("ثبّت الهاتف موجهاً إلى منتصف التلفزيون لمدة ثانية")
@@ -839,41 +853,60 @@ class MainActivity : Activity(), SensorEventListener {
         lastSensorTimestamp = 0L
     }
 
-    private fun normalizeAngle(angle: Float): Float {
-        var value = angle
-        while (value > Math.PI.toFloat()) value -= (2.0 * Math.PI).toFloat()
-        while (value < -Math.PI.toFloat()) value += (2.0 * Math.PI).toFloat()
-        return value
-    }
-
     override fun onSensorChanged(event: SensorEvent?) {
         if (!airMouseEnabled || event == null) return
 
         val matrix = FloatArray(9)
-        val orientation = FloatArray(3)
         SensorManager.getRotationMatrixFromVector(matrix, event.values)
-        SensorManager.getOrientation(matrix, orientation)
 
-        val yaw = orientation[0]
-        val pitch = orientation[1]
+        // محور +Y يمثل مقدمة الهاتف، ومحور +X يمثل يمين الهاتف.
+        val fx = matrix[1]
+        val fy = matrix[4]
+        val fz = matrix[7]
 
+        val rx = matrix[0]
+        val ry = matrix[3]
+        val rz = matrix[6]
+
+        // جمع عينات المعايرة لتحديد اتجاه الهاتف الأساسي.
         if (calibrationCount > 0) {
-            calibrationYawSin += kotlin.math.sin(yaw.toDouble()).toFloat()
-            calibrationYawCos += kotlin.math.cos(yaw.toDouble()).toFloat()
-            calibrationPitch += pitch
+            sumForwardX += fx
+            sumForwardY += fy
+            sumForwardZ += fz
+
+            sumRightX += rx
+            sumRightY += ry
+            sumRightZ += rz
+
             calibrationCount--
 
             if (calibrationCount == 0) {
-                baseYaw = kotlin.math.atan2(
-                    calibrationYawSin.toDouble(),
-                    calibrationYawCos.toDouble()
-                ).toFloat()
-                basePitch = calibrationPitch / 30f
+                val forwardLength = kotlin.math.sqrt(
+                    sumForwardX * sumForwardX +
+                    sumForwardY * sumForwardY +
+                    sumForwardZ * sumForwardZ
+                ).coerceAtLeast(0.0001f)
+
+                baseForwardX = sumForwardX / forwardLength
+                baseForwardY = sumForwardY / forwardLength
+                baseForwardZ = sumForwardZ / forwardLength
+
+                val rightLength = kotlin.math.sqrt(
+                    sumRightX * sumRightX +
+                    sumRightY * sumRightY +
+                    sumRightZ * sumRightZ
+                ).coerceAtLeast(0.0001f)
+
+                baseRightX = sumRightX / rightLength
+                baseRightY = sumRightY / rightLength
+                baseRightZ = sumRightZ / rightLength
+
                 previousTargetX = 0f
                 previousTargetY = 0f
                 smoothX = 0f
                 smoothY = 0f
-                airState.text = "تمت المعايرة — وجّه الهاتف لتحريك المؤشر"
+
+                airState.text = "تمت المعايرة — حرّك الهاتف كالعصا"
                 airState.setTextColor(greenColor)
             }
             return
@@ -881,12 +914,53 @@ class MainActivity : Activity(), SensorEventListener {
 
         if (host == null) return
 
-        val yawDelta = normalizeAngle(yaw - baseYaw)
-        val pitchDelta = pitch - basePitch
-        val targetX = -yawDelta * airSensitivity
-        val targetY = -pitchDelta * airSensitivity
+        val forwardLength = kotlin.math.sqrt(
+            fx * fx + fy * fy + fz * fz
+        ).coerceAtLeast(0.0001f)
+
+        val currentForwardX = fx / forwardLength
+        val currentForwardY = fy / forwardLength
+        val currentForwardZ = fz / forwardLength
+
+        val forwardDot =
+            currentForwardX * baseForwardX +
+            currentForwardY * baseForwardY +
+            currentForwardZ * baseForwardZ
+
+        val rightDot =
+            currentForwardX * baseRightX +
+            currentForwardY * baseRightY +
+            currentForwardZ * baseRightZ
+
+        val horizontalAngle = kotlin.math.atan2(
+            rightDot,
+            forwardDot
+        )
+
+        val currentElevation = kotlin.math.atan2(
+            currentForwardZ,
+            kotlin.math.sqrt(
+                currentForwardX * currentForwardX +
+                currentForwardY * currentForwardY
+            ).coerceAtLeast(0.0001f)
+        )
+
+        val baseElevation = kotlin.math.atan2(
+            baseForwardZ,
+            kotlin.math.sqrt(
+                baseForwardX * baseForwardX +
+                baseForwardY * baseForwardY
+            ).coerceAtLeast(0.0001f)
+        )
+
+        val verticalAngle = currentElevation - baseElevation
+
+        val targetX = horizontalAngle * airSensitivity
+        val targetY = -verticalAngle * airSensitivity
+
         val deltaX = targetX - previousTargetX
         val deltaY = targetY - previousTargetY
+
         previousTargetX = targetX
         previousTargetY = targetY
 
@@ -895,6 +969,7 @@ class MainActivity : Activity(), SensorEventListener {
 
         val dx = smoothX.roundToInt().coerceIn(-127, 127)
         val dy = smoothY.roundToInt().coerceIn(-127, 127)
+
         smoothX -= dx
         smoothY -= dy
 
