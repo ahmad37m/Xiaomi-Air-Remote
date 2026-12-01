@@ -1,8 +1,10 @@
 
 package com.xiaomi.airremote
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.Service
-import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothHidDevice
 import android.bluetooth.BluetoothHidDeviceAppSdpSettings
@@ -10,9 +12,10 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.content.Intent
 import android.os.Binder
-import android.os.IBinder
 import android.os.Build
-import android.content.pm.PackageManager
+import android.os.IBinder
+import android.content.pm.ServiceInfo
+import android.util.Log
 import java.util.concurrent.Executor
 
 class BluetoothHidService : Service() {
@@ -23,19 +26,20 @@ class BluetoothHidService : Service() {
         fun onError(message: String)
     }
 
+    inner class LocalBinder : Binder() {
+        fun getService() = this@BluetoothHidService
+    }
+
     private val binder = LocalBinder()
     private var hid: BluetoothHidDevice? = null
     private var listener: Listener? = null
-    private var pendingDescriptor: ByteArray? = null
+    private var descriptor: ByteArray? = null
     private var pendingDevice: BluetoothDevice? = null
     private var registered = false
+    private var profileRequested = false
 
     private val executor = Executor { command ->
         command.run()
-    }
-
-    inner class LocalBinder : Binder() {
-        fun getService(): BluetoothHidService = this@BluetoothHidService
     }
 
     private val callback = object : BluetoothHidDevice.Callback() {
@@ -57,6 +61,10 @@ class BluetoothHidService : Service() {
             state: Int
         ) {
             listener?.onConnectionChanged(device, state)
+
+            if (state == BluetoothProfile.STATE_CONNECTED) {
+                startForegroundNotification()
+            }
         }
     }
 
@@ -70,9 +78,10 @@ class BluetoothHidService : Service() {
                 if (profile != BluetoothProfile.HID_DEVICE) return
 
                 hid = proxy as BluetoothHidDevice
-                val descriptor = pendingDescriptor ?: return
 
-                register(descriptor)
+                descriptor?.let {
+                    register(it)
+                }
             }
 
             override fun onServiceDisconnected(profile: Int) {
@@ -86,39 +95,35 @@ class BluetoothHidService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        createNotificationChannel()
+        startForegroundNotification()
+        openHidProfile()
+    }
 
-        if (Build.VERSION.SDK_INT < 28) {
-            listener?.onError("يتطلب Android 9 أو أحدث")
-            return
-        }
+    private fun openHidProfile() {
+        if (profileRequested) return
 
         try {
-            val manager =
-                getSystemService(BluetoothManager::class.java)
-
+            val manager = getSystemService(BluetoothManager::class.java)
             val adapter = manager?.adapter
-            if (adapter == null) {
-                listener?.onError("Bluetooth غير متاح")
+
+            if (adapter == null || !adapter.isEnabled) {
+                listener?.onError("تحقق من تشغيل Bluetooth")
                 return
             }
 
-            if (!adapter.isEnabled) {
-                listener?.onError("Bluetooth متوقف")
-                return
-            }
-
-            val opened = adapter.getProfileProxy(
+            profileRequested = adapter.getProfileProxy(
                 this,
                 profileListener,
                 BluetoothProfile.HID_DEVICE
             )
 
-            if (!opened) {
+            if (!profileRequested) {
                 listener?.onError("ملف Bluetooth HID غير متاح")
             }
 
         } catch (e: SecurityException) {
-            listener?.onError("لا توجد صلاحية Bluetooth")
+            listener?.onError("صلاحية Bluetooth غير متاحة")
         } catch (e: Exception) {
             listener?.onError(
                 e.message ?: "تعذر تهيئة Bluetooth"
@@ -130,27 +135,24 @@ class BluetoothHidService : Service() {
         listener = value
     }
 
-    fun startRegistration(
-        descriptor: ByteArray,
-        device: BluetoothDevice? = null
-    ) {
-        pendingDescriptor = descriptor
-        pendingDevice = device
+    fun startRegistration(reportDescriptor: ByteArray) {
+        descriptor = reportDescriptor
 
-        val current = hid
-        if (current != null) {
-            register(descriptor)
+        if (hid == null) {
+            openHidProfile()
+        } else {
+            register(reportDescriptor)
         }
     }
 
-    private fun register(descriptor: ByteArray) {
+    private fun register(reportDescriptor: ByteArray) {
         try {
             val settings = BluetoothHidDeviceAppSdpSettings(
                 "Xiaomi Air Remote",
                 "Wireless Remote, Mouse and Keyboard",
                 "Xiaomi Air Remote",
                 BluetoothHidDevice.SUBCLASS1_COMBO,
-                descriptor
+                reportDescriptor
             )
 
             val accepted = hid?.registerApp(
@@ -162,9 +164,7 @@ class BluetoothHidService : Service() {
             ) ?: false
 
             if (!accepted) {
-                listener?.onError(
-                    "رفض النظام طلب تسجيل HID"
-                )
+                listener?.onError("رفض النظام طلب تسجيل HID")
             }
 
         } catch (e: SecurityException) {
@@ -198,9 +198,12 @@ class BluetoothHidService : Service() {
         reportId: Int,
         data: ByteArray
     ): Boolean {
+        if (!registered) return false
+
         return try {
             hid?.sendReport(device, reportId, data) ?: false
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.e("XiaomiAirRemote", "sendReport failed", e)
             false
         }
     }
@@ -210,12 +213,66 @@ class BluetoothHidService : Service() {
     fun disconnect(device: BluetoothDevice) {
         try {
             hid?.disconnect(device)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.e("XiaomiAirRemote", "disconnect failed", e)
         }
     }
 
-    override fun onBind(intent: Intent?): IBinder {
-        return binder
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            val channel = NotificationChannel(
+                "xiaomi_hid_channel",
+                "Xiaomi Air Remote",
+                NotificationManager.IMPORTANCE_LOW
+            )
+
+            getSystemService(NotificationManager::class.java)
+                .createNotificationChannel(channel)
+        }
+    }
+
+    private fun startForegroundNotification() {
+        val notification = if (Build.VERSION.SDK_INT >= 26) {
+            Notification.Builder(this, "xiaomi_hid_channel")
+                .setContentTitle("Xiaomi Air Remote")
+                .setContentText("خدمة Bluetooth HID نشطة")
+                .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+                .setOngoing(true)
+                .build()
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+                .setContentTitle("Xiaomi Air Remote")
+                .setContentText("خدمة Bluetooth HID نشطة")
+                .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+                .setOngoing(true)
+                .build()
+        }
+
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(
+                    1001,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                )
+            } else {
+                startForeground(1001, notification)
+            }
+        } catch (e: Exception) {
+            Log.e("XiaomiAirRemote", "Foreground start failed", e)
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder = binder
+
+    override fun onStartCommand(
+        intent: Intent?,
+        flags: Int,
+        startId: Int
+    ): Int {
+        openHidProfile()
+        return START_STICKY
     }
 
     override fun onDestroy() {
@@ -228,10 +285,10 @@ class BluetoothHidService : Service() {
             val adapter =
                 getSystemService(BluetoothManager::class.java)?.adapter
 
-            if (hid != null) {
+            hid?.let {
                 adapter?.closeProfileProxy(
                     BluetoothProfile.HID_DEVICE,
-                    hid
+                    it
                 )
             }
         } catch (_: Exception) {
@@ -240,7 +297,6 @@ class BluetoothHidService : Service() {
         hid = null
         registered = false
         listener = null
-
         super.onDestroy()
     }
 }
