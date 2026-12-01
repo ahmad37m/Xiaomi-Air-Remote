@@ -1143,3 +1143,4 @@ class MainActivity : Activity(), SensorEventListener {
 
         super.onDestroy()
     }
+}
