@@ -417,7 +417,6 @@ class MainActivity : Activity(), SensorEventListener {
         touchTopRow.addView(touchPad, LinearLayout.LayoutParams(0, -1, 1f).apply {
             setMargins(0, 0, dp(5), dp(5))
         })
-        })
 
         verticalScrollStrip = makeText(
             "↕\nتمرير",
