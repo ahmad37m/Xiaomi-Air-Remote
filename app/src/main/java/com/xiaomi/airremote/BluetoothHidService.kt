@@ -255,9 +255,6 @@ class BluetoothHidService : Service() {
 
         if (hid == null) {
             openHidProfile()
-            if (profileRequested) {
-                scheduleRetry()
-            }
         } else {
             register(reportDescriptor)
         }
