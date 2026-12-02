@@ -8,14 +8,12 @@ import kotlin.math.atan2
 import kotlin.math.hypot
 
 /**
- * Air Mouse جديد: يحوّل دوران الهاتف إلى حركة مؤشر نسبية (dx, dy) ترسلها عبر Bluetooth HID.
+ * Converts phone orientation changes into relative mouse movement reports.
  *
- * - يستخدم GAME_ROTATION_VECTOR (جيروسكوب + مقياس تسارع، بدون مغناطيس) فلا تحدث قفزات قرب السماعات أو التلفاز.
- *   وإن لم يتوفر يرجع إلى ROTATION_VECTOR.
- * - يرسل فرق الزاوية بين قراءتين فقط، لذلك لا يحتاج معايرة ولا إعادة تمركز ولا يتراكم فيه انحراف.
- * - المؤشر يتحرك فقط عندما تكون [active] = true (دائمًا، أو أثناء ضغط زر).
- *
- * الربط في MainActivity (انظر الشرح في آخر الملف).
+ * GAME_ROTATION_VECTOR is preferred; ROTATION_VECTOR is used as a fallback.
+ * Movement is emitted only while [active] is true. Activating the feature
+ * establishes a fresh orientation reference to avoid an initial cursor jump.
+ * Sensor drift and accuracy depend on the device hardware and environment.
  */
 class AirMouse(
     private val sensorManager: SensorManager,
