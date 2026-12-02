@@ -27,5 +27,5 @@ android {
 }
 
 dependencies {
-    implementation("com.github.rhythmcache.adb-kt:adb-kt:1.0.13")
+    implementation("com.github.rhythmcache:adb-kt:1.0.13")
 }
