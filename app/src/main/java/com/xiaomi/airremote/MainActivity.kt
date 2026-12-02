@@ -1153,6 +1153,7 @@ class MainActivity : Activity() {
             if (savedDevice != null) {
                 host = savedDevice
                 status.text = "جارٍ الاتصال بالتلفزيون المحفوظ..."
+                deviceChooserShown = true
                 hidService?.connect(savedDevice)
                 return
             }
