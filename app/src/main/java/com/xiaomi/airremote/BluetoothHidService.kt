@@ -37,13 +37,23 @@ class BluetoothHidService : Service() {
     private var listener: Listener? = null
     private var descriptor: ByteArray? = null
     private var pendingDevice: BluetoothDevice? = null
+
     private var registered = false
     private var profileRequested = false
     private var retryCount = 0
     private val maxRetries = 3
+    private var connectionRetryCount = 0
+    private val maxConnectionRetries = 3
     private var destroyed = false
 
     private val retryHandler = Handler(Looper.getMainLooper())
+
+    private val profileRequestTimeout = Runnable {
+        if (!destroyed && hid == null && profileRequested) {
+            profileRequested = false
+            scheduleRetry()
+        }
+    }
 
     private val retryRunnable = Runnable {
         if (!destroyed && !registered && retryCount < maxRetries) {
@@ -57,6 +67,19 @@ class BluetoothHidService : Service() {
         }
     }
 
+    private val connectionRetryRunnable = Runnable {
+        val device = pendingDevice
+
+        if (!destroyed &&
+            registered &&
+            device != null &&
+            connectionRetryCount < maxConnectionRetries
+        ) {
+            connectionRetryCount++
+            attemptConnection(device)
+        }
+    }
+
     private fun scheduleRetry() {
         if (destroyed || registered || retryCount >= maxRetries) return
 
@@ -67,6 +90,22 @@ class BluetoothHidService : Service() {
     private fun resetRetries() {
         retryHandler.removeCallbacks(retryRunnable)
         retryCount = 0
+    }
+
+    private fun scheduleConnectionRetry() {
+        if (destroyed ||
+            !registered ||
+            pendingDevice == null ||
+            connectionRetryCount >= maxConnectionRetries
+        ) return
+
+        retryHandler.removeCallbacks(connectionRetryRunnable)
+        retryHandler.postDelayed(connectionRetryRunnable, 2000)
+    }
+
+    private fun resetConnectionRetries() {
+        retryHandler.removeCallbacks(connectionRetryRunnable)
+        connectionRetryCount = 0
     }
 
     private val executor = Executor { command ->
@@ -84,7 +123,10 @@ class BluetoothHidService : Service() {
 
             if (isRegistered) {
                 resetRetries()
-                pendingDevice?.let { connect(it) }
+                pendingDevice?.let {
+                    resetConnectionRetries()
+                    attemptConnection(it)
+                }
             } else {
                 scheduleRetry()
             }
@@ -96,8 +138,19 @@ class BluetoothHidService : Service() {
         ) {
             listener?.onConnectionChanged(device, state)
 
-            if (state == BluetoothProfile.STATE_CONNECTED) {
-                startForegroundNotification()
+            when (state) {
+                BluetoothProfile.STATE_CONNECTED -> {
+                    if (pendingDevice?.address == device.address) {
+                        resetConnectionRetries()
+                    }
+                    startForegroundNotification()
+                }
+
+                BluetoothProfile.STATE_DISCONNECTED -> {
+                    if (pendingDevice?.address == device.address) {
+                        scheduleConnectionRetry()
+                    }
+                }
             }
         }
     }
@@ -111,7 +164,25 @@ class BluetoothHidService : Service() {
             ) {
                 if (profile != BluetoothProfile.HID_DEVICE) return
 
-                hid = proxy as BluetoothHidDevice
+                retryHandler.removeCallbacks(profileRequestTimeout)
+                profileRequested = false
+
+                val newHid = proxy as BluetoothHidDevice
+
+                if (hid != null && hid !== newHid) {
+                    try {
+                        val adapter =
+                            getSystemService(BluetoothManager::class.java)?.adapter
+                        adapter?.closeProfileProxy(
+                            BluetoothProfile.HID_DEVICE,
+                            newHid
+                        )
+                    } catch (_: Exception) {
+                    }
+                    return
+                }
+
+                hid = newHid
 
                 descriptor?.let {
                     register(it)
@@ -120,6 +191,7 @@ class BluetoothHidService : Service() {
 
             override fun onServiceDisconnected(profile: Int) {
                 if (profile == BluetoothProfile.HID_DEVICE) {
+                    retryHandler.removeCallbacks(profileRequestTimeout)
                     hid = null
                     registered = false
                     profileRequested = false
@@ -137,7 +209,7 @@ class BluetoothHidService : Service() {
     }
 
     private fun openHidProfile() {
-        if (profileRequested || destroyed) return
+        if (profileRequested || hid != null || destroyed) return
 
         try {
             val manager = getSystemService(BluetoothManager::class.java)
@@ -154,14 +226,19 @@ class BluetoothHidService : Service() {
                 BluetoothProfile.HID_DEVICE
             )
 
-            if (!profileRequested) {
+            if (profileRequested) {
+                retryHandler.removeCallbacks(profileRequestTimeout)
+                retryHandler.postDelayed(profileRequestTimeout, 10000)
+            } else {
                 listener?.onError("ملف Bluetooth HID غير متاح")
                 scheduleRetry()
             }
 
         } catch (e: SecurityException) {
+            profileRequested = false
             listener?.onError("صلاحية Bluetooth غير متاحة")
         } catch (e: Exception) {
+            profileRequested = false
             listener?.onError(
                 e.message ?: "تعذر تهيئة Bluetooth"
             )
@@ -187,7 +264,7 @@ class BluetoothHidService : Service() {
     }
 
     private fun register(reportDescriptor: ByteArray) {
-        if (destroyed) return
+        if (destroyed || registered) return
 
         try {
             val settings = BluetoothHidDeviceAppSdpSettings(
@@ -223,17 +300,25 @@ class BluetoothHidService : Service() {
     }
 
     fun connect(device: BluetoothDevice): Boolean {
+        pendingDevice = device
+        resetConnectionRetries()
+
         if (!registered) {
-            pendingDevice = device
             return false
         }
 
+        return attemptConnection(device)
+    }
+
+    private fun attemptConnection(device: BluetoothDevice): Boolean {
+        if (destroyed || !registered) return false
+
         return try {
-            pendingDevice = device
             val connected = hid?.connect(device) ?: false
 
             if (!connected) {
                 listener?.onError("تعذر بدء الاتصال بالتلفزيون")
+                scheduleConnectionRetry()
             }
 
             connected
@@ -241,6 +326,7 @@ class BluetoothHidService : Service() {
             listener?.onError(
                 e.message ?: "تعذر الاتصال بالتلفزيون"
             )
+            scheduleConnectionRetry()
             false
         }
     }
@@ -263,6 +349,11 @@ class BluetoothHidService : Service() {
     fun isRegistered(): Boolean = registered
 
     fun disconnect(device: BluetoothDevice) {
+        if (pendingDevice?.address == device.address) {
+            pendingDevice = null
+            resetConnectionRetries()
+        }
+
         try {
             hid?.disconnect(device)
         } catch (e: Exception) {
@@ -351,6 +442,7 @@ class BluetoothHidService : Service() {
 
         hid = null
         registered = false
+        pendingDevice = null
         listener = null
         super.onDestroy()
     }
