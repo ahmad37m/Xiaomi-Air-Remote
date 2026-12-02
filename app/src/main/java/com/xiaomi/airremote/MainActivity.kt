@@ -78,8 +78,6 @@ class MainActivity : Activity() {
     private var touchDownX = 0f
     private var touchDownY = 0f
     private var touchMoved = false
-    private var twoFingerGesture = false
-    private var lastTwoFingerY = 0f
     private var touchRemainderX = 0f
     private var touchRemainderY = 0f
 
@@ -167,7 +165,7 @@ class MainActivity : Activity() {
                                 host = device
                                 status.text = "متصل بالتلفزيون"
                                 status.setTextColor(greenColor)
-                                connectButton.text = deviceName(device)
+                                connectButton.text = "فصل الاتصال"
                                 show("تم اتصال Bluetooth")
                             }
 
@@ -178,11 +176,13 @@ class MainActivity : Activity() {
 
                             BluetoothProfile.STATE_DISCONNECTED -> {
                                 if (host?.address == device.address) {
+                                    releaseAllControls()
                                     host = null
                                 }
+                                deviceChooserShown = false
                                 status.text = "غير متصل"
                                 status.setTextColor(mutedColor)
-                                connectButton.text = "الاتصال بالتلفزيون"
+                                connectButton.text = "إعادة الاتصال"
                             }
                         }
                     }
@@ -191,6 +191,11 @@ class MainActivity : Activity() {
                 override fun onError(message: String) {
                     runOnUiThread {
                         status.text = message
+                        status.setTextColor(accentColor)
+                        deviceChooserShown = false
+                        if (host != null && hidService?.isConnected(host) != true) {
+                            connectButton.text = "إعادة الاتصال"
+                        }
                         show(message)
                     }
                 }
@@ -210,7 +215,9 @@ class MainActivity : Activity() {
             hidService?.setListener(null)
             hidService = null
             registered = false
+            releaseAllControls()
             host = null
+            connectButton.text = "اتصال"
             status.text = "انقطع اتصال الخدمة"
         }
     }
@@ -323,7 +330,7 @@ class MainActivity : Activity() {
         header.addView(status)
 
         connectButton = makeButton("اتصال") {
-            registerHid()
+            handleConnectionButton()
         }
 
         header.addView(
@@ -610,6 +617,11 @@ class MainActivity : Activity() {
             }
         )
 
+        root.addView(
+            makeText("شريط الصوت نسبي وليس قراءة لمستوى صوت التلفزيون", 9f, mutedColor),
+            LinearLayout.LayoutParams(-1, dp(16))
+        )
+
         volumeBar = SeekBar(this).apply {
             max = 100
             progress = 50
@@ -633,12 +645,12 @@ class MainActivity : Activity() {
                         val steps = (abs(difference) / 5).coerceIn(0, 10)
 
                         repeat(steps) {
-                            if (difference > 0) {
-                                sendConsumer(0x00E9)
-                            } else if (difference < 0) {
-                                sendConsumer(0x00EA)
-                            }
+                            if (difference > 0) sendConsumer(0x00E9)
+                            else if (difference < 0) sendConsumer(0x00EA)
                         }
+                        volumeBar.progress = 50
+                        volumeStart = 50
+                        volumeProgress = 50
                     }
                 }
             )
@@ -787,6 +799,8 @@ class MainActivity : Activity() {
 
             MotionEvent.ACTION_CANCEL -> {
                 view.parent.requestDisallowInterceptTouchEvent(false)
+                sendMouse(0, 0, 0, 0)
+                touchMoved = true
                 return true
             }
         }
@@ -867,8 +881,14 @@ class MainActivity : Activity() {
 
     private fun sendHorizontalScroll(amount: Int) {
         val device = host ?: return
-        val value = amount.coerceIn(-127, 127).toByte()
-        hidService?.sendReport(device, 4, byteArrayOf(value))
+        if (hidService?.isConnected(device) != true) return
+
+        var remaining = amount
+        while (remaining != 0) {
+            val step = remaining.coerceIn(-127, 127)
+            hidService?.sendReport(device, 4, byteArrayOf(step.toByte()))
+            remaining -= step
+        }
     }
 
     private fun holdKeyButton(
@@ -927,6 +947,7 @@ class MainActivity : Activity() {
 
     private fun sendKeyDown(code: Int) {
         val device = host ?: return
+        if (hidService?.isConnected(device) != true) return
 
         hidService?.sendReport(
             device,
@@ -937,11 +958,13 @@ class MainActivity : Activity() {
 
     private fun sendKeyUp() {
         val device = host ?: return
+        if (hidService?.isConnected(device) != true) return
         hidService?.sendReport(device, 2, ByteArray(8))
     }
 
     private fun sendConsumerDown(usage: Int) {
         val device = host ?: return
+        if (hidService?.isConnected(device) != true) return
 
         hidService?.sendReport(
             device,
@@ -955,12 +978,14 @@ class MainActivity : Activity() {
 
     private fun sendConsumerUp() {
         val device = host ?: return
+        if (hidService?.isConnected(device) != true) return
         hidService?.sendReport(device, 3, byteArrayOf(0, 0))
     }
 
     private fun toggleAirMouse() {
         if (!airMouseEnabled) {
-            if (host == null) {
+            val device = host
+            if (device == null || hidService?.isConnected(device) != true) {
                 show("اتصل بالتلفزيون أولاً")
                 return
             }
@@ -1192,19 +1217,37 @@ class MainActivity : Activity() {
         wheel: Int
     ) {
         val device = host ?: return
+        if (hidService?.isConnected(device) != true) return
 
-        val report = byteArrayOf(
-            buttons.toByte(),
-            dx.coerceIn(-127, 127).toByte(),
-            dy.coerceIn(-127, 127).toByte(),
-            wheel.coerceIn(-127, 127).toByte()
-        )
+        var remainingX = dx
+        var remainingY = dy
+        var remainingWheel = wheel
+        var first = true
 
-        hidService?.sendReport(device, 1, report)
+        do {
+            val stepX = remainingX.coerceIn(-127, 127)
+            val stepY = remainingY.coerceIn(-127, 127)
+            val stepWheel = remainingWheel.coerceIn(-127, 127)
+            hidService?.sendReport(
+                device,
+                1,
+                byteArrayOf(
+                    (if (first) buttons else 0).toByte(),
+                    stepX.toByte(),
+                    stepY.toByte(),
+                    stepWheel.toByte()
+                )
+            )
+            remainingX -= stepX
+            remainingY -= stepY
+            remainingWheel -= stepWheel
+            first = false
+        } while (remainingX != 0 || remainingY != 0 || remainingWheel != 0 || first)
     }
 
     private fun sendKey(code: Int, modifier: Int = 0) {
         val device = host ?: return
+        if (hidService?.isConnected(device) != true) return
 
         hidService?.sendReport(
             device,
@@ -1222,6 +1265,7 @@ class MainActivity : Activity() {
 
     private fun sendConsumer(usage: Int) {
         val device = host ?: return
+        if (hidService?.isConnected(device) != true) return
 
         hidService?.sendReport(
             device,
@@ -1279,16 +1323,38 @@ class MainActivity : Activity() {
         Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     }
 
-    override fun onPause() {
-        super.onPause()
+    private fun releaseAllControls() {
+        val device = host ?: return
+        if (hidService?.isConnected(device) != true) return
+        hidService?.sendReport(device, 1, byteArrayOf(0, 0, 0, 0))
+        hidService?.sendReport(device, 2, ByteArray(8))
+        hidService?.sendReport(device, 3, byteArrayOf(0, 0))
+        hidService?.sendReport(device, 4, byteArrayOf(0))
+    }
 
-        if (airMouseEnabled) {
-            toggleAirMouse()
+    private fun handleConnectionButton() {
+        val device = host
+        if (device != null && hidService?.isConnected(device) == true) {
+            releaseAllControls()
+            hidService?.disconnect(device)
+            host = null
+            deviceChooserShown = false
+            status.text = "تم فصل الاتصال"
+            status.setTextColor(mutedColor)
+            connectButton.text = "اتصال"
+            if (airMouseEnabled) toggleAirMouse()
+        } else if (registered) {
+            deviceChooserShown = false
+            showBondedDevices()
+        } else {
+            registerHid()
         }
     }
 
-    override fun onResume() {
-        super.onResume()
+    override fun onPause() {
+        super.onPause()
+        releaseAllControls()
+        if (airMouseEnabled) toggleAirMouse()
     }
 
         override fun onDestroy() {
