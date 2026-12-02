@@ -766,7 +766,7 @@ class MainActivity : Activity() {
         Thread({
             try {
                 val remoteApps = kotlinx.coroutines.runBlocking {
-                    WirelessAdbManager(this@MainActivity).downloadLaunchableApps(
+                    TvAppsManager(this@MainActivity).downloadLaunchableApps(
                         hostAddress, port, File(cacheDir, "tv_app_apks")
                     )
                 }
@@ -932,7 +932,7 @@ class MainActivity : Activity() {
         Thread({
             try {
                 kotlinx.coroutines.runBlocking {
-                    WirelessAdbManager(this@MainActivity).launchApp(hostAddress, port, packageName)
+                    TvAppsManager(this@MainActivity).launchApp(hostAddress, port, packageName)
                 }
             } catch (error: Exception) {
                 runOnUiThread { show("تعذر تشغيل التطبيق: ${error.message ?: "خطأ غير معروف"}") }
