@@ -1,4 +1,3 @@
-
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -24,9 +23,10 @@ android {
     packaging {
         resources {
             excludes += "META-INF/versions/**/OSGI-INF/MANIFEST.MF"
+            excludes += "META-INF/LICENSE.md"
+            excludes += "META-INF/NOTICE.md"
         }
     }
-
 }
 
 kotlin {
