@@ -45,7 +45,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
-class MainActivity : Activity() {\n\n    private val activityScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+class MainActivity : Activity() {
+
+    private val activityScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var hidService: BluetoothHidService? = null
     private var host: BluetoothDevice? = null
