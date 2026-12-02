@@ -1110,7 +1110,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun showBondedDevices() {
+        private fun showBondedDevices() {
         if (!registered || deviceChooserShown) return
 
         try {
@@ -1125,6 +1125,24 @@ class MainActivity : Activity() {
                 return
             }
 
+            val prefs = getSharedPreferences(
+                "xiaomi_air_remote",
+                Context.MODE_PRIVATE
+            )
+
+            val savedAddress = prefs.getString("saved_tv_address", null)
+
+            val savedDevice = devices.firstOrNull {
+                it.address == savedAddress
+            }
+
+            if (savedDevice != null) {
+                host = savedDevice
+                status.text = "جارٍ الاتصال بالتلفزيون المحفوظ..."
+                hidService?.connect(savedDevice)
+                return
+            }
+
             val names = devices.map { deviceName(it) }.toTypedArray()
 
             AlertDialog.Builder(this)
@@ -1132,6 +1150,11 @@ class MainActivity : Activity() {
                 .setItems(names) { _, which ->
                     val selected = devices[which]
                     host = selected
+
+                    prefs.edit()
+                        .putString("saved_tv_address", selected.address)
+                        .apply()
+
                     status.text = "جارٍ الاتصال..."
                     hidService?.connect(selected)
                 }
@@ -1145,7 +1168,7 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
             show("تعذر عرض الأجهزة: ${e.message}")
         }
-    }
+        }
 
     private fun sendMouse(
         dx: Int,
