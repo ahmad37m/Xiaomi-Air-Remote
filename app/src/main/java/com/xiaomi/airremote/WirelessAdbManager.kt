@@ -10,7 +10,7 @@ import java.io.File
 
 /**
  * Performs Android Wireless Debugging pairing and verifies a real TLS ADB shell.
- * ADB ports are discovered from mDNS every time because Android may change them.
+ * ADB ports are discovered from mDNS because Android may change them.
  */
 class WirelessAdbManager(context: Context) {
     private val appContext = context.applicationContext
@@ -29,8 +29,10 @@ class WirelessAdbManager(context: Context) {
             "رمز الاقتران يجب أن يتكون من 6 أرقام"
         }
 
+        // The TLS-connect advertisement may not exist until pairing succeeds.
+        // Discover only the pairing service first, complete pairing, then wait
+        // for Android to publish the connect service for the newly paired host.
         val pairingPort = discovery.discoverPairingPort(host)
-        val connectPort = discovery.discoverConnectPort(host)
         val identity = buildPairingIdentity(keyProvider)
 
         AdbClient.pairTls(
@@ -41,6 +43,7 @@ class WirelessAdbManager(context: Context) {
             identity = identity
         ).getOrThrow()
 
+        val connectPort = discovery.discoverConnectPort(host)
         verifyAtPort(host, connectPort)
     }
 
