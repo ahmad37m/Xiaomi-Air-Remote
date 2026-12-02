@@ -1631,7 +1631,7 @@ class MainActivity : Activity() {
             .setNegativeButton("إلغاء", null)
             .create()
         if (alreadyPaired) {
-            dialog.setButton(AlertDialog.BUTTON_NEUTRAL, "إعادة الإقران", null)
+            dialog.setButton(AlertDialog.BUTTON_NEUTRAL, "إعادة الإقران", android.content.DialogInterface.OnClickListener { _, _ -> })
         }
 
         dialog.setOnShowListener {
