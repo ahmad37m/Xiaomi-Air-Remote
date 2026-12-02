@@ -774,8 +774,11 @@ class MainActivity : Activity() {
                 view.parent.requestDisallowInterceptTouchEvent(false)
 
                 if (!touchMoved) {
-                    sendMouse(0, 0, 1, 0)
-                    sendMouse(0, 0, 0, 0)
+    sendMouse(0, 0, 1, 0)
+
+    view.postDelayed({
+        sendMouse(0, 0, 0, 0)
+    }, 80)
                 }
 
                 view.performClick()
