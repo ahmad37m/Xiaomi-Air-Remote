@@ -861,7 +861,7 @@ class MainActivity : Activity() {
     }
 
     private fun showAddTvAppsDialogAfterAdd() {
-        showAddTvAppsDialog()
+        show("تمت إضافة الاختصار")
     }
 
     private fun showManageShortcutsDialog() {
@@ -898,18 +898,18 @@ class MainActivity : Activity() {
                 shortcutPackages.removeAt(index)
                 shortcutPackages.add(index - 1, packageName)
                 saveShortcutOrder()
-                showManageShortcutsDialog()
+                show("تم تحديث ترتيب الاختصارات")
             }
             actionButton("↓", index < shortcutPackages.lastIndex) {
                 shortcutPackages.removeAt(index)
                 shortcutPackages.add(index + 1, packageName)
                 saveShortcutOrder()
-                showManageShortcutsDialog()
+                show("تم تحديث ترتيب الاختصارات")
             }
             actionButton("×", true) {
                 shortcutPackages.remove(packageName)
                 saveShortcutOrder()
-                showManageShortcutsDialog()
+                show("تم حذف الاختصار")
             }
             content.addView(row, LinearLayout.LayoutParams(-1, dp(48)))
         }
