@@ -84,14 +84,15 @@ class BluetoothHidService : Service() {
                 }
             }
 
-            override fun onServiceDisconnected(profile: Int) {
-    if (profile == BluetoothProfile.HID_DEVICE) {
-        hid = null
-        registered = false
-        profileRequested = false
-        listener?.onRegistrationChanged(false)
-    }
-}
+                        override fun onServiceDisconnected(profile: Int) {
+                if (profile == BluetoothProfile.HID_DEVICE) {
+                    hid = null
+                    registered = false
+                    profileRequested = false
+                    listener?.onRegistrationChanged(false)
+                }
+            }
+        }
         }
 
     override fun onCreate() {
