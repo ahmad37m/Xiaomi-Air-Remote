@@ -25,3 +25,7 @@ android {
         jvmTarget = "17"
     }
 }
+
+dependencies {
+    implementation("io.github.rhythmcache:adb-kt:1.0.0")
+}
