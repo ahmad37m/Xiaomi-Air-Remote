@@ -568,10 +568,7 @@ class MainActivity : Activity() {
             setPadding(dp(3), dp(4), dp(3), dp(4))
             elevation = dp(5).toFloat()
         }
-        val homeItem = makeButton("⌂\nالرئيسية") { sendConsumer(0x0223) }
-        bottomBar.addView(homeItem, LinearLayout.LayoutParams(0, dp(48), 1f).apply {
-            setMargins(dp(2), 0, dp(2), 0)
-        })
+        holdConsumerButton(bottomBar, "⌂\nالرئيسية", 0x0223)
         val backItem = makeButton("‹\nرجوع") { sendConsumer(0x0224) }
         bottomBar.addView(backItem, LinearLayout.LayoutParams(0, dp(48), 1f).apply {
             setMargins(dp(2), 0, dp(2), 0)
