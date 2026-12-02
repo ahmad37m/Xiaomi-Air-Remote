@@ -1253,7 +1253,7 @@ class MainActivity : Activity() {
         super.onResume()
     }
 
-    override fun onDestroy() {
+        override fun onDestroy() {
         airMouse.stop()
 
         try {
@@ -1270,6 +1270,12 @@ class MainActivity : Activity() {
             serviceBound = false
         }
 
+        if (isFinishing) {
+            stopService(
+                Intent(this, BluetoothHidService::class.java)
+            )
+        }
+
         super.onDestroy()
-    }
+        }
 }
