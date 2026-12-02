@@ -1014,24 +1014,38 @@ class MainActivity : Activity() {
         dialog.show()
     }
 
+        private fun hasBluetoothPermissions(): Boolean {
+        if (Build.VERSION.SDK_INT < 31) return true
+
+        val connectGranted =
+            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) ==
+                PackageManager.PERMISSION_GRANTED
+
+        val advertiseGranted =
+            checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE) ==
+                PackageManager.PERMISSION_GRANTED
+
+        return connectGranted && advertiseGranted
+    }
+
     private fun requestBluetoothPermissions() {
-        if (Build.VERSION.SDK_INT >= 31) {
-            val permissions = mutableListOf(
-                Manifest.permission.BLUETOOTH_CONNECT,
-                Manifest.permission.BLUETOOTH_ADVERTISE
-            )
+        if (Build.VERSION.SDK_INT < 31) return
 
-            if (Build.VERSION.SDK_INT >= 33) {
-                permissions.add(Manifest.permission.POST_NOTIFICATIONS)
-            }
+        val permissions = mutableListOf(
+            Manifest.permission.BLUETOOTH_CONNECT,
+            Manifest.permission.BLUETOOTH_ADVERTISE
+        )
 
-            val missing = permissions.filter {
-                checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
-            }
+        if (Build.VERSION.SDK_INT >= 33) {
+            permissions.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
 
-            if (missing.isNotEmpty()) {
-                requestPermissions(missing.toTypedArray(), 100)
-            }
+        val missing = permissions.filter {
+            checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
+        }
+
+        if (missing.isNotEmpty()) {
+            requestPermissions(missing.toTypedArray(), 100)
         }
     }
 
@@ -1042,15 +1056,16 @@ class MainActivity : Activity() {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
 
-        if (requestCode == 100) {
-            val granted =
-                Build.VERSION.SDK_INT < 31 ||
-                checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) ==
-                PackageManager.PERMISSION_GRANTED
+        if (requestCode != 100) return
 
-            if (!granted) {
-                show("يلزم السماح بصلاحية Bluetooth")
-            }
+        if (hasBluetoothPermissions()) {
+            status.text = "تم منح صلاحيات Bluetooth"
+            status.setTextColor(greenColor)
+            registerHid()
+        } else {
+            show("يلزم السماح بصلاحيتي Bluetooth للاتصال")
+            status.text = "صلاحيات Bluetooth غير مكتملة"
+            status.setTextColor(mutedColor)
         }
     }
 
@@ -1060,10 +1075,7 @@ class MainActivity : Activity() {
             return
         }
 
-        if (Build.VERSION.SDK_INT >= 31 &&
-            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
+        if (!hasBluetoothPermissions()) {
             requestBluetoothPermissions()
             show("اسمح بصلاحيات Bluetooth أولاً")
             return
@@ -1112,7 +1124,6 @@ class MainActivity : Activity() {
             show("تعذر بدء Bluetooth: ${e.message}")
         }
     }
-
         private fun showBondedDevices() {
         if (!registered || deviceChooserShown) return
 
