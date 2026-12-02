@@ -36,9 +36,16 @@ import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.widget.*
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
-class MainActivity : Activity() {
+class MainActivity : Activity() {\n\n    private val activityScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var hidService: BluetoothHidService? = null
     private var host: BluetoothDevice? = null
@@ -750,6 +757,8 @@ class MainActivity : Activity() {
         }
     }
 
+    private var isLoadingTvApps = false
+
     private fun loadAvailableTvApps(onComplete: () -> Unit) {
         val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
         if (!prefs.getBoolean("wifi_adb_paired", false)) {
@@ -761,59 +770,73 @@ class MainActivity : Activity() {
             show("بيانات اتصال التلفزيون غير مكتملة")
             return
         }
-        show("جارٍ اكتشاف منفذ التلفزيون وجلب تطبيقاته...")
-        Thread({
+        if (isLoadingTvApps) return
+        isLoadingTvApps = true
+        availableTvApps.clear()
+        show("جارٍ اكتشاف التطبيقات وجلبها واحداً تلو الآخر...")
+        activityScope.launch {
             try {
-                val remoteApps = kotlinx.coroutines.runBlocking {
-                    TvAppsManager(this@MainActivity).downloadLaunchableApps(
-                        hostAddress, File(cacheDir, "tv_app_apks")
-                    )
-                }
-                val loaded = mutableListOf<TvAppEntry>()
-                remoteApps.forEach { remote ->
-                    try {
-                        val archive = packageManager.getPackageArchiveInfo(
-                            remote.apkFile.absolutePath,
-                            PackageManager.GET_ACTIVITIES
-                        )
-                        val appInfo = archive?.applicationInfo
-                        val label = if (appInfo != null) {
-                            appInfo.sourceDir = remote.apkFile.absolutePath
-                            appInfo.publicSourceDir = remote.apkFile.absolutePath
-                            appInfo.loadLabel(packageManager).toString()
-                        } else {
-                            remote.packageName.substringAfterLast('.')
-                        }
-                        val iconFile = shortcutIconFile(remote.packageName)
-                        if (!iconFile.exists() && appInfo != null) {
-                            val drawable = runCatching { appInfo.loadIcon(packageManager) }.getOrNull()
-                            if (drawable != null) {
-                                FileOutputStream(iconFile).use { output ->
-                                    drawableToBitmap(drawable).compress(Bitmap.CompressFormat.PNG, 100, output)
+                val count = TvAppsManager(this@MainActivity).downloadLaunchableApps(
+                    hostAddress,
+                    File(cacheDir, "tv_app_apks")
+                ) { remote ->
+                    withContext(Dispatchers.Main) {
+                        try {
+                            val archive = packageManager.getPackageArchiveInfo(
+                                remote.apkFile.absolutePath,
+                                0
+                            )
+                            val appInfo = archive?.applicationInfo
+                            val label = if (appInfo != null) {
+                                appInfo.sourceDir = remote.apkFile.absolutePath
+                                appInfo.publicSourceDir = remote.apkFile.absolutePath
+                                appInfo.loadLabel(packageManager).toString()
+                            } else {
+                                remote.packageName.substringAfterLast('.')
+                            }
+                            val iconFile = shortcutIconFile(remote.packageName)
+                            if (!iconFile.exists() && appInfo != null) {
+                                val drawable = runCatching {
+                                    appInfo.loadIcon(packageManager)
+                                }.getOrNull()
+                                if (drawable != null) {
+                                    FileOutputStream(iconFile).use { output ->
+                                        drawableToBitmap(drawable).compress(
+                                            Bitmap.CompressFormat.PNG, 100, output
+                                        )
+                                    }
                                 }
                             }
+                            prefs.edit()
+                                .putString("tv_label_${remote.packageName}", label)
+                                .putString("tv_component_${remote.packageName}", remote.component)
+                                .apply()
+                            availableTvApps.add(TvAppEntry(remote.packageName, label, iconFile))
+                        } catch (_: Exception) {
+                            // Keep the app entry even when Android cannot decode its icon.
+                            val label = remote.packageName.substringAfterLast('.')
+                            prefs.edit()
+                                .putString("tv_label_${remote.packageName}", label)
+                                .putString("tv_component_${remote.packageName}", remote.component)
+                                .apply()
+                            availableTvApps.add(
+                                TvAppEntry(remote.packageName, label, shortcutIconFile(remote.packageName))
+                            )
                         }
-                        prefs.edit().putString("tv_label_${remote.packageName}", label).apply()
-                        loaded.add(TvAppEntry(remote.packageName, label, iconFile))
-                    } catch (_: Exception) {
-                        // Keep the package available even if its archive icon cannot be decoded.
-                    } finally {
-                        remote.apkFile.delete()
                     }
                 }
-                runOnUiThread {
-                    availableTvApps.clear()
-                    availableTvApps.addAll(loaded.sortedBy { it.label.lowercase() })
-                    renderShortcutStrip()
-                    onComplete()
-                    show("تم العثور على ${loaded.size} تطبيق")
-                }
+                availableTvApps.sortBy { it.label.lowercase() }
+                renderShortcutStrip()
+                onComplete()
+                show("تم العثور على $count تطبيق")
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
             } catch (error: Exception) {
-                runOnUiThread {
-                    show("تعذر جلب تطبيقات التلفزيون: ${error.message ?: "خطأ غير معروف"}")
-                }
+                show("تعذر جلب تطبيقات التلفزيون: ${error.message ?: "خطأ غير معروف"}")
+            } finally {
+                isLoadingTvApps = false
             }
-        }, "XiaomiAirRemote-TVApps").start()
+        }
     }
 
     private fun showAddTvAppsDialog() {
@@ -935,15 +958,20 @@ class MainActivity : Activity() {
             show("اتصل بالتلفزيون عبر Wi-Fi أولاً")
             return
         }
-        Thread({
+        val component = prefs.getString("tv_component_$packageName", null)
+        activityScope.launch {
             try {
-                kotlinx.coroutines.runBlocking {
-                    TvAppsManager(this@MainActivity).launchApp(hostAddress, packageName)
+                withContext(Dispatchers.IO) {
+                    TvAppsManager(this@MainActivity).launchApp(
+                        hostAddress, packageName, component
+                    )
                 }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
             } catch (error: Exception) {
-                runOnUiThread { show("تعذر تشغيل التطبيق: ${error.message ?: "خطأ غير معروف"}") }
+                show("تعذر تشغيل التطبيق: ${error.message ?: "خطأ غير معروف"}")
             }
-        }, "XiaomiAirRemote-LaunchApp").start()
+        }
     }
 
     private fun setControlMode(useTouch: Boolean) {

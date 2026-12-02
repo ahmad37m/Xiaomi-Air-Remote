@@ -4,6 +4,7 @@ import android.content.Context
 import io.github.rhythmcache.adb.AdbClient
 import io.github.rhythmcache.adb.FileKeyProvider
 import io.github.rhythmcache.adb.pairing.buildPairingIdentity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -17,7 +18,7 @@ data class TvRemoteApp(
 
 /**
  * Wireless ADB operations for the paired Xiaomi / Google TV.
- * The persistent ADB key remains inside the app's private files directory.
+ * APKs are pulled, processed by the caller, and deleted one at a time.
  */
 class TvAppsManager(context: Context) {
     private val appContext = context.applicationContext
@@ -36,13 +37,14 @@ class TvAppsManager(context: Context) {
         )
 
     /**
-     * Queries Android TV launcher activities and pulls each base APK temporarily
-     * so the phone can read the app's real label and launcher icon.
+     * Streams launchable apps to the caller. Only one temporary APK exists at a
+     * time, and it is deleted even if processing fails or the operation is cancelled.
      */
     suspend fun downloadLaunchableApps(
         host: String,
-        destination: File
-    ): List<TvRemoteApp> = withContext(Dispatchers.IO) {
+        destination: File,
+        onApp: suspend (TvRemoteApp) -> Unit
+    ): Int = withContext(Dispatchers.IO) {
         destination.mkdirs()
         connect(host).use { client ->
             val leanback = client.shell(
@@ -66,8 +68,10 @@ class TvAppsManager(context: Context) {
                 )
             }
 
-            val apps = mutableListOf<TvRemoteApp>()
+            var processed = 0
             components.entries.take(80).forEach { (packageName, activity) ->
+                val safeName = packageName.replace(Regex("[^A-Za-z0-9_.]"), "_")
+                val localApk = File(destination, "$safeName.apk")
                 try {
                     val pathResult = client.shell("pm path $packageName")
                     val remoteApk = pathResult.stdoutText.lineSequence()
@@ -75,37 +79,46 @@ class TvAppsManager(context: Context) {
                         .firstOrNull { it.startsWith("package:") }
                         ?.removePrefix("package:")
                         ?: return@forEach
-                    val safeName = packageName.replace(Regex("[^A-Za-z0-9_.]"), "_")
-                    val localApk = File(destination, "$safeName.apk")
+
                     FileOutputStream(localApk).use { output ->
                         client.sync.pull(remoteApk, output)
                     }
-                    if (localApk.length() > 0L) {
-                        apps.add(TvRemoteApp(packageName, activity, localApk))
-                    } else {
-                        localApk.delete()
-                    }
+                    if (localApk.length() <= 0L) return@forEach
+
+                    onApp(TvRemoteApp(packageName, activity, localApk))
+                    processed++
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (_: Exception) {
                     // Some system packages do not allow the shell user to read their APK.
+                } finally {
+                    localApk.delete()
                 }
             }
-            apps
+            processed
         }
     }
 
-    suspend fun launchApp(host: String, packageName: String): String =
+    suspend fun launchApp(host: String, packageName: String, component: String? = null): String =
         withContext(Dispatchers.IO) {
             require(packageName.matches(Regex("[A-Za-z0-9_.]+"))) {
                 "معرّف التطبيق غير صالح"
             }
             connect(host).use { client ->
-                val result = client.shell("monkey -p $packageName 1")
-                if (!result.isSuccess) {
+                val safeComponent = component?.takeIf {
+                    it.matches(Regex("[A-Za-z0-9_.$]+"))
+                }
+                if (safeComponent != null) {
+                    val explicit = client.shell("am start -n $packageName/$safeComponent")
+                    if (explicit.isSuccess) return@withContext explicit.stdoutText.trim()
+                }
+                val fallback = client.shell("monkey -p $packageName 1")
+                if (!fallback.isSuccess) {
                     throw IllegalStateException(
-                        result.stderrText.ifBlank { "تعذر تشغيل التطبيق" }
+                        fallback.stderrText.ifBlank { "تعذر تشغيل التطبيق" }
                     )
                 }
-                result.stdoutText.trim()
+                fallback.stdoutText.trim()
             }
         }
 }
