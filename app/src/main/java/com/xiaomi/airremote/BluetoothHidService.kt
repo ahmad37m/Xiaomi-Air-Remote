@@ -49,6 +49,8 @@ class BluetoothHidService : Service() {
     private var destroyed = false
     private var retryCount = 0
     private var connectionRetryCount = 0
+    private var registrationRetryScheduled = false
+    private var connectionRetryScheduled = false
 
     private val maxRegistrationRetries = 3
     private val maxConnectionRetries = 2
@@ -75,6 +77,7 @@ class BluetoothHidService : Service() {
     }
 
     private val registrationRetry = Runnable {
+        registrationRetryScheduled = false
         if (destroyed || registered || registrationPending) return@Runnable
         if (hid == null) {
             openHidProfile()
@@ -91,20 +94,24 @@ class BluetoothHidService : Service() {
     }
 
     private val connectionRetry = Runnable {
+        connectionRetryScheduled = false
         val device = pendingDevice ?: return@Runnable
         if (destroyed || !registered || connectedDevice?.address == device.address) return@Runnable
         attemptConnection(device)
     }
 
     private fun scheduleRegistrationRetry() {
-        if (destroyed || registered || retryCount >= maxRegistrationRetries) return
-        mainHandler.removeCallbacks(registrationRetry)
+        if (destroyed || registered || registrationRetryScheduled ||
+            retryCount >= maxRegistrationRetries
+        ) return
+        registrationRetryScheduled = true
         retryCount++
         mainHandler.postDelayed(registrationRetry, 2500L)
     }
 
     private fun resetRegistrationRetries() {
         mainHandler.removeCallbacks(registrationRetry)
+        registrationRetryScheduled = false
         mainHandler.removeCallbacks(registrationTimeout)
         retryCount = 0
         registrationPending = false
@@ -124,13 +131,15 @@ class BluetoothHidService : Service() {
             return
         }
         connectionRetryCount++
-        mainHandler.removeCallbacks(connectionRetry)
+        if (connectionRetryScheduled) return
+        connectionRetryScheduled = true
         mainHandler.postDelayed(connectionRetry, 1800L)
     }
 
     private fun resetConnectionRetries() {
         mainHandler.removeCallbacks(connectionTimeout)
         mainHandler.removeCallbacks(connectionRetry)
+        connectionRetryScheduled = false
         connectionRetryCount = 0
     }
 
