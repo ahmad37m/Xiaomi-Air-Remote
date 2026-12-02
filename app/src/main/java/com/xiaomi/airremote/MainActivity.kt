@@ -814,6 +814,8 @@ class MainActivity : Activity() {
                                 .putString("tv_component_${remote.packageName}", remote.component)
                                 .apply()
                             availableTvApps.add(TvAppEntry(remote.packageName, label, iconFile))
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
                         } catch (_: Exception) {
                             // Keep the app entry even when Android cannot decode its icon.
                             val label = remote.packageName.substringAfterLast('.')
@@ -1798,6 +1800,7 @@ class MainActivity : Activity() {
     }
 
         override fun onDestroy() {
+        activityScope.cancel()
         airMouse.stop()
 
         try {
