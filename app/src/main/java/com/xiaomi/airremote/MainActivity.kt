@@ -757,17 +757,16 @@ class MainActivity : Activity() {
             return
         }
         val hostAddress = prefs.getString("wifi_host", null)
-        val port = prefs.getString("wifi_connect_port", null)?.toIntOrNull()
-        if (hostAddress.isNullOrBlank() || port == null) {
+        if (hostAddress.isNullOrBlank()) {
             show("بيانات اتصال التلفزيون غير مكتملة")
             return
         }
-        show("جارٍ جلب تطبيقات التلفزيون وأيقوناتها الأصلية...")
+        show("جارٍ اكتشاف منفذ التلفزيون وجلب تطبيقاته...")
         Thread({
             try {
                 val remoteApps = kotlinx.coroutines.runBlocking {
                     TvAppsManager(this@MainActivity).downloadLaunchableApps(
-                        hostAddress, port, File(cacheDir, "tv_app_apks")
+                        hostAddress, File(cacheDir, "tv_app_apks")
                     )
                 }
                 val loaded = mutableListOf<TvAppEntry>()
@@ -932,15 +931,14 @@ class MainActivity : Activity() {
     private fun launchTvApp(packageName: String) {
         val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
         val hostAddress = prefs.getString("wifi_host", null)
-        val port = prefs.getString("wifi_connect_port", null)?.toIntOrNull()
-        if (hostAddress.isNullOrBlank() || port == null) {
+        if (hostAddress.isNullOrBlank()) {
             show("اتصل بالتلفزيون عبر Wi-Fi أولاً")
             return
         }
         Thread({
             try {
                 kotlinx.coroutines.runBlocking {
-                    TvAppsManager(this@MainActivity).launchApp(hostAddress, port, packageName)
+                    TvAppsManager(this@MainActivity).launchApp(hostAddress, packageName)
                 }
             } catch (error: Exception) {
                 runOnUiThread { show("تعذر تشغيل التطبيق: ${error.message ?: "خطأ غير معروف"}") }
@@ -1578,24 +1576,10 @@ class MainActivity : Activity() {
             prefs.getString("wifi_host", "192.168.1.63") ?: "192.168.1.63",
             android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
         )
-        val connectPortInput = addField(
-            "منفذ الاتصال الحالي",
-            prefs.getString("wifi_connect_port", "43825") ?: "43825",
-            android.text.InputType.TYPE_CLASS_NUMBER
-        )
-
-        val pairingPortInput: EditText?
-        val codeInput: EditText?
-        if (alreadyPaired) {
-            pairingPortInput = null
-            codeInput = null
+        val codeInput = if (alreadyPaired) {
+            null
         } else {
-            pairingPortInput = addField(
-                "منفذ الإقران",
-                prefs.getString("wifi_pairing_port", "33369") ?: "33369",
-                android.text.InputType.TYPE_CLASS_NUMBER
-            )
-            codeInput = addField(
+            addField(
                 "رمز الاقتران (6 أرقام)",
                 "",
                 android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD
@@ -1606,9 +1590,9 @@ class MainActivity : Activity() {
             .setTitle(if (alreadyPaired) "إعادة الاتصال بالتلفزيون" else "إقران التلفزيون عبر Wi-Fi")
             .setMessage(
                 if (alreadyPaired)
-                    "تم حفظ الاقتران سابقاً. حدّث منفذ الاتصال من شاشة التلفزيون ثم اضغط اتصال. لا حاجة لرمز جديد."
+                    "تم حفظ الاقتران سابقاً. سيبحث التطبيق تلقائياً عن منفذ الاتصال الحالي."
                 else
-                    "أدخل رمز الاقتران الظاهر على التلفزيون. لا تتم مشاركة الرمز أو حفظه."
+                    "أدخل رمز الاقتران الظاهر على التلفزيون. سيكتشف التطبيق منفذي الإقران والاتصال تلقائياً."
             )
             .setView(form)
             .setPositiveButton(if (alreadyPaired) "اتصال" else "إقران واتصال", null)
@@ -1618,46 +1602,40 @@ class MainActivity : Activity() {
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val hostAddress = hostInput.text.toString().trim()
-                val connectPort = connectPortInput.text.toString().toIntOrNull()
-
-                if (hostAddress.isBlank() || connectPort == null || connectPort !in 1..65535) {
-                    show("تحقق من عنوان IP ومنفذ الاتصال")
+                if (hostAddress.isBlank()) {
+                    show("تحقق من عنوان IP")
                     return@setOnClickListener
                 }
 
                 if (alreadyPaired) {
                     dialog.dismiss()
-                    reconnectWirelessAdb(hostAddress, connectPort)
+                    reconnectWirelessAdb(hostAddress)
                 } else {
-                    val pairingPort = pairingPortInput?.text?.toString()?.toIntOrNull()
                     val pairingCode = codeInput?.text?.toString()?.trim().orEmpty()
-                    if (pairingPort == null || pairingPort !in 1..65535 ||
-                        !pairingCode.matches(Regex("\\d{6}"))
-                    ) {
-                        show("تحقق من منفذ الإقران ورمز الاقتران ذي 6 أرقام")
+                    if (!pairingCode.matches(Regex("\\d{6}"))) {
+                        show("أدخل رمز الاقتران المكوّن من 6 أرقام")
                         return@setOnClickListener
                     }
                     dialog.dismiss()
-                    pairWirelessAdb(hostAddress, pairingPort, connectPort, pairingCode)
+                    pairWirelessAdb(hostAddress, pairingCode)
                 }
             }
         }
         dialog.show()
     }
 
-    private fun reconnectWirelessAdb(hostAddress: String, connectPort: Int) {
+    private fun reconnectWirelessAdb(hostAddress: String) {
         wifiButton.isEnabled = false
         wifiButton.text = "جارٍ الاتصال بالتلفزيون عبر Wi-Fi..."
         Thread({
             try {
                 val model = kotlinx.coroutines.runBlocking {
                     WirelessAdbManager(this@MainActivity)
-                        .connectAndVerify(hostAddress, connectPort)
+                        .connectAndVerify(hostAddress)
                 }
                 getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
                     .edit()
                     .putString("wifi_host", hostAddress)
-                    .putString("wifi_connect_port", connectPort.toString())
                     .putBoolean("wifi_adb_paired", true)
                     .apply()
                 runOnUiThread {
@@ -1677,8 +1655,6 @@ class MainActivity : Activity() {
 
     private fun pairWirelessAdb(
         hostAddress: String,
-        pairingPort: Int,
-        connectPort: Int,
         pairingCode: String
     ) {
         wifiButton.isEnabled = false
@@ -1689,14 +1665,12 @@ class MainActivity : Activity() {
             try {
                 val model = kotlinx.coroutines.runBlocking {
                     WirelessAdbManager(this@MainActivity)
-                        .pairAndVerify(hostAddress, pairingPort, connectPort, pairingCode)
+                        .pairAndVerify(hostAddress, pairingCode)
                 }
 
                 getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
                     .edit()
                     .putString("wifi_host", hostAddress)
-                    .putString("wifi_pairing_port", pairingPort.toString())
-                    .putString("wifi_connect_port", connectPort.toString())
                     .putBoolean("wifi_adb_paired", true)
                     .apply()
 
