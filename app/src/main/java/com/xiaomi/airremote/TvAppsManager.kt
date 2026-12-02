@@ -21,15 +21,16 @@ data class TvRemoteApp(
  */
 class TvAppsManager(context: Context) {
     private val appContext = context.applicationContext
+    private val discovery = AdbMdnsDiscovery(appContext)
     private val keyProvider = FileKeyProvider(
         File(File(appContext.filesDir, "wireless_adb").apply { mkdirs() }, "adbkey"),
         identityComment = "Xiaomi Air Remote"
     )
 
-    private suspend fun connect(host: String, port: Int) =
+    private suspend fun connect(host: String) =
         AdbClient.connectTls(
             host = host,
-            port = port,
+            port = discovery.discoverConnectPort(host),
             keyProvider = keyProvider,
             identity = buildPairingIdentity(keyProvider)
         )
@@ -40,11 +41,10 @@ class TvAppsManager(context: Context) {
      */
     suspend fun downloadLaunchableApps(
         host: String,
-        port: Int,
         destination: File
     ): List<TvRemoteApp> = withContext(Dispatchers.IO) {
         destination.mkdirs()
-        connect(host, port).use { client ->
+        connect(host).use { client ->
             val leanback = client.shell(
                 "cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LEANBACK_LAUNCHER"
             )
@@ -93,12 +93,12 @@ class TvAppsManager(context: Context) {
         }
     }
 
-    suspend fun launchApp(host: String, port: Int, packageName: String): String =
+    suspend fun launchApp(host: String, packageName: String): String =
         withContext(Dispatchers.IO) {
             require(packageName.matches(Regex("[A-Za-z0-9_.]+"))) {
                 "معرّف التطبيق غير صالح"
             }
-            connect(host, port).use { client ->
+            connect(host).use { client ->
                 val result = client.shell("monkey -p $packageName 1")
                 if (!result.isSuccess) {
                     throw IllegalStateException(
