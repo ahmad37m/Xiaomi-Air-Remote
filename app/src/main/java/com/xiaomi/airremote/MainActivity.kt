@@ -836,13 +836,13 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(5), dp(4), dp(5), dp(4))
                 isClickable = true
-                setOnClickListener {
-                    shortcutPackages.add(app.packageName)
-                    saveShortcutOrder()
-                    row.isEnabled = false
-                    row.alpha = 0.4f
-                    showAddTvAppsDialogAfterAdd()
-                }
+            }
+            row.setOnClickListener {
+                shortcutPackages.add(app.packageName)
+                saveShortcutOrder()
+                row.isEnabled = false
+                row.alpha = 0.4f
+                showAddTvAppsDialogAfterAdd()
             }
             row.addView(appIconView(app.packageName, 38), LinearLayout.LayoutParams(dp(42), dp(42)))
             row.addView(makeText(app.label, 13f, whiteColor, true).apply {
