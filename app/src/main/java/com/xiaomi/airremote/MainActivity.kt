@@ -1618,7 +1618,7 @@ class MainActivity : Activity() {\n\n    private val activityScope = CoroutineSc
             .setTitle(if (alreadyPaired) "إعادة الاتصال بالتلفزيون" else "إقران التلفزيون عبر Wi-Fi")
             .setMessage(
                 if (alreadyPaired)
-                    "تم حفظ الاقتران سابقاً. سيبحث التطبيق تلقائياً عن منفذ الاتصال الحالي."
+                    "تم حفظ الاقتران سابقاً. يمكنك الاتصال أو إعادة الإقران إذا ألغيت التفويض من التلفزيون."
                 else
                     "أدخل رمز الاقتران الظاهر على التلفزيون. سيكتشف التطبيق منفذي الإقران والاتصال تلقائياً."
             )
@@ -1626,6 +1626,9 @@ class MainActivity : Activity() {\n\n    private val activityScope = CoroutineSc
             .setPositiveButton(if (alreadyPaired) "اتصال" else "إقران واتصال", null)
             .setNegativeButton("إلغاء", null)
             .create()
+        if (alreadyPaired) {
+            dialog.setButton(AlertDialog.BUTTON_NEUTRAL, "إعادة الإقران", null)
+        }
 
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
@@ -1646,6 +1649,13 @@ class MainActivity : Activity() {\n\n    private val activityScope = CoroutineSc
                     }
                     dialog.dismiss()
                     pairWirelessAdb(hostAddress, pairingCode)
+                }
+            }
+            if (alreadyPaired) {
+                dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                    prefs.edit().putBoolean("wifi_adb_paired", false).apply()
+                    dialog.dismiss()
+                    showWirelessAdbDialog()
                 }
             }
         }
