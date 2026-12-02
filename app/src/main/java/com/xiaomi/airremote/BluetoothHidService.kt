@@ -11,10 +11,12 @@ import android.bluetooth.BluetoothHidDeviceAppSdpSettings
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.os.Binder
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
-import android.content.pm.ServiceInfo
+import android.os.Looper
 import android.util.Log
 import java.util.concurrent.Executor
 
@@ -37,6 +39,35 @@ class BluetoothHidService : Service() {
     private var pendingDevice: BluetoothDevice? = null
     private var registered = false
     private var profileRequested = false
+    private var retryCount = 0
+    private val maxRetries = 3
+    private var destroyed = false
+
+    private val retryHandler = Handler(Looper.getMainLooper())
+
+    private val retryRunnable = Runnable {
+        if (!destroyed && !registered && retryCount < maxRetries) {
+            retryCount++
+
+            if (hid == null) {
+                openHidProfile()
+            } else {
+                descriptor?.let { register(it) }
+            }
+        }
+    }
+
+    private fun scheduleRetry() {
+        if (destroyed || registered || retryCount >= maxRetries) return
+
+        retryHandler.removeCallbacks(retryRunnable)
+        retryHandler.postDelayed(retryRunnable, 2000)
+    }
+
+    private fun resetRetries() {
+        retryHandler.removeCallbacks(retryRunnable)
+        retryCount = 0
+    }
 
     private val executor = Executor { command ->
         command.run()
@@ -52,7 +83,10 @@ class BluetoothHidService : Service() {
             listener?.onRegistrationChanged(isRegistered)
 
             if (isRegistered) {
+                resetRetries()
                 pendingDevice?.let { connect(it) }
+            } else {
+                scheduleRetry()
             }
         }
 
@@ -90,6 +124,7 @@ class BluetoothHidService : Service() {
                     registered = false
                     profileRequested = false
                     listener?.onRegistrationChanged(false)
+                    scheduleRetry()
                 }
             }
         }
@@ -102,7 +137,7 @@ class BluetoothHidService : Service() {
     }
 
     private fun openHidProfile() {
-        if (profileRequested) return
+        if (profileRequested || destroyed) return
 
         try {
             val manager = getSystemService(BluetoothManager::class.java)
@@ -121,6 +156,7 @@ class BluetoothHidService : Service() {
 
             if (!profileRequested) {
                 listener?.onError("ملف Bluetooth HID غير متاح")
+                scheduleRetry()
             }
 
         } catch (e: SecurityException) {
@@ -129,6 +165,7 @@ class BluetoothHidService : Service() {
             listener?.onError(
                 e.message ?: "تعذر تهيئة Bluetooth"
             )
+            scheduleRetry()
         }
     }
 
@@ -141,12 +178,17 @@ class BluetoothHidService : Service() {
 
         if (hid == null) {
             openHidProfile()
+            if (profileRequested) {
+                scheduleRetry()
+            }
         } else {
             register(reportDescriptor)
         }
     }
 
     private fun register(reportDescriptor: ByteArray) {
+        if (destroyed) return
+
         try {
             val settings = BluetoothHidDeviceAppSdpSettings(
                 "Xiaomi Air Remote",
@@ -166,14 +208,17 @@ class BluetoothHidService : Service() {
 
             if (!accepted) {
                 listener?.onError("رفض النظام طلب تسجيل HID")
+                scheduleRetry()
             }
 
         } catch (e: SecurityException) {
             listener?.onError("تحقق من صلاحيات Bluetooth")
+            scheduleRetry()
         } catch (e: Exception) {
             listener?.onError(
                 e.message ?: "فشل تسجيل HID"
             )
+            scheduleRetry()
         }
     }
 
@@ -185,7 +230,13 @@ class BluetoothHidService : Service() {
 
         return try {
             pendingDevice = device
-            hid?.connect(device) ?: false
+            val connected = hid?.connect(device) ?: false
+
+            if (!connected) {
+                listener?.onError("تعذر بدء الاتصال بالتلفزيون")
+            }
+
+            connected
         } catch (e: Exception) {
             listener?.onError(
                 e.message ?: "تعذر الاتصال بالتلفزيون"
@@ -277,6 +328,9 @@ class BluetoothHidService : Service() {
     }
 
     override fun onDestroy() {
+        destroyed = true
+        retryHandler.removeCallbacksAndMessages(null)
+
         try {
             hid?.unregisterApp()
         } catch (_: Exception) {
