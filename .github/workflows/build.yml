@@ -1,10 +1,9 @@
 name: Build Xiaomi Air Remote APK
-# Build validation for the saved Wireless ADB reconnect flow.
 
 on:
   workflow_dispatch:
   push:
-    branches: [ main, chatgpt-write-access-test, 'feature/**' ]
+    branches: [ main ]
   pull_request:
     branches: [ main ]
 
@@ -39,5 +38,3 @@ jobs:
           name: Xiaomi-Air-Remote-APK
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
-
-# Rebuild after adding expanded wireless ADB diagnostics.
