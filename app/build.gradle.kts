@@ -5,12 +5,12 @@ plugins {
 
 android {
     namespace = "com.xiaomi.airremote"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.xiaomi.airremote"
         minSdk = 28
-        targetSdk = 35
+        targetSdk = 36
         versionCode = 1
         versionName = "1.0.0"
     }
