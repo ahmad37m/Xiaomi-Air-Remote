@@ -839,6 +839,8 @@ class MainActivity : Activity() {
                 setOnClickListener {
                     shortcutPackages.add(app.packageName)
                     saveShortcutOrder()
+                    row.isEnabled = false
+                    row.alpha = 0.4f
                     showAddTvAppsDialogAfterAdd()
                 }
             }
