@@ -38,19 +38,31 @@ class WirelessAdbManager(context: Context) {
             identity = identity
         ).getOrThrow()
 
-        AdbClient.connectTls(
-            host = host,
-            port = connectPort,
-            keyProvider = keyProvider,
-            identity = identity
-        ).use { client ->
-            val result = client.shell("getprop ro.product.model")
-            if (!result.isSuccess) {
-                throw IllegalStateException(
-                    result.stderrText.ifBlank { "نجح الإقران لكن فشل اختبار اتصال ADB" }
-                )
-            }
-            result.stdoutText.trim().ifBlank { "تم الاتصال بالتلفزيون" }
-        }
+        connectAndVerify(host, connectPort)
     }
+
+    /**
+     * Reconnects with the saved TLS ADB identity. Pairing is only required once;
+     * Android may assign a new connect port whenever Wireless Debugging restarts.
+     */
+    suspend fun connectAndVerify(host: String, connectPort: Int): String =
+        withContext(Dispatchers.IO) {
+            require(host.isNotBlank()) { "عنوان IP غير صالح" }
+            require(connectPort in 1..65535) { "منفذ الاتصال غير صالح" }
+
+            AdbClient.connectTls(
+                host = host,
+                port = connectPort,
+                keyProvider = keyProvider,
+                identity = buildPairingIdentity(keyProvider)
+            ).use { client ->
+                val result = client.shell("getprop ro.product.model")
+                if (!result.isSuccess) {
+                    throw IllegalStateException(
+                        result.stderrText.ifBlank { "تعذر اختبار اتصال ADB" }
+                    )
+                }
+                result.stdoutText.trim().ifBlank { "تم الاتصال بالتلفزيون" }
+            }
+        }
 }
