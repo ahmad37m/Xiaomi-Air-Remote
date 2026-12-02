@@ -19,56 +19,20 @@ data class TvRemoteApp(
  * Wireless ADB operations for the paired Xiaomi / Google TV.
  * The persistent ADB key remains inside the app's private files directory.
  */
-class WirelessAdbManager(context: Context) {
+class TvAppsManager(context: Context) {
     private val appContext = context.applicationContext
     private val keyProvider = FileKeyProvider(
         File(File(appContext.filesDir, "wireless_adb").apply { mkdirs() }, "adbkey"),
         identityComment = "Xiaomi Air Remote"
     )
 
-    private fun connect(host: String, port: Int) =
+    private suspend fun connect(host: String, port: Int) =
         AdbClient.connectTls(
             host = host,
             port = port,
             keyProvider = keyProvider,
             identity = buildPairingIdentity(keyProvider)
         )
-
-    suspend fun pairAndVerify(
-        host: String,
-        pairingPort: Int,
-        connectPort: Int,
-        pairingCode: String
-    ): String = withContext(Dispatchers.IO) {
-        require(host.isNotBlank()) { "عنوان IP غير صالح" }
-        require(pairingPort in 1..65535) { "منفذ الإقران غير صالح" }
-        require(connectPort in 1..65535) { "منفذ الاتصال غير صالح" }
-        require(pairingCode.matches(Regex("\\d{6}"))) { "رمز الاقتران يجب أن يتكون من 6 أرقام" }
-
-        val identity = buildPairingIdentity(keyProvider)
-        AdbClient.pairTls(
-            host = host,
-            port = pairingPort,
-            pairingCode = pairingCode,
-            keyProvider = keyProvider,
-            identity = identity
-        ).getOrThrow()
-
-        AdbClient.connectTls(
-            host = host,
-            port = connectPort,
-            keyProvider = keyProvider,
-            identity = identity
-        ).use { client ->
-            val result = client.shell("getprop ro.product.model")
-            if (!result.isSuccess) {
-                throw IllegalStateException(
-                    result.stderrText.ifBlank { "نجح الإقران لكن فشل اختبار اتصال ADB" }
-                )
-            }
-            result.stdoutText.trim().ifBlank { "تم الاتصال بالتلفزيون" }
-        }
-    }
 
     /**
      * Queries Android TV launcher activities and pulls each base APK temporarily
