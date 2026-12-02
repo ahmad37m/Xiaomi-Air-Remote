@@ -10,26 +10,31 @@ import java.io.File
 
 /**
  * Performs Android Wireless Debugging pairing and verifies a real TLS ADB shell.
- * The long-term ADB key is stored only in the app's private internal directory.
+ * ADB ports are discovered from mDNS because Android may change them.
  */
 class WirelessAdbManager(context: Context) {
+    private val appContext = context.applicationContext
     private val keyProvider = FileKeyProvider(
-        File(File(context.filesDir, "wireless_adb").apply { mkdirs() }, "adbkey"),
+        File(File(appContext.filesDir, "wireless_adb").apply { mkdirs() }, "adbkey"),
         identityComment = "Xiaomi Air Remote"
     )
+    private val discovery = AdbMdnsDiscovery(appContext)
 
     suspend fun pairAndVerify(
         host: String,
-        pairingPort: Int,
-        connectPort: Int,
         pairingCode: String
     ): String = withContext(Dispatchers.IO) {
         require(host.isNotBlank()) { "عنوان IP غير صالح" }
-        require(pairingPort in 1..65535) { "منفذ الإقران غير صالح" }
-        require(connectPort in 1..65535) { "منفذ الاتصال غير صالح" }
-        require(pairingCode.matches(Regex("\\d{6}"))) { "رمز الاقتران يجب أن يتكون من 6 أرقام" }
+        require(pairingCode.matches(Regex("\\d{6}"))) {
+            "رمز الاقتران يجب أن يتكون من 6 أرقام"
+        }
 
+        // The TLS-connect advertisement may not exist until pairing succeeds.
+        // Discover only the pairing service first, complete pairing, then wait
+        // for Android to publish the connect service for the newly paired host.
+        val pairingPort = discovery.discoverPairingPort(host)
         val identity = buildPairingIdentity(keyProvider)
+
         AdbClient.pairTls(
             host = host,
             port = pairingPort,
@@ -38,19 +43,31 @@ class WirelessAdbManager(context: Context) {
             identity = identity
         ).getOrThrow()
 
+        val connectPort = discovery.discoverConnectPort(host)
+        verifyAtPort(host, connectPort)
+    }
+
+    suspend fun connectAndVerify(host: String): String =
+        withContext(Dispatchers.IO) {
+            require(host.isNotBlank()) { "عنوان IP غير صالح" }
+            val connectPort = discovery.discoverConnectPort(host)
+            verifyAtPort(host, connectPort)
+        }
+
+    private suspend fun verifyAtPort(host: String, connectPort: Int): String {
         AdbClient.connectTls(
             host = host,
             port = connectPort,
             keyProvider = keyProvider,
-            identity = identity
+            identity = buildPairingIdentity(keyProvider)
         ).use { client ->
             val result = client.shell("getprop ro.product.model")
             if (!result.isSuccess) {
                 throw IllegalStateException(
-                    result.stderrText.ifBlank { "نجح الإقران لكن فشل اختبار اتصال ADB" }
+                    result.stderrText.ifBlank { "تعذر اختبار اتصال ADB" }
                 )
             }
-            result.stdoutText.trim().ifBlank { "تم الاتصال بالتلفزيون" }
+            return result.stdoutText.trim().ifBlank { "تم الاتصال بالتلفزيون" }
         }
     }
 }
