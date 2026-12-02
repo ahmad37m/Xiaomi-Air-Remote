@@ -1,4 +1,5 @@
 name: Build Xiaomi Air Remote APK
+# Build validation for the saved Wireless ADB reconnect flow.
 
 on:
   workflow_dispatch:
