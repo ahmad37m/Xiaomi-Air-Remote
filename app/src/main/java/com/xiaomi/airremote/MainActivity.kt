@@ -1553,6 +1553,7 @@ class MainActivity : Activity() {
 
     private fun showWirelessAdbDialog() {
         val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
+        val alreadyPaired = prefs.getBoolean("wifi_adb_paired", false)
         val form = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(8), dp(18), dp(2))
@@ -1577,51 +1578,101 @@ class MainActivity : Activity() {
             prefs.getString("wifi_host", "192.168.1.63") ?: "192.168.1.63",
             android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
         )
-        val pairingPortInput = addField(
-            "منفذ الإقران",
-            prefs.getString("wifi_pairing_port", "33369") ?: "33369",
-            android.text.InputType.TYPE_CLASS_NUMBER
-        )
         val connectPortInput = addField(
-            "منفذ الاتصال",
+            "منفذ الاتصال الحالي",
             prefs.getString("wifi_connect_port", "43825") ?: "43825",
             android.text.InputType.TYPE_CLASS_NUMBER
         )
-        val codeInput = addField(
-            "رمز الاقتران (6 أرقام)",
-            "",
-            android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD
-        )
+
+        val pairingPortInput: EditText?
+        val codeInput: EditText?
+        if (alreadyPaired) {
+            pairingPortInput = null
+            codeInput = null
+        } else {
+            pairingPortInput = addField(
+                "منفذ الإقران",
+                prefs.getString("wifi_pairing_port", "33369") ?: "33369",
+                android.text.InputType.TYPE_CLASS_NUMBER
+            )
+            codeInput = addField(
+                "رمز الاقتران (6 أرقام)",
+                "",
+                android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            )
+        }
 
         val dialog = AlertDialog.Builder(this)
-            .setTitle("إقران التلفزيون عبر Wi-Fi")
-            .setMessage("أدخل رمز الاقتران الظاهر على التلفزيون. لا تتم مشاركة الرمز أو حفظه.")
+            .setTitle(if (alreadyPaired) "إعادة الاتصال بالتلفزيون" else "إقران التلفزيون عبر Wi-Fi")
+            .setMessage(
+                if (alreadyPaired)
+                    "تم حفظ الاقتران سابقاً. حدّث منفذ الاتصال من شاشة التلفزيون ثم اضغط اتصال. لا حاجة لرمز جديد."
+                else
+                    "أدخل رمز الاقتران الظاهر على التلفزيون. لا تتم مشاركة الرمز أو حفظه."
+            )
             .setView(form)
-            .setPositiveButton("إقران واتصال", null)
+            .setPositiveButton(if (alreadyPaired) "اتصال" else "إقران واتصال", null)
             .setNegativeButton("إلغاء", null)
             .create()
 
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val hostAddress = hostInput.text.toString().trim()
-                val pairingPort = pairingPortInput.text.toString().toIntOrNull()
                 val connectPort = connectPortInput.text.toString().toIntOrNull()
-                val pairingCode = codeInput.text.toString().trim()
 
-                if (hostAddress.isBlank() ||
-                    pairingPort == null || pairingPort !in 1..65535 ||
-                    connectPort == null || connectPort !in 1..65535 ||
-                    !pairingCode.matches(Regex("\\d{6}"))
-                ) {
-                    show("تحقق من عنوان IP والمنفذين ورمز الاقتران ذي 6 أرقام")
+                if (hostAddress.isBlank() || connectPort == null || connectPort !in 1..65535) {
+                    show("تحقق من عنوان IP ومنفذ الاتصال")
                     return@setOnClickListener
                 }
 
-                dialog.dismiss()
-                pairWirelessAdb(hostAddress, pairingPort, connectPort, pairingCode)
+                if (alreadyPaired) {
+                    dialog.dismiss()
+                    reconnectWirelessAdb(hostAddress, connectPort)
+                } else {
+                    val pairingPort = pairingPortInput?.text?.toString()?.toIntOrNull()
+                    val pairingCode = codeInput?.text?.toString()?.trim().orEmpty()
+                    if (pairingPort == null || pairingPort !in 1..65535 ||
+                        !pairingCode.matches(Regex("\\d{6}"))
+                    ) {
+                        show("تحقق من منفذ الإقران ورمز الاقتران ذي 6 أرقام")
+                        return@setOnClickListener
+                    }
+                    dialog.dismiss()
+                    pairWirelessAdb(hostAddress, pairingPort, connectPort, pairingCode)
+                }
             }
         }
         dialog.show()
+    }
+
+    private fun reconnectWirelessAdb(hostAddress: String, connectPort: Int) {
+        wifiButton.isEnabled = false
+        wifiButton.text = "جارٍ الاتصال بالتلفزيون عبر Wi-Fi..."
+        Thread({
+            try {
+                val model = kotlinx.coroutines.runBlocking {
+                    WirelessAdbManager(this@MainActivity)
+                        .connectAndVerify(hostAddress, connectPort)
+                }
+                getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
+                    .edit()
+                    .putString("wifi_host", hostAddress)
+                    .putString("wifi_connect_port", connectPort.toString())
+                    .putBoolean("wifi_adb_paired", true)
+                    .apply()
+                runOnUiThread {
+                    wifiButton.isEnabled = true
+                    wifiButton.text = "Wi-Fi متصل • $hostAddress"
+                    show("تم الاتصال بالتلفزيون: $model")
+                }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    wifiButton.isEnabled = true
+                    wifiButton.text = "إعداد اتصال Wi-Fi بالتلفزيون"
+                    show("تعذر الاتصال: " + (error.message ?: "خطأ غير معروف"))
+                }
+            }
+        }, "XiaomiAirRemote-ADB-Reconnect").start()
     }
 
     private fun pairWirelessAdb(
