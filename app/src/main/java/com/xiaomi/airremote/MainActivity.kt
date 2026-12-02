@@ -43,6 +43,7 @@ class MainActivity : Activity() {
 
     private lateinit var status: TextView
     private lateinit var connectButton: TextView
+    private lateinit var wifiButton: TextView
     private lateinit var airButton: TextView
     private lateinit var touchModeButton: TextView
     private lateinit var navModeButton: TextView
@@ -355,6 +356,15 @@ class MainActivity : Activity() {
         }
         header.addView(connectButton, LinearLayout.LayoutParams(dp(86), dp(38)))
         root.addView(header)
+
+        wifiButton = makeButton("إعداد اتصال Wi-Fi بالتلفزيون") { showWirelessAdbDialog() }.apply {
+            background = shape(Color.rgb(25, 54, 77), 14, Color.rgb(58, 112, 148))
+            setTextColor(whiteColor)
+        }
+        root.addView(wifiButton, LinearLayout.LayoutParams(-1, dp(40)).apply {
+            topMargin = dp(3)
+            bottomMargin = dp(5)
+        })
 
         // Main interactive surface
         controlArea = FrameLayout(this).apply {
@@ -1210,6 +1220,120 @@ class MainActivity : Activity() {
         } catch (_: Exception) {
             "Bluetooth device"
         }
+    }
+
+
+    private fun showWirelessAdbDialog() {
+        val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(8), dp(18), dp(2))
+        }
+
+        fun addField(hintText: String, value: String, inputType: Int): EditText {
+            val edit = EditText(this).apply {
+                hint = hintText
+                setText(value)
+                textSize = 15f
+                setSingleLine(true)
+                this.inputType = inputType
+                setTextColor(Color.WHITE)
+                setHintTextColor(mutedColor)
+            }
+            form.addView(edit, LinearLayout.LayoutParams(-1, dp(52)))
+            return edit
+        }
+
+        val hostInput = addField(
+            "عنوان IP للتلفزيون",
+            prefs.getString("wifi_host", "192.168.1.63") ?: "192.168.1.63",
+            android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+        )
+        val pairingPortInput = addField(
+            "منفذ الإقران",
+            prefs.getString("wifi_pairing_port", "33369") ?: "33369",
+            android.text.InputType.TYPE_CLASS_NUMBER
+        )
+        val connectPortInput = addField(
+            "منفذ الاتصال",
+            prefs.getString("wifi_connect_port", "43825") ?: "43825",
+            android.text.InputType.TYPE_CLASS_NUMBER
+        )
+        val codeInput = addField(
+            "رمز الاقتران (6 أرقام)",
+            "",
+            android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD
+        )
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("إقران التلفزيون عبر Wi-Fi")
+            .setMessage("أدخل رمز الاقتران الظاهر على التلفزيون. لا تتم مشاركة الرمز أو حفظه.")
+            .setView(form)
+            .setPositiveButton("إقران واتصال", null)
+            .setNegativeButton("إلغاء", null)
+            .create()
+
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val hostAddress = hostInput.text.toString().trim()
+                val pairingPort = pairingPortInput.text.toString().toIntOrNull()
+                val connectPort = connectPortInput.text.toString().toIntOrNull()
+                val pairingCode = codeInput.text.toString().trim()
+
+                if (hostAddress.isBlank() ||
+                    pairingPort == null || pairingPort !in 1..65535 ||
+                    connectPort == null || connectPort !in 1..65535 ||
+                    !pairingCode.matches(Regex("\\d{6}"))
+                ) {
+                    show("تحقق من عنوان IP والمنفذين ورمز الاقتران ذي 6 أرقام")
+                    return@setOnClickListener
+                }
+
+                dialog.dismiss()
+                pairWirelessAdb(hostAddress, pairingPort, connectPort, pairingCode)
+            }
+        }
+        dialog.show()
+    }
+
+    private fun pairWirelessAdb(
+        hostAddress: String,
+        pairingPort: Int,
+        connectPort: Int,
+        pairingCode: String
+    ) {
+        wifiButton.isEnabled = false
+        wifiButton.text = "جارٍ إقران التلفزيون عبر Wi-Fi..."
+        show("جارٍ الإقران والاتصال. أبقِ الهاتف والتلفزيون على الشبكة نفسها.")
+
+        Thread({
+            try {
+                val model = kotlinx.coroutines.runBlocking {
+                    WirelessAdbManager(this@MainActivity)
+                        .pairAndVerify(hostAddress, pairingPort, connectPort, pairingCode)
+                }
+
+                getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
+                    .edit()
+                    .putString("wifi_host", hostAddress)
+                    .putString("wifi_pairing_port", pairingPort.toString())
+                    .putString("wifi_connect_port", connectPort.toString())
+                    .putBoolean("wifi_adb_paired", true)
+                    .apply()
+
+                runOnUiThread {
+                    wifiButton.isEnabled = true
+                    wifiButton.text = "Wi-Fi متصل • $hostAddress"
+                    show("تم إقران التلفزيون بنجاح: " + model)
+                }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    wifiButton.isEnabled = true
+                    wifiButton.text = "إعداد اتصال Wi-Fi بالتلفزيون"
+                    show("تعذر الإقران أو الاتصال: " + (error.message ?: "خطأ غير معروف"))
+                }
+            }
+        }, "XiaomiAirRemote-ADB-Pairing").start()
     }
 
     private fun show(message: String) {
