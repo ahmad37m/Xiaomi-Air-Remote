@@ -875,6 +875,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(8), dp(4), dp(8), dp(4))
         }
+        lateinit var manageDialog: AlertDialog
         shortcutPackages.toList().forEachIndexed { index, packageName ->
             val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
             val label = prefs.getString("tv_label_$packageName", packageName) ?: packageName
@@ -900,27 +901,32 @@ class MainActivity : Activity() {
                 shortcutPackages.removeAt(index)
                 shortcutPackages.add(index - 1, packageName)
                 saveShortcutOrder()
-                show("تم تحديث ترتيب الاختصارات")
+                manageDialog.dismiss()
+                showManageShortcutsDialog()
             }
             actionButton("↓", index < shortcutPackages.lastIndex) {
                 shortcutPackages.removeAt(index)
                 shortcutPackages.add(index + 1, packageName)
                 saveShortcutOrder()
-                show("تم تحديث ترتيب الاختصارات")
+                manageDialog.dismiss()
+                showManageShortcutsDialog()
             }
             actionButton("×", true) {
                 shortcutPackages.remove(packageName)
                 saveShortcutOrder()
-                show("تم حذف الاختصار")
+                manageDialog.dismiss()
+                if (shortcutPackages.isNotEmpty()) showManageShortcutsDialog()
+                else show("تم حذف جميع الاختصارات")
             }
             content.addView(row, LinearLayout.LayoutParams(-1, dp(48)))
         }
         val scroll = ScrollView(this).apply { addView(content) }
-        AlertDialog.Builder(this)
+        manageDialog = AlertDialog.Builder(this)
             .setTitle("ترتيب وحذف الاختصارات")
             .setView(scroll)
             .setNegativeButton("تم", null)
-            .show()
+            .create()
+        manageDialog.show()
     }
 
     private fun launchTvApp(packageName: String) {
