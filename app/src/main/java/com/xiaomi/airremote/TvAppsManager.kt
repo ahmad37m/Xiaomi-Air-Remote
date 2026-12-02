@@ -53,7 +53,7 @@ class TvAppsManager(context: Context) {
             )
             val componentRegex = Regex("^([A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)*)/([^\\s]+)$")
             val components = linkedMapOf<String, String>()
-            (leanback.stdoutText + "\\n" + standard.stdoutText).lineSequence().forEach { raw ->
+            (leanback.stdoutText + "\n" + standard.stdoutText).lineSequence().forEach { raw ->
                 val line = raw.trim().removePrefix("ComponentInfo{").removeSuffix("}")
                 val match = componentRegex.matchEntire(line) ?: return@forEach
                 val packageName = match.groupValues[1]
