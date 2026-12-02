@@ -65,9 +65,11 @@ class MainActivity : Activity() {
 
     private var airSensitivity = 650f
 
-    private val airMouse by lazy {
+        private val airMouse by lazy {
         AirMouse(sensorManager) { dx, dy ->
             sendMouse(dx, dy, 0, 0)
+        }.also {
+            it.pixelsPerRadian = airSensitivity
         }
     }
 
