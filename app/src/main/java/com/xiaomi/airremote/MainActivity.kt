@@ -1647,7 +1647,7 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     wifiButton.isEnabled = true
                     wifiButton.text = "إعداد اتصال Wi-Fi بالتلفزيون"
-                    show("تعذر الاتصال: " + (error.message ?: "خطأ غير معروف"))
+                    showErrorDetails("تفاصيل خطأ الاتصال", error)
                 }
             }
         }, "XiaomiAirRemote-ADB-Reconnect").start()
@@ -1683,10 +1683,40 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     wifiButton.isEnabled = true
                     wifiButton.text = "إعداد اتصال Wi-Fi بالتلفزيون"
-                    show("تعذر الإقران أو الاتصال: " + (error.message ?: "خطأ غير معروف"))
+                    showErrorDetails("تفاصيل خطأ الإقران أو الاتصال", error)
                 }
             }
         }, "XiaomiAirRemote-ADB-Pairing").start()
+    }
+
+    private fun showErrorDetails(title: String, error: Throwable) {
+        val details = java.io.StringWriter().also { writer ->
+            error.printStackTrace(java.io.PrintWriter(writer))
+        }.toString()
+
+        val messageView = TextView(this).apply {
+            text = details
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            setTextIsSelectable(true)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+        }
+        val scrollView = ScrollView(this).apply {
+            addView(messageView)
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(scrollView)
+            .setPositiveButton("نسخ التفاصيل") { _, _ ->
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                clipboard.setPrimaryClip(
+                    android.content.ClipData.newPlainText("ADB error details", details)
+                )
+                show("تم نسخ تفاصيل الخطأ")
+            }
+            .setNegativeButton("إغلاق", null)
+            .show()
     }
 
     private fun show(message: String) {
