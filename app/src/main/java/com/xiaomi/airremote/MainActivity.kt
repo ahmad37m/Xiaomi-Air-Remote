@@ -12,6 +12,16 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
+import android.widget.ScrollView
+import java.io.File
+import java.io.FileOutputStream
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.hardware.SensorManager
@@ -58,6 +68,11 @@ class MainActivity : Activity() {
     private var horizontalScrollLastX = 0f
     private var verticalScrollRemainder = 0f
     private var horizontalScrollRemainder = 0f
+
+    private lateinit var shortcutStrip: LinearLayout
+    private val shortcutPackages = mutableListOf<String>()
+    private val availableTvApps = mutableListOf<TvAppEntry>()
+    private data class TvAppEntry(val packageName: String, val label: String, val iconFile: File)
 
     private lateinit var navPad: FrameLayout
     private lateinit var sensitivityLabel: TextView
@@ -235,6 +250,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         sensorManager =
             getSystemService(Context.SENSOR_SERVICE) as SensorManager
+        loadSavedShortcuts()
         buildInterface()
         requestBluetoothPermissions()
     }
@@ -376,6 +392,8 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(9), dp(9), dp(9), dp(9))
         }
+
+        touchControlLayout.addView(buildShortcutsSection(), LinearLayout.LayoutParams(-1, dp(98)))
 
         val touchTopRow = horizontalRow()
         touchPad = makeText(
@@ -618,6 +636,314 @@ class MainActivity : Activity() {
         }
         root.requestApplyInsets()
         setControlMode(true)
+    }
+
+
+    private fun buildShortcutsSection(): LinearLayout {
+        val section = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = shape(Color.rgb(16, 27, 41), 17, Color.rgb(42, 65, 87))
+            setPadding(dp(8), dp(5), dp(8), dp(5))
+        }
+        val header = horizontalRow()
+        header.addView(makeText("تطبيقات التلفزيون", 11f, whiteColor, true).apply {
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+        }, LinearLayout.LayoutParams(0, dp(27), 1f))
+        header.addView(makeButton("+ إضافة", { showAddTvAppsDialog() }).apply {
+            textSize = 10f
+            background = shape(Color.rgb(30, 91, 121), 10, Color.rgb(70, 153, 190))
+        }, LinearLayout.LayoutParams(dp(76), dp(27)).apply {
+            setMargins(dp(3), 0, dp(3), 0)
+        })
+        header.addView(makeButton("ترتيب", { showManageShortcutsDialog() }).apply {
+            textSize = 10f
+            background = shape(Color.rgb(37, 51, 68), 10, Color.rgb(66, 88, 111))
+        }, LinearLayout.LayoutParams(dp(58), dp(27)))
+        section.addView(header)
+
+        val scroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+        }
+        shortcutStrip = horizontalRow().apply {
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+        }
+        scroll.addView(shortcutStrip, FrameLayout.LayoutParams(-2, -1))
+        section.addView(scroll, LinearLayout.LayoutParams(-1, dp(60)))
+        renderShortcutStrip()
+        return section
+    }
+
+    private fun shortcutIconFile(packageName: String): File {
+        val directory = File(filesDir, "tv_app_icons").apply { mkdirs() }
+        val safeName = packageName.replace(Regex("[^A-Za-z0-9_.]"), "_")
+        return File(directory, "$safeName.png")
+    }
+
+    private fun drawableToBitmap(drawable: Drawable): Bitmap {
+        if (drawable is BitmapDrawable && drawable.bitmap != null) return drawable.bitmap
+        val width = drawable.intrinsicWidth.coerceAtLeast(dp(48))
+        val height = drawable.intrinsicHeight.coerceAtLeast(dp(48))
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        drawable.setBounds(0, 0, canvas.width, canvas.height)
+        drawable.draw(canvas)
+        return bitmap
+    }
+
+    private fun appIconView(packageName: String, size: Int): ImageView {
+        return ImageView(this).apply {
+            val iconFile = shortcutIconFile(packageName)
+            val bitmap = if (iconFile.exists()) BitmapFactory.decodeFile(iconFile.absolutePath) else null
+            if (bitmap != null) setImageBitmap(bitmap)
+            else setImageResource(android.R.drawable.sym_def_app_icon)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            layoutParams = LinearLayout.LayoutParams(dp(size), dp(size))
+        }
+    }
+
+    private fun loadSavedShortcuts() {
+        val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
+        shortcutPackages.clear()
+        shortcutPackages.addAll(
+            prefs.getString("tv_shortcut_packages", "")
+                .orEmpty().split("\\n").filter { it.matches(Regex("[A-Za-z0-9_.]+")) }
+        )
+    }
+
+    private fun saveShortcutOrder() {
+        getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
+            .edit().putString("tv_shortcut_packages", shortcutPackages.joinToString("\\n")).apply()
+        renderShortcutStrip()
+    }
+
+    private fun renderShortcutStrip() {
+        if (!::shortcutStrip.isInitialized) return
+        shortcutStrip.removeAllViews()
+        if (shortcutPackages.isEmpty()) {
+            shortcutStrip.addView(
+                makeText("أضف تطبيقاتك المفضلة من زر +", 10f, mutedColor),
+                LinearLayout.LayoutParams(dp(220), dp(52))
+            )
+            return
+        }
+        shortcutPackages.forEach { packageName ->
+            val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
+            val label = prefs.getString("tv_label_$packageName", packageName.substringAfterLast('.'))
+                ?: packageName
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                background = shape(Color.rgb(29, 43, 60), 13, Color.rgb(55, 81, 105))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { launchTvApp(packageName) }
+            }
+            item.addView(appIconView(packageName, 34))
+            item.addView(makeText(label, 8.5f, whiteColor, true).apply {
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(dp(62), dp(16)))
+            shortcutStrip.addView(item, LinearLayout.LayoutParams(dp(66), dp(54)).apply {
+                setMargins(dp(3), 0, dp(3), 0)
+            })
+        }
+    }
+
+    private fun loadAvailableTvApps(onComplete: () -> Unit) {
+        val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("wifi_adb_paired", false)) {
+            show("اربط التلفزيون عبر Wi-Fi أولاً")
+            return
+        }
+        val hostAddress = prefs.getString("wifi_host", null)
+        if (hostAddress.isNullOrBlank()) {
+            show("بيانات اتصال التلفزيون غير مكتملة")
+            return
+        }
+        show("جارٍ اكتشاف منفذ التلفزيون وجلب تطبيقاته...")
+        Thread({
+            try {
+                val remoteApps = kotlinx.coroutines.runBlocking {
+                    TvAppsManager(this@MainActivity).downloadLaunchableApps(
+                        hostAddress, File(cacheDir, "tv_app_apks")
+                    )
+                }
+                val loaded = mutableListOf<TvAppEntry>()
+                remoteApps.forEach { remote ->
+                    try {
+                        val archive = packageManager.getPackageArchiveInfo(
+                            remote.apkFile.absolutePath,
+                            PackageManager.GET_ACTIVITIES
+                        )
+                        val appInfo = archive?.applicationInfo
+                        val label = if (appInfo != null) {
+                            appInfo.sourceDir = remote.apkFile.absolutePath
+                            appInfo.publicSourceDir = remote.apkFile.absolutePath
+                            appInfo.loadLabel(packageManager).toString()
+                        } else {
+                            remote.packageName.substringAfterLast('.')
+                        }
+                        val iconFile = shortcutIconFile(remote.packageName)
+                        if (!iconFile.exists() && appInfo != null) {
+                            val drawable = runCatching { appInfo.loadIcon(packageManager) }.getOrNull()
+                            if (drawable != null) {
+                                FileOutputStream(iconFile).use { output ->
+                                    drawableToBitmap(drawable).compress(Bitmap.CompressFormat.PNG, 100, output)
+                                }
+                            }
+                        }
+                        prefs.edit().putString("tv_label_${remote.packageName}", label).apply()
+                        loaded.add(TvAppEntry(remote.packageName, label, iconFile))
+                    } catch (_: Exception) {
+                        // Keep the package available even if its archive icon cannot be decoded.
+                    } finally {
+                        remote.apkFile.delete()
+                    }
+                }
+                runOnUiThread {
+                    availableTvApps.clear()
+                    availableTvApps.addAll(loaded.sortedBy { it.label.lowercase() })
+                    renderShortcutStrip()
+                    onComplete()
+                    show("تم العثور على ${loaded.size} تطبيق")
+                }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    show("تعذر جلب تطبيقات التلفزيون: ${error.message ?: "خطأ غير معروف"}")
+                }
+            }
+        }, "XiaomiAirRemote-TVApps").start()
+    }
+
+    private fun showAddTvAppsDialog() {
+        if (availableTvApps.isEmpty()) {
+            loadAvailableTvApps { showAddTvAppsDialog() }
+            return
+        }
+        val remaining = availableTvApps.filterNot { shortcutPackages.contains(it.packageName) }
+        if (remaining.isEmpty()) {
+            show("أضفت جميع التطبيقات المتاحة بالفعل")
+            return
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+        }
+        remaining.forEach { app ->
+            val row = horizontalRow().apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(5), dp(4), dp(5), dp(4))
+                isClickable = true
+            }
+            row.setOnClickListener {
+                shortcutPackages.add(app.packageName)
+                saveShortcutOrder()
+                row.isEnabled = false
+                row.alpha = 0.4f
+                showAddTvAppsDialogAfterAdd()
+            }
+            row.addView(appIconView(app.packageName, 38), LinearLayout.LayoutParams(dp(42), dp(42)))
+            row.addView(makeText(app.label, 13f, whiteColor, true).apply {
+                gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                maxLines = 1
+            }, LinearLayout.LayoutParams(0, dp(46), 1f).apply {
+                setMargins(dp(10), 0, dp(6), 0)
+            })
+            row.addView(makeText("+", 23f, accentColor, true), LinearLayout.LayoutParams(dp(34), dp(42)))
+            content.addView(row, LinearLayout.LayoutParams(-1, dp(50)))
+        }
+        val scroll = ScrollView(this).apply { addView(content) }
+        AlertDialog.Builder(this)
+            .setTitle("اختر تطبيقاً من التلفزيون")
+            .setView(scroll)
+            .setNegativeButton("إغلاق", null)
+            .show()
+    }
+
+    private fun showAddTvAppsDialogAfterAdd() {
+        show("تمت إضافة الاختصار")
+    }
+
+    private fun showManageShortcutsDialog() {
+        if (shortcutPackages.isEmpty()) {
+            show("لا توجد اختصارات لترتيبها")
+            return
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+        }
+        lateinit var manageDialog: AlertDialog
+        shortcutPackages.toList().forEachIndexed { index, packageName ->
+            val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
+            val label = prefs.getString("tv_label_$packageName", packageName) ?: packageName
+            val row = horizontalRow().apply { gravity = Gravity.CENTER_VERTICAL }
+            row.addView(appIconView(packageName, 34), LinearLayout.LayoutParams(dp(40), dp(44)))
+            row.addView(makeText(label, 11f, whiteColor, true).apply {
+                gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                maxLines = 1
+            }, LinearLayout.LayoutParams(0, dp(44), 1f).apply {
+                setMargins(dp(6), 0, dp(3), 0)
+            })
+            fun actionButton(text: String, enabled: Boolean, action: () -> Unit) {
+                val button = makeButton(text, action).apply {
+                    textSize = 13f
+                    alpha = if (enabled) 1f else 0.35f
+                    isEnabled = enabled
+                }
+                row.addView(button, LinearLayout.LayoutParams(dp(34), dp(36)).apply {
+                    setMargins(dp(2), 0, dp(2), 0)
+                })
+            }
+            actionButton("↑", index > 0) {
+                shortcutPackages.removeAt(index)
+                shortcutPackages.add(index - 1, packageName)
+                saveShortcutOrder()
+                manageDialog.dismiss()
+                showManageShortcutsDialog()
+            }
+            actionButton("↓", index < shortcutPackages.lastIndex) {
+                shortcutPackages.removeAt(index)
+                shortcutPackages.add(index + 1, packageName)
+                saveShortcutOrder()
+                manageDialog.dismiss()
+                showManageShortcutsDialog()
+            }
+            actionButton("×", true) {
+                shortcutPackages.remove(packageName)
+                saveShortcutOrder()
+                manageDialog.dismiss()
+                if (shortcutPackages.isNotEmpty()) showManageShortcutsDialog()
+                else show("تم حذف جميع الاختصارات")
+            }
+            content.addView(row, LinearLayout.LayoutParams(-1, dp(48)))
+        }
+        val scroll = ScrollView(this).apply { addView(content) }
+        manageDialog = AlertDialog.Builder(this)
+            .setTitle("ترتيب وحذف الاختصارات")
+            .setView(scroll)
+            .setNegativeButton("تم", null)
+            .create()
+        manageDialog.show()
+    }
+
+    private fun launchTvApp(packageName: String) {
+        val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
+        val hostAddress = prefs.getString("wifi_host", null)
+        if (hostAddress.isNullOrBlank()) {
+            show("اتصل بالتلفزيون عبر Wi-Fi أولاً")
+            return
+        }
+        Thread({
+            try {
+                kotlinx.coroutines.runBlocking {
+                    TvAppsManager(this@MainActivity).launchApp(hostAddress, packageName)
+                }
+            } catch (error: Exception) {
+                runOnUiThread { show("تعذر تشغيل التطبيق: ${error.message ?: "خطأ غير معروف"}") }
+            }
+        }, "XiaomiAirRemote-LaunchApp").start()
     }
 
     private fun setControlMode(useTouch: Boolean) {
@@ -1225,6 +1551,7 @@ class MainActivity : Activity() {
 
     private fun showWirelessAdbDialog() {
         val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
+        val alreadyPaired = prefs.getBoolean("wifi_adb_paired", false)
         val form = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(8), dp(18), dp(2))
@@ -1249,57 +1576,85 @@ class MainActivity : Activity() {
             prefs.getString("wifi_host", "192.168.1.63") ?: "192.168.1.63",
             android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
         )
-        val pairingPortInput = addField(
-            "منفذ الإقران",
-            prefs.getString("wifi_pairing_port", "33369") ?: "33369",
-            android.text.InputType.TYPE_CLASS_NUMBER
-        )
-        val connectPortInput = addField(
-            "منفذ الاتصال",
-            prefs.getString("wifi_connect_port", "43825") ?: "43825",
-            android.text.InputType.TYPE_CLASS_NUMBER
-        )
-        val codeInput = addField(
-            "رمز الاقتران (6 أرقام)",
-            "",
-            android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD
-        )
+        val codeInput = if (alreadyPaired) {
+            null
+        } else {
+            addField(
+                "رمز الاقتران (6 أرقام)",
+                "",
+                android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            )
+        }
 
         val dialog = AlertDialog.Builder(this)
-            .setTitle("إقران التلفزيون عبر Wi-Fi")
-            .setMessage("أدخل رمز الاقتران الظاهر على التلفزيون. لا تتم مشاركة الرمز أو حفظه.")
+            .setTitle(if (alreadyPaired) "إعادة الاتصال بالتلفزيون" else "إقران التلفزيون عبر Wi-Fi")
+            .setMessage(
+                if (alreadyPaired)
+                    "تم حفظ الاقتران سابقاً. سيبحث التطبيق تلقائياً عن منفذ الاتصال الحالي."
+                else
+                    "أدخل رمز الاقتران الظاهر على التلفزيون. سيكتشف التطبيق منفذي الإقران والاتصال تلقائياً."
+            )
             .setView(form)
-            .setPositiveButton("إقران واتصال", null)
+            .setPositiveButton(if (alreadyPaired) "اتصال" else "إقران واتصال", null)
             .setNegativeButton("إلغاء", null)
             .create()
 
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val hostAddress = hostInput.text.toString().trim()
-                val pairingPort = pairingPortInput.text.toString().toIntOrNull()
-                val connectPort = connectPortInput.text.toString().toIntOrNull()
-                val pairingCode = codeInput.text.toString().trim()
-
-                if (hostAddress.isBlank() ||
-                    pairingPort == null || pairingPort !in 1..65535 ||
-                    connectPort == null || connectPort !in 1..65535 ||
-                    !pairingCode.matches(Regex("\\d{6}"))
-                ) {
-                    show("تحقق من عنوان IP والمنفذين ورمز الاقتران ذي 6 أرقام")
+                if (hostAddress.isBlank()) {
+                    show("تحقق من عنوان IP")
                     return@setOnClickListener
                 }
 
-                dialog.dismiss()
-                pairWirelessAdb(hostAddress, pairingPort, connectPort, pairingCode)
+                if (alreadyPaired) {
+                    dialog.dismiss()
+                    reconnectWirelessAdb(hostAddress)
+                } else {
+                    val pairingCode = codeInput?.text?.toString()?.trim().orEmpty()
+                    if (!pairingCode.matches(Regex("\\d{6}"))) {
+                        show("أدخل رمز الاقتران المكوّن من 6 أرقام")
+                        return@setOnClickListener
+                    }
+                    dialog.dismiss()
+                    pairWirelessAdb(hostAddress, pairingCode)
+                }
             }
         }
         dialog.show()
     }
 
+    private fun reconnectWirelessAdb(hostAddress: String) {
+        wifiButton.isEnabled = false
+        wifiButton.text = "جارٍ الاتصال بالتلفزيون عبر Wi-Fi..."
+        Thread({
+            try {
+                val model = kotlinx.coroutines.runBlocking {
+                    WirelessAdbManager(this@MainActivity)
+                        .connectAndVerify(hostAddress)
+                }
+                getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
+                    .edit()
+                    .putString("wifi_host", hostAddress)
+                    .putBoolean("wifi_adb_paired", true)
+                    .apply()
+                runOnUiThread {
+                    wifiButton.isEnabled = true
+                    wifiButton.text = "Wi-Fi متصل • $hostAddress"
+                    show("تم الاتصال بالتلفزيون: $model")
+                }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    wifiButton.isEnabled = true
+                    wifiButton.text = "إعداد اتصال Wi-Fi بالتلفزيون"
+                    showErrorDetails("تفاصيل خطأ الاتصال", error)
+                }
+            }
+        }, "XiaomiAirRemote-ADB-Reconnect").start()
+    }
+
     private fun pairWirelessAdb(
         hostAddress: String,
-        pairingPort: Int,
-        connectPort: Int,
         pairingCode: String
     ) {
         wifiButton.isEnabled = false
@@ -1310,14 +1665,12 @@ class MainActivity : Activity() {
             try {
                 val model = kotlinx.coroutines.runBlocking {
                     WirelessAdbManager(this@MainActivity)
-                        .pairAndVerify(hostAddress, pairingPort, connectPort, pairingCode)
+                        .pairAndVerify(hostAddress, pairingCode)
                 }
 
                 getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
                     .edit()
                     .putString("wifi_host", hostAddress)
-                    .putString("wifi_pairing_port", pairingPort.toString())
-                    .putString("wifi_connect_port", connectPort.toString())
                     .putBoolean("wifi_adb_paired", true)
                     .apply()
 
@@ -1330,10 +1683,40 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     wifiButton.isEnabled = true
                     wifiButton.text = "إعداد اتصال Wi-Fi بالتلفزيون"
-                    show("تعذر الإقران أو الاتصال: " + (error.message ?: "خطأ غير معروف"))
+                    showErrorDetails("تفاصيل خطأ الإقران أو الاتصال", error)
                 }
             }
         }, "XiaomiAirRemote-ADB-Pairing").start()
+    }
+
+    private fun showErrorDetails(title: String, error: Throwable) {
+        val details = java.io.StringWriter().also { writer ->
+            error.printStackTrace(java.io.PrintWriter(writer))
+        }.toString()
+
+        val messageView = TextView(this).apply {
+            text = details
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            setTextIsSelectable(true)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+        }
+        val scrollView = ScrollView(this).apply {
+            addView(messageView)
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(scrollView)
+            .setPositiveButton("نسخ التفاصيل") { _, _ ->
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                clipboard.setPrimaryClip(
+                    android.content.ClipData.newPlainText("ADB error details", details)
+                )
+                show("تم نسخ تفاصيل الخطأ")
+            }
+            .setNegativeButton("إغلاق", null)
+            .show()
     }
 
     private fun show(message: String) {
