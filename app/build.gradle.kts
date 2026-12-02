@@ -31,4 +31,5 @@ kotlin {
 
 dependencies {
     implementation("com.github.rhythmcache:adb-kt:1.0.13")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
 }
