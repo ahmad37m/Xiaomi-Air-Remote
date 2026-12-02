@@ -172,6 +172,7 @@ class MainActivity : Activity() {
                             BluetoothProfile.STATE_CONNECTING -> {
                                 status.text = "جارٍ الاتصال..."
                                 status.setTextColor(accentColor)
+                                connectButton.text = "جارٍ الاتصال"
                             }
 
                             BluetoothProfile.STATE_DISCONNECTED -> {
@@ -335,7 +336,7 @@ class MainActivity : Activity() {
 
         header.addView(
             connectButton,
-            LinearLayout.LayoutParams(dp(88), dp(40)).apply {
+            LinearLayout.LayoutParams(dp(100), dp(40)).apply {
                 setMargins(dp(5), 0, 0, 0)
             }
         )
@@ -828,7 +829,7 @@ class MainActivity : Activity() {
                 verticalScrollRemainder = raw - steps
 
                 if (steps != 0) {
-                    sendMouse(0, 0, 0, steps.coerceIn(-127, 127))
+                    sendMouse(0, 0, 0, steps)
                 }
 
                 verticalScrollLastY = event.y
