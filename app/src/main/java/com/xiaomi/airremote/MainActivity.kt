@@ -668,7 +668,7 @@ class MainActivity : Activity() {
         shortcutStrip = horizontalRow().apply {
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
         }
-        scroll.addView(shortcutStrip, HorizontalScrollView.LayoutParams(-2, -1))
+        scroll.addView(shortcutStrip, FrameLayout.LayoutParams(-2, -1))
         section.addView(scroll, LinearLayout.LayoutParams(-1, dp(60)))
         renderShortcutStrip()
         return section
