@@ -149,6 +149,10 @@ class MainActivity : Activity() {
                             connectButton.text = "اختيار التلفزيون"
                             showBondedDevices()
                         } else {
+                            if (airMouseEnabled) toggleAirMouse()
+                            host = null
+                            deviceChooserShown = false
+                            connectButton.text = "إعادة الاتصال"
                             status.text = "تسجيل HID غير مكتمل"
                             status.setTextColor(accentColor)
                         }
