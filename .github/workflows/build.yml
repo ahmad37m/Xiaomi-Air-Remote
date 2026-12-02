@@ -3,7 +3,7 @@ name: Build Xiaomi Air Remote APK
 on:
   workflow_dispatch:
   push:
-    branches: [ main, chatgpt-write-access-test ]
+    branches: [ main, chatgpt-write-access-test, 'feature/**' ]
   pull_request:
     branches: [ main ]
 
