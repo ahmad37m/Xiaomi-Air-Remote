@@ -194,7 +194,10 @@ class MainActivity : Activity() {
                         status.text = message
                         status.setTextColor(accentColor)
                         deviceChooserShown = false
-                        if (host != null && hidService?.isConnected(host) != true) {
+                        val currentHost = host
+                        if (currentHost != null &&
+                            hidService?.isConnected(currentHost) != true
+                        ) {
                             connectButton.text = "إعادة الاتصال"
                         }
                         show(message)
