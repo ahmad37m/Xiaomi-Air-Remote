@@ -131,6 +131,9 @@ class MainActivity : Activity() {
         0x05,0x01,0x09,0x30,0x09,0x31,0x09,0x38,
         0x15,0x81.toByte(),0x25,0x7F,0x75,0x08,
         0x95.toByte(),0x03,0x81.toByte(),0x06,
+        0x05,0x0C,0x0A,0x38,0x02,
+        0x15,0x81.toByte(),0x25,0x7F,0x75,0x08,
+        0x95.toByte(),0x01,0x81.toByte(),0x06,
         0xC0.toByte(),0xC0.toByte(),
 
         0x05,0x01,0x09,0x06,0xA1.toByte(),0x01,
@@ -148,10 +151,6 @@ class MainActivity : Activity() {
         0xFF.toByte(),0x03,0x19,0x00,0x2A,
         0xFF.toByte(),0x03,0x75,0x10,
         0x95.toByte(),0x01,0x81.toByte(),0x00,0xC0.toByte(),
-        0x05,0x0C,0x09,0x01,0xA1.toByte(),0x01,
-        0x85.toByte(),0x04,0x0A,0x38,0x02,
-        0x15,0x81.toByte(),0x25,0x7F,0x75,0x08,
-        0x95.toByte(),0x01,0x81.toByte(),0x06,0xC0.toByte()
     )
 
     private val serviceConnection = object : ServiceConnection {
@@ -172,7 +171,7 @@ class MainActivity : Activity() {
                             status.text = "HID جاهز"
                             status.setTextColor(greenColor)
                             connectButton.text = "اختيار التلفزيون"
-                            showBondedDevices()
+                            if (hidService?.getConnectedDevice() == null) showBondedDevices()
                         } else {
                             if (airMouseEnabled) toggleAirMouse()
                             host = null
@@ -235,6 +234,13 @@ class MainActivity : Activity() {
             })
 
             registered = hidService?.isRegistered() == true
+            val connected = hidService?.getConnectedDevice()
+            if (connected != null) {
+                host = connected
+                status.text = "متصل بالتلفزيون"
+                status.setTextColor(greenColor)
+                connectButton.text = "فصل الاتصال"
+            }
 
             if (!registered) {
                 hidService?.startRegistration(descriptor)
@@ -1141,15 +1147,7 @@ class MainActivity : Activity() {
     }
 
     private fun sendHorizontalScroll(amount: Int) {
-        val device = host ?: return
-        if (hidService?.isConnected(device) != true) return
-
-        var remaining = amount
-        while (remaining != 0) {
-            val step = remaining.coerceIn(-127, 127)
-            hidService?.sendReport(device, 4, byteArrayOf(step.toByte()))
-            remaining -= step
-        }
+        sendMouse(0, 0, 0, 0, amount)
     }
 
     private fun holdKeyButton(
@@ -1258,6 +1256,7 @@ class MainActivity : Activity() {
 
             airMouseEnabled = true
             airMouse.active = true
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
             airButton.text = "إيقاف Air Mouse"
             airState.text = "حرّك الهاتف كالعصا نحو التلفزيون"
@@ -1265,6 +1264,7 @@ class MainActivity : Activity() {
         } else {
             airMouseEnabled = false
             airMouse.stop()
+            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
             airButton.text = "تشغيل Air Mouse"
             airState.text = "Air Mouse متوقف"
@@ -1283,6 +1283,7 @@ class MainActivity : Activity() {
             .setTitle("إرسال نص إلى التلفزيون")
             .setView(input)
             .setPositiveButton("إرسال", null)
+            .setNeutralButton("⌫ حذف حرف", null)
             .setNegativeButton("إلغاء", null)
             .create()
 
@@ -1295,6 +1296,8 @@ class MainActivity : Activity() {
                         dialog.dismiss()
                     }
                 }
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
+                .setOnClickListener { sendKey(0x2A) }
         }
 
         dialog.show()
@@ -1475,7 +1478,8 @@ class MainActivity : Activity() {
         dx: Int,
         dy: Int,
         buttons: Int,
-        wheel: Int
+        wheel: Int,
+        pan: Int = 0
     ) {
         val device = host ?: return
         if (hidService?.isConnected(device) != true) return
@@ -1483,12 +1487,14 @@ class MainActivity : Activity() {
         var remainingX = dx
         var remainingY = dy
         var remainingWheel = wheel
+        var remainingPan = pan
         var first = true
 
         do {
             val stepX = remainingX.coerceIn(-127, 127)
             val stepY = remainingY.coerceIn(-127, 127)
             val stepWheel = remainingWheel.coerceIn(-127, 127)
+            val stepPan = remainingPan.coerceIn(-127, 127)
             hidService?.sendReport(
                 device,
                 1,
@@ -1496,14 +1502,16 @@ class MainActivity : Activity() {
                     (if (first) buttons else 0).toByte(),
                     stepX.toByte(),
                     stepY.toByte(),
-                    stepWheel.toByte()
+                    stepWheel.toByte(),
+                    stepPan.toByte()
                 )
             )
             remainingX -= stepX
             remainingY -= stepY
             remainingWheel -= stepWheel
+            remainingPan -= stepPan
             first = false
-        } while (remainingX != 0 || remainingY != 0 || remainingWheel != 0 || first)
+        } while (remainingX != 0 || remainingY != 0 || remainingWheel != 0 || remainingPan != 0 || first)
     }
 
     private fun sendKey(code: Int, modifier: Int = 0) {
@@ -1557,11 +1565,15 @@ class MainActivity : Activity() {
                 '0' -> 0x27
                 ' ' -> 0x2C
                 '\n' -> 0x28
+                '.' -> 0x37
+                '-' -> 0x2D
                 else -> 0
             }
+            val modifier = if (character == '@' || shift) 0x02 else 0
+            val finalKey = if (character == '@') 0x1F else key
 
-            if (key != 0) {
-                sendKey(key, if (shift) 0x02 else 0)
+            if (finalKey != 0) {
+                sendKey(finalKey, modifier)
             } else {
                 unsupported = true
             }
@@ -1768,10 +1780,9 @@ class MainActivity : Activity() {
     private fun releaseAllControls() {
         val device = host ?: return
         if (hidService?.isConnected(device) != true) return
-        hidService?.sendReport(device, 1, byteArrayOf(0, 0, 0, 0))
+        hidService?.sendReport(device, 1, byteArrayOf(0, 0, 0, 0, 0))
         hidService?.sendReport(device, 2, ByteArray(8))
         hidService?.sendReport(device, 3, byteArrayOf(0, 0))
-        hidService?.sendReport(device, 4, byteArrayOf(0))
     }
 
     private fun handleConnectionButton() {

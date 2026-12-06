@@ -153,6 +153,37 @@ class BluetoothHidService : Service() {
     }
 
     private val callback = object : BluetoothHidDevice.Callback() {
+        override fun onGetReport(
+            device: BluetoothDevice,
+            type: Byte,
+            id: Byte,
+            bufferSize: Int
+        ) {
+            if (destroyed || type != BluetoothHidDevice.REPORT_TYPE_INPUT) return
+            val report = when (id) {
+                1.toByte() -> ByteArray(5)
+                2.toByte() -> ByteArray(8)
+                3.toByte() -> ByteArray(2)
+                else -> return
+            }
+            val response = report.copyOf(maxOf(report.size, bufferSize.coerceAtLeast(0)))
+            try {
+                hid?.replyReport(device, type, id, response)
+            } catch (e: Exception) {
+                Log.w(TAG, "Unable to reply to HID GET_REPORT", e)
+            }
+        }
+
+        override fun onVirtualCableUnplug(device: BluetoothDevice) {
+            if (destroyed) return
+            if (connectedDevice?.address == device.address) connectedDevice = null
+            if (pendingDevice?.address == device.address) {
+                pendingDevice = null
+                resetConnectionRetries()
+            }
+            listener?.onConnectionChanged(device, BluetoothProfile.STATE_DISCONNECTED)
+        }
+
         override fun onAppStatusChanged(
             pluggedDevice: BluetoothDevice?,
             isRegistered: Boolean
@@ -288,8 +319,16 @@ class BluetoothHidService : Service() {
     }
 
     fun setListener(value: Listener?) {
-        runOnMain { listener = value }
+        runOnMain {
+            listener = value
+            value?.onRegistrationChanged(registered)
+            connectedDevice?.let {
+                value?.onConnectionChanged(it, BluetoothProfile.STATE_CONNECTED)
+            }
+        }
     }
+
+    fun getConnectedDevice(): BluetoothDevice? = connectedDevice
 
     fun startRegistration(reportDescriptor: ByteArray) {
         runOnMain {
@@ -340,6 +379,10 @@ class BluetoothHidService : Service() {
         pendingDevice = device
         resetConnectionRetries()
         if (!registered) return false
+        if (connectedDevice?.address == device.address) {
+            listener?.onConnectionChanged(device, BluetoothProfile.STATE_CONNECTED)
+            return true
+        }
         return attemptConnection(device)
     }
 
@@ -395,10 +438,9 @@ class BluetoothHidService : Service() {
     }
 
     private fun releaseAllReports(device: BluetoothDevice) {
-        sendReport(device, 1, byteArrayOf(0, 0, 0, 0))
+        sendReport(device, 1, byteArrayOf(0, 0, 0, 0, 0))
         sendReport(device, 2, ByteArray(8))
         sendReport(device, 3, byteArrayOf(0, 0))
-        sendReport(device, 4, byteArrayOf(0))
     }
 
     fun disconnect(device: BluetoothDevice) {
@@ -489,10 +531,9 @@ class BluetoothHidService : Service() {
         if (currentHid != null) {
             if (currentDevice != null) {
                 try {
-                    currentHid.sendReport(currentDevice, 1, byteArrayOf(0, 0, 0, 0))
+                    currentHid.sendReport(currentDevice, 1, byteArrayOf(0, 0, 0, 0, 0))
                     currentHid.sendReport(currentDevice, 2, ByteArray(8))
                     currentHid.sendReport(currentDevice, 3, byteArrayOf(0, 0))
-                    currentHid.sendReport(currentDevice, 4, byteArrayOf(0))
                 } catch (e: Exception) {
                     Log.w(TAG, "Unable to release HID reports during shutdown", e)
                 }
