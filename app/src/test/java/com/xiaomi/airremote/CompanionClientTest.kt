@@ -7,7 +7,11 @@ import org.junit.Test
 class CompanionClientTest {
     @Test fun buildsArabicCommand() {
         val body = CompanionClient.buildCommand("type", text = "شاهد")
-        assertEquals("{\"cmd\":\"type\",\"text\":\"شاهد\"}", body)
+        assertTrue(body.contains("\"cmd\":\"type\""))
+        assertTrue(body.contains("\"text\":\"شاهد\""))
+        val seq = CompanionClient.seqOf(body)
+        assertTrue(seq != null && seq > 0)
+        assertEquals(seq, CompanionClient.ackOf("{\"ack\":$seq,\"ok\":true}"))
     }
     @Test fun parsesVolumeResponse() {
         val level = CompanionClient.parseVolume(

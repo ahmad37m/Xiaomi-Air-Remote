@@ -513,7 +513,17 @@ class MainActivity : Activity() {
             background = shape(Color.rgb(58, 48, 24), 16, accentColor)
             setTextColor(accentColor)
         }
-        header.addView(connectButton, LinearLayout.LayoutParams(dp(92), dp(46)).apply {
+        header.addView(connectButton, LinearLayout.LayoutParams(dp(84), dp(46)).apply {
+            setMargins(0, 0, dp(6), 0)
+        })
+        val shareHeaderButton = makeButton("⧉") { showShareScreenDialog() }.apply {
+            textSize = 18f
+            setPadding(0, 0, 0, 0)
+            contentDescription = "Share Screen / TV Mirror"
+            background = shape(Color.rgb(30, 30, 34), 16, goldStroke())
+            setTextColor(accentColor)
+        }
+        header.addView(shareHeaderButton, LinearLayout.LayoutParams(dp(46), dp(46)).apply {
             setMargins(0, 0, dp(6), 0)
         })
         val settingsButton = makeButton("⚙") { showSettingsDialog() }.apply {
