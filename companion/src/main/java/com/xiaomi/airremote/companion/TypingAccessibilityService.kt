@@ -3,7 +3,10 @@ package com.xiaomi.airremote.companion
 import android.accessibilityservice.AccessibilityService
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.accessibilityservice.GestureDescription
+import android.graphics.Path
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 
@@ -49,6 +52,63 @@ class TypingAccessibilityService : AccessibilityService() {
         val clipboard = getSystemService(ClipboardManager::class.java)
         clipboard?.setPrimaryClip(ClipData.newPlainText("mi-remote", text))
         return focused.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+    }
+
+    /** Navigation/media keys so the phone works without Bluetooth HID. */
+    fun pressKey(name: String): Boolean = when (name) {
+        "back" -> performGlobalAction(GLOBAL_ACTION_BACK)
+        "home" -> performGlobalAction(GLOBAL_ACTION_HOME)
+        "recents" -> performGlobalAction(GLOBAL_ACTION_RECENTS)
+        "ok" -> tapCenter()
+        "up" -> swipe(0f, 0.35f)
+        "down" -> swipe(0f, -0.35f)
+        "left" -> swipe(0.35f, 0f)
+        "right" -> swipe(-0.35f, 0f)
+        "play_pause" -> mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+        "next" -> mediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
+        "prev" -> mediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+        "stop" -> mediaKey(KeyEvent.KEYCODE_MEDIA_STOP)
+        else -> false
+    }
+
+    /** Horizontal/vertical swipe; dx,dy as fraction of screen (-1..1). */
+    fun swipe(dx: Float, dy: Float): Boolean {
+        val metrics = resources.displayMetrics
+        val w = metrics.widthPixels.toFloat()
+        val h = metrics.heightPixels.toFloat()
+        val path = Path().apply {
+            moveTo(w / 2, h / 2)
+            lineTo(w / 2 + dx * w, h / 2 + dy * h)
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 220))
+            .build()
+        return dispatchGesture(gesture, null, null)
+    }
+
+    private fun tapCenter(): Boolean {
+        val metrics = resources.displayMetrics
+        val path = Path().apply {
+            moveTo(metrics.widthPixels / 2f, metrics.heightPixels / 2f)
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 60))
+            .build()
+        // Prefer clicking the focused node when available.
+        val focused = rootInActiveWindow
+            ?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        if (focused?.isClickable == true &&
+            focused.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        ) return true
+        return dispatchGesture(gesture, null, null)
+    }
+
+    private fun mediaKey(code: Int): Boolean {
+        val am = getSystemService(android.media.AudioManager::class.java)
+            ?: return false
+        am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+        am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+        return true
     }
 
     private fun findEditable(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {

@@ -837,6 +837,7 @@ class MainActivity : Activity() {
         root.requestApplyInsets()
         applyShahidModeUi()
         setControlMode(if (shahidMode) ControlMode.NAV else ControlMode.TOUCH)
+        checkHidSupport()
     }
 
     private fun makeSensitivitySlider(onValue: (Float) -> Unit): SeekBar {
@@ -1960,6 +1961,20 @@ class MainActivity : Activity() {
     }
 
     private fun sendHorizontalScroll(amount: Int) {
+        if (companionTarget() != null) {
+            // AC Pan is ignored by many TV apps; a real gesture works.
+            val dx = (amount * 4).coerceIn(-60, 60)
+            companionCommand(
+                CompanionClient.buildCommand("swipe", percent = dx)
+            ) { _, _ -> }
+            return
+        }
+        if (!hidConnected()) {
+            repeat(kotlin.math.abs(amount).coerceIn(1, 5)) {
+                sendKey(if (amount > 0) 0x4F else 0x50)
+            }
+            return
+        }
         sendMouse(0, 0, 0, 0, amount)
     }
 
@@ -2046,6 +2061,7 @@ class MainActivity : Activity() {
     }
 
     private fun sendKeyDown(code: Int) {
+        if (!hidConnected()) { sendKey(code); return }
         val device = host ?: return
         if (hidService?.isConnected(device) != true) return
 
@@ -2063,6 +2079,7 @@ class MainActivity : Activity() {
     }
 
     private fun sendConsumerDown(usage: Int) {
+        if (!hidConnected()) { sendConsumer(usage); return }
         val device = host ?: return
         if (hidService?.isConnected(device) != true) return
 
@@ -2375,7 +2392,50 @@ class MainActivity : Activity() {
         } while (remainingX != 0 || remainingY != 0 || remainingWheel != 0 || remainingPan != 0 || first)
     }
 
+    private fun hidConnected(): Boolean =
+        host?.let { hidService?.isConnected(it) } == true
+
+    /** Full network alternative when phone lacks HID device role. */
+    private fun companionKey(name: String): Boolean {
+        if (companionTarget() == null) return false
+        companionCommand(
+            CompanionClient.buildCommand("key", text = name)
+        ) { ok, msg -> if (!ok) show("المرافق: $msg") }
+        return true
+    }
+
+    private fun checkHidSupport() {
+        val adapter = android.bluetooth.BluetoothAdapter.getDefaultAdapter()
+        val supported = adapter != null &&
+            packageManager.hasSystemFeature(
+                android.content.pm.PackageManager.FEATURE_BLUETOOTH
+            )
+        if (!supported && companionTarget() == null) {
+            AlertDialog.Builder(this)
+                .setTitle("وضع المرافق عبر الشبكة")
+                .setMessage(
+                    "جوالك لا يدعم دور جهاز Bluetooth HID، لكن الريموت " +
+                        "يعمل كاملاً عبر التطبيق المرافق على الشاشة " +
+                        "(تنقّل، OK، رجوع، رئيسية، صوت، كتابة عربية). " +
+                        "ثبّت المرافق على الشاشة ثم اضبطه من الإعدادات."
+                )
+                .setPositiveButton("ضبط المرافق") { _, _ ->
+                    showCompanionDialog()
+                }
+                .setNegativeButton("لاحقاً", null)
+                .show()
+        }
+    }
+
     private fun sendKey(code: Int, modifier: Int = 0) {
+        if (!hidConnected()) {
+            val name = when (code) {
+                0x52 -> "up"; 0x51 -> "down"; 0x50 -> "left"
+                0x4F -> "right"; 0x28 -> "ok"; 0x29 -> "back"
+                else -> null
+            }
+            if (name != null && companionKey(name)) return
+        }
         val device = host ?: return
         if (hidService?.isConnected(device) != true) return
 
@@ -2394,6 +2454,27 @@ class MainActivity : Activity() {
     }
 
     private fun sendConsumer(usage: Int) {
+        if (!hidConnected() && companionTarget() != null) {
+            when (usage) {
+                0x0223 -> if (companionKey("home")) return
+                0x0224 -> if (companionKey("back")) return
+                0x0040 -> if (companionKey("recents")) return
+                0x00CD -> if (companionKey("play_pause")) return
+                0x00B5 -> if (companionKey("next")) return
+                0x00B6 -> if (companionKey("prev")) return
+                0x00E9, 0x00EA, 0x00E2 -> {
+                    val cmd = when (usage) {
+                        0x00E9 -> "volume_up"
+                        0x00EA -> "volume_down"
+                        else -> "mute"
+                    }
+                    companionCommand(CompanionClient.buildCommand(cmd)) { ok, _ ->
+                        if (ok) refreshTvVolume(delayMs = 300)
+                    }
+                    return
+                }
+            }
+        }
         val device = host ?: return
         if (hidService?.isConnected(device) != true) return
 
