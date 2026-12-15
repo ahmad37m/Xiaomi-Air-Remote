@@ -142,15 +142,50 @@ class CompanionService : Service() {
         return Protocol.volumeJson(index, max, muted)
     }
 
-    private fun statusJson(): String = Protocol.okJson(
-        "\"app\":\"mi-remote-companion\",\"version\":\"1.0.3\"," +
-            "\"width\":${resources.displayMetrics.widthPixels}," +
-            "\"height\":${resources.displayMetrics.heightPixels}," +
-            "\"accessibility\":${TypingAccessibilityService.instance != null}," +
-            "\"foreground\":\"${Protocol.escape(
-                TypingAccessibilityService.foregroundPackage.orEmpty()
-            )}\"," + volumeExtra()
-    )
+    private fun statusJson(): String {
+        val storage = runCatching {
+            val stat = android.os.StatFs(
+                android.os.Environment.getDataDirectory().path
+            )
+            stat.availableBytes / (1024 * 1024)
+        }.getOrDefault(-1L)
+        val memory = runCatching {
+            val info = android.app.ActivityManager.MemoryInfo()
+            (getSystemService(Context.ACTIVITY_SERVICE)
+                as android.app.ActivityManager).getMemoryInfo(info)
+            info.availMem / (1024 * 1024)
+        }.getOrDefault(-1L)
+        val ip = runCatching {
+            java.net.NetworkInterface.getNetworkInterfaces().toList()
+                .flatMap { it.inetAddresses.toList() }
+                .firstOrNull { !it.isLoopbackAddress && it is java.net.Inet4Address }
+                ?.hostAddress.orEmpty()
+        }.getOrDefault("")
+        val wirelessDebugging = runCatching {
+            android.provider.Settings.Global.getInt(
+                contentResolver, "adb_wifi_enabled", 0
+            ) == 1
+        }.getOrDefault(false)
+        return Protocol.okJson(
+            "\"app\":\"mi-remote-companion\",\"version\":\"1.0.4\"," +
+                "\"model\":\"${Protocol.escape(
+                    android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL
+                )}\"," +
+                "\"android\":\"${Protocol.escape(android.os.Build.VERSION.RELEASE)}\"," +
+                "\"width\":${resources.displayMetrics.widthPixels}," +
+                "\"height\":${resources.displayMetrics.heightPixels}," +
+                "\"accessibility\":${TypingAccessibilityService.instance != null}," +
+                "\"wirelessDebugging\":$wirelessDebugging," +
+                "\"ip\":\"${Protocol.escape(ip)}\"," +
+                "\"storageFreeMb\":$storage,\"memoryFreeMb\":$memory," +
+                "\"lastError\":\"${Protocol.escape(
+                    CompanionPrefs.lastError(this).orEmpty()
+                )}\"," +
+                "\"foreground\":\"${Protocol.escape(
+                    TypingAccessibilityService.foregroundPackage.orEmpty()
+                )}\"," + volumeExtra()
+        )
+    }
 
     private fun execute(body: String): Pair<Int, String> {
         val command = Protocol.parseCommand(body)
