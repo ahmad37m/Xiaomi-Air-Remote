@@ -92,6 +92,8 @@ class MainActivity : Activity() {
     // can tap where the cursor is inside apps that ignore mouse clicks.
     private var estimatedCursorX = 0.5f
     private var estimatedCursorY = 0.5f
+    private var tvScreenWidth = 1920
+    private var tvScreenHeight = 1080
     private var clickGuidanceShown = false
 
     private lateinit var controlArea: FrameLayout
@@ -771,10 +773,9 @@ class MainActivity : Activity() {
             visibility = View.GONE
             background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
         }
-        mediaRow.addView(volumeLabel,
-            LinearLayout.LayoutParams(dp(58), dp(48)).apply {
-                setMargins(dp(2), 0, dp(2), 0)
-            })
+        // volumeLabel is NOT added to this row: appearing/disappearing
+        // in the row shifted the +/- buttons. It floats as an overlay
+        // above the media panel instead (added at setContentView).
         mediaRow.addView(volumeStepButton("+", 0x00E9, 1),
             LinearLayout.LayoutParams(dp(48), dp(48)).apply {
                 setMargins(dp(2), 0, dp(2), 0)
@@ -823,7 +824,19 @@ class MainActivity : Activity() {
         })
         root.addView(bottomBar, LinearLayout.LayoutParams(-1, dp(66)))
 
-        setContentView(root)
+        val frame = android.widget.FrameLayout(this).apply {
+            addView(root)
+            if (::volumeLabel.isInitialized) {
+                addView(
+                    volumeLabel,
+                    android.widget.FrameLayout.LayoutParams(dp(72), dp(44)).apply {
+                        gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                        bottomMargin = dp(150)
+                    }
+                )
+            }
+        }
+        setContentView(frame)
         root.setOnApplyWindowInsetsListener { view, insets ->
             val topBottom = if (Build.VERSION.SDK_INT >= 30) {
                 val bars = insets.getInsets(WindowInsets.Type.systemBars())
@@ -949,9 +962,9 @@ class MainActivity : Activity() {
             bottomMargin = dp(12)
         })
 
-        val companionButton = makeButton("التطبيق المرافق على الشاشة (عربي + صوت)") {
+        val companionButton = makeButton("التطبيق المرافق: تثبيت وحالة (عربي + تمرير + نقر)") {
             dialog.dismiss()
-            showCompanionDialog()
+            showCompanionSetupDialog()
         }.apply {
             background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
             setTextColor(accentColor)
@@ -2063,7 +2076,7 @@ class MainActivity : Activity() {
                 // phone. Dragging down scrolls content down.
                 val delta = event.y - verticalScrollLastY
                 val raw =
-                    delta / dp(8).toFloat() + verticalScrollRemainder
+                    delta / dp(30).toFloat() + verticalScrollRemainder
 
                 val steps = raw.toInt()
                 verticalScrollRemainder = raw - steps
@@ -2099,7 +2112,7 @@ class MainActivity : Activity() {
             MotionEvent.ACTION_MOVE -> {
                 val delta = event.x - horizontalScrollLastX
                 val raw =
-                    delta / dp(8).toFloat() + horizontalScrollRemainder
+                    delta / dp(26).toFloat() + horizontalScrollRemainder
 
                 val steps = raw.toInt()
                 horizontalScrollRemainder = raw - steps
@@ -2134,21 +2147,18 @@ class MainActivity : Activity() {
      * content follows the finger.
      */
     private fun sendVerticalScroll(steps: Int) {
+        // One list step per threshold crossing: the old dp(8) step with
+        // up to 5 key repeats per move event jumped whole screens.
+        val capped = steps.coerceIn(-1, 1)
+        if (capped == 0) return
         if (companionTarget() != null) {
-            pendingScrollY += steps
+            pendingScrollY += capped
             scheduleScrollFlush()
             return
         }
-        showScrollGuidanceOnce()
         // Drag down (steps > 0) = content down = focus up.
-        val hidCode = if (steps > 0) 0x52 else 0x51
-        val adbCode = if (steps > 0) 19 else 20
-        repeat(kotlin.math.abs(steps).coerceIn(1, 5)) {
-            if (hidConnected()) sendKey(hidCode)
-            else if (adbHost() != null) {
-                adbShell("input keyevent $adbCode")
-            }
-        }
+        scrollByKeys(vertical = true, steps = capped)
+        showCompanionNeededOnce("التمرير")
     }
 
     private fun scheduleScrollFlush() {
@@ -2163,61 +2173,72 @@ class MainActivity : Activity() {
             if (dx != 0) {
                 companionCommand(
                     CompanionClient.buildCommand(
-                        "swipe", percent = (dx * 4).coerceIn(-60, 60)
+                        "swipe", percent = (dx * 6).coerceIn(-24, 24)
                     )
-                ) { ok, msg -> if (!ok) showScrollCompanionError(msg) }
+                ) { ok, _ ->
+                    if (!ok) {
+                        scrollByKeys(vertical = false, steps = dx.coerceIn(-2, 2))
+                        showCompanionNeededOnce("التمرير")
+                    }
+                }
             }
             if (dy != 0) {
                 companionCommand(
                     CompanionClient.buildCommand(
                         "swipe", text = "v",
-                        percent = (dy * 4).coerceIn(-60, 60)
+                        percent = (dy * 5).coerceIn(-20, 20)
                     )
-                ) { ok, msg -> if (!ok) showScrollCompanionError(msg) }
+                ) { ok, _ ->
+                    if (!ok) {
+                        scrollByKeys(vertical = true, steps = dy.coerceIn(-2, 2))
+                        showCompanionNeededOnce("التمرير")
+                    }
+                }
             }
-        }, 220)
+        }, 160)
     }
 
-    private fun showScrollCompanionError(msg: String) {
-        if (!scrollGuidanceShown) {
-            scrollGuidanceShown = true
-            show(
-                "التمرير داخل التطبيقات يحتاج خدمة إمكانية الوصول " +
-                    "للمرافق مفعّلة على الشاشة: $msg"
-            )
+    /**
+     * Direction-key scrolling, which moves focus through app lists
+     * (Shahid/YouTube ignore HID wheel and AC Pan). Natural direction:
+     * content follows the finger, so dragging right moves focus left.
+     * HID key usages: right 0x4F, left 0x50, down 0x51, up 0x52.
+     * ADB keyevents: left 21, right 22, up 19, down 20.
+     */
+    private fun scrollByKeys(vertical: Boolean, steps: Int) {
+        if (steps == 0) return
+        val hidCode: Int
+        val adbCode: Int
+        if (vertical) {
+            hidCode = if (steps > 0) 0x52 else 0x51
+            adbCode = if (steps > 0) 19 else 20
+        } else {
+            hidCode = if (steps > 0) 0x50 else 0x4F
+            adbCode = if (steps > 0) 21 else 22
         }
-    }
-
-    private fun showScrollGuidanceOnce() {
-        if (!scrollGuidanceShown) {
-            scrollGuidanceShown = true
-            show(
-                "التمرير يعمل الآن بمفاتيح الاتجاه داخل التطبيقات؛ " +
-                    "لتمرير أنعم فعّل التطبيق المرافق على الشاشة"
-            )
+        repeat(kotlin.math.abs(steps).coerceIn(1, 2)) {
+            when {
+                hidConnected() -> sendKey(hidCode)
+                adbHost() != null -> adbShell("input keyevent $adbCode")
+                else -> sendKey(hidCode)
+            }
         }
     }
 
     private fun sendHorizontalScroll(amount: Int) {
+        val capped = amount.coerceIn(-1, 1)
+        if (capped == 0) return
         if (companionTarget() != null) {
-            // AC Pan is ignored by many TV apps; a real gesture works.
-            pendingScrollX += amount
+            pendingScrollX += capped
             scheduleScrollFlush()
             return
         }
-        showScrollGuidanceOnce()
-        if (!hidConnected()) {
-            // Natural direction: dragging right moves content right,
-            // i.e. focus moves left, and vice versa.
-            repeat(kotlin.math.abs(amount).coerceIn(1, 5)) {
-                sendKey(if (amount > 0) 0x50 else 0x4F)
-            }
-            return
-        }
-        // HID AC Pan positive scrolls content left; invert so the
-        // content follows the finger. (Companion gesture above already
-        // follows the finger and is unchanged.)
-        sendMouse(0, 0, 0, 0, -amount)
+        // Previously this sent HID AC Pan whenever Bluetooth was
+        // connected -- exactly the path TV apps ignore -- so
+        // horizontal scrolling never worked inside apps. Direction
+        // keys move focus through horizontal lists for real.
+        scrollByKeys(vertical = false, steps = capped)
+        showCompanionNeededOnce("التمرير")
     }
 
     private fun holdKeyButton(
@@ -2510,6 +2531,11 @@ class MainActivity : Activity() {
                     ) {
                         lastErrorAt = System.currentTimeMillis()
                         show(error)
+                        if (error.contains("المرافق")) {
+                            runOnUiThread {
+                                showCompanionNeededOnce("كتابة العربية")
+                            }
+                        }
                     }
                 }
             }
@@ -2532,13 +2558,53 @@ class MainActivity : Activity() {
             }
         })
 
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(4), dp(20), dp(4))
+        }
+        val companionStatus = makeText(
+            "العربية تحتاج المرافق على الشاشة؛ جارٍ فحص حالته…",
+            12.5f, mutedColor, true
+        ).apply { gravity = Gravity.CENTER_VERTICAL or Gravity.START }
+        form.addView(companionStatus, LinearLayout.LayoutParams(-1, dp(34)))
+        form.addView(makeButton("ثبّت/فعّل المرافق على الشاشة") {
+            showCompanionSetupDialog("كتابة العربية")
+        }.apply {
+            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
+            setTextColor(accentColor)
+        }, LinearLayout.LayoutParams(-1, dp(42)).apply {
+            bottomMargin = dp(8)
+        })
+        form.addView(input)
+        val adbHostForStatus = adbHost()
+        if (adbHostForStatus != null) {
+            activityScope.launch {
+                val state = runCatching {
+                    TvAppsManager(this@MainActivity)
+                        .companionState(adbHostForStatus)
+                }.getOrElse { TvAppsManager.CompanionState.UNKNOWN }
+                companionStatus.text = when (state) {
+                    TvAppsManager.CompanionState.ENABLED ->
+                        "المرافق مفعّل ✅ العربية تعمل من هنا"
+                    TvAppsManager.CompanionState.INSTALLED_DISABLED ->
+                        "المرافق مثبّت لكن إمكانية الوصول غير مفعّلة"
+                    TvAppsManager.CompanionState.NOT_INSTALLED ->
+                        "المرافق غير مثبّت على الشاشة بعد"
+                    TvAppsManager.CompanionState.UNKNOWN ->
+                        "تعذر فحص حالة المرافق على الشاشة"
+                }
+            }
+        } else {
+            companionStatus.text =
+                "اقترن Wi-Fi بالشاشة أولاً لتثبيت المرافق وكتابة العربية"
+        }
         val dialog = AlertDialog.Builder(this)
             .setTitle("كتابة حية على التلفزيون")
             .setMessage(
                 "كل حرف تكتبه يظهر فوراً على الشاشة، والحذف يمسح " +
                     "حرفاً فوراً (اضغط مطوّلاً للتكرار السريع)."
             )
-            .setView(input)
+            .setView(form)
             .setPositiveButton("تم", null)
             .setNeutralButton("⌫ حذف", null)
             .setNegativeButton("إغلاق", null)
@@ -2923,6 +2989,8 @@ class MainActivity : Activity() {
                         ?.let { if (it > 0) height = it }
                 }
             }
+            tvScreenWidth = width
+            tvScreenHeight = height
             val wasActive = airMouse.active
             airMouse.active = false
             airMouse.calibrate()
@@ -2935,9 +3003,9 @@ class MainActivity : Activity() {
                     sendMouse(stepX, stepY, 0, 0)
                     remainingX -= stepX
                     remainingY -= stepY
-                    delay(8)
+                    delay(24)
                 }
-                delay(120)
+                delay(250)
             }
             // Zero the reference at the centered position; the cursor
             // then stays put while the hand is still.
@@ -2964,24 +3032,22 @@ class MainActivity : Activity() {
                     text = (estimatedCursorY * 100).toInt().toString(),
                     percent = (estimatedCursorX * 100).toInt()
                 )
-            ) { ok, msg ->
-                if (!ok && !clickGuidanceShown) {
-                    clickGuidanceShown = true
-                    show(
-                        "النقر داخل التطبيقات يحتاج خدمة إمكانية " +
-                            "الوصول للمرافق مفعّلة على الشاشة: $msg"
-                    )
+            ) { ok, _ ->
+                if (!ok) {
+                    // Companion unreachable or accessibility off (e.g.
+                    // not installed yet): select the focused item so
+                    // the tap still does something, and offer setup.
+                    clickFocusedItem()
+                    showCompanionNeededOnce("النقر على المحتوى")
                 }
             }
             return
         }
-        if (!clickGuidanceShown) {
-            clickGuidanceShown = true
-            show(
-                "النقر يختار العنصر المركّز؛ لنقر موضع المؤشر داخل " +
-                    "التطبيقات فعّل التطبيق المرافق على الشاشة"
-            )
-        }
+        clickFocusedItem()
+        showCompanionNeededOnce("النقر على المحتوى")
+    }
+
+    private fun clickFocusedItem() {
         if (adbHost() != null) {
             adbShell("input keyevent 23")
         } else {
@@ -2997,8 +3063,8 @@ class MainActivity : Activity() {
         pan: Int = 0
     ) {
         if (shahidMode) return
-        estimatedCursorX = (estimatedCursorX + dx / 1920f).coerceIn(0f, 1f)
-        estimatedCursorY = (estimatedCursorY + dy / 1080f).coerceIn(0f, 1f)
+        estimatedCursorX = (estimatedCursorX + dx / tvScreenWidth.toFloat()).coerceIn(0f, 1f)
+        estimatedCursorY = (estimatedCursorY + dy / tvScreenHeight.toFloat()).coerceIn(0f, 1f)
         val device = host ?: return
         if (hidService?.isConnected(device) != true) return
 
@@ -3148,6 +3214,163 @@ class MainActivity : Activity() {
         val token = prefs.getString("companion_token", null)
         return if (!host.isNullOrBlank() && !token.isNullOrBlank())
             host to token else null
+    }
+
+    private val companionNeededShown = mutableSetOf<String>()
+
+    /**
+     * Arabic/scroll/click inside apps need the companion on the TV.
+     * Instead of a vague failure, detect its real state over ADB and
+     * offer one-tap install from this phone (the companion APK is
+     * embedded in Mi Remote) plus step-by-step activation guidance.
+     */
+    private fun showCompanionNeededOnce(feature: String) {
+        if (!companionNeededShown.add(feature)) return
+        showCompanionSetupDialog(feature)
+    }
+
+    private fun showCompanionSetupDialog(feature: String? = null) {
+        val host = adbHost()
+        val title = if (feature != null) {
+            "$feature يحتاج التطبيق المرافق على الشاشة"
+        } else {
+            "التطبيق المرافق على الشاشة"
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage("جارٍ فحص حالة المرافق على الشاشة…")
+            .setNegativeButton("إغلاق", null)
+            .create()
+        dialog.show()
+        if (host == null) {
+            dialog.setMessage(
+                "أولاً اقترن Wi-Fi بالشاشة من الإعدادات ⚙ ← إعداد اتصال " +
+                    "Wi-Fi (فعّل «تصحيح الأخطاء اللاسلكي» على الشاشة)، " +
+                    "ثم عد هنا لتثبيت المرافق بضغطة واحدة."
+            )
+            dialog.setButton(AlertDialog.BUTTON_POSITIVE, "إعداد Wi-Fi") { _, _ ->
+                showWirelessAdbDialog()
+            }
+            return
+        }
+        activityScope.launch {
+            val state = runCatching {
+                TvAppsManager(this@MainActivity).companionState(host)
+            }.getOrElse { TvAppsManager.CompanionState.UNKNOWN }
+            when (state) {
+                TvAppsManager.CompanionState.NOT_INSTALLED,
+                TvAppsManager.CompanionState.UNKNOWN -> {
+                    dialog.setMessage(
+                        "المرافق غير مثبّت على الشاشة. اضغط الزر وسيُثبّت " +
+                            "من جوالك مباشرة عبر Wi-Fi، دون نقل ملفات " +
+                            "ودون حظر Play Protect."
+                    )
+                    dialog.setButton(
+                        AlertDialog.BUTTON_POSITIVE,
+                        "ثبّت المرافق على الشاشة"
+                    ) { _, _ -> installCompanionFromPhone() }
+                }
+                TvAppsManager.CompanionState.INSTALLED_DISABLED -> {
+                    dialog.setMessage(companionActivationSteps())
+                    dialog.setButton(
+                        AlertDialog.BUTTON_POSITIVE,
+                        "فتح المرافق على الشاشة"
+                    ) { _, _ -> openCompanionOnTv() }
+                    dialog.setButton(
+                        AlertDialog.BUTTON_NEUTRAL,
+                        "إعادة تثبيت/تحديث"
+                    ) { _, _ -> installCompanionFromPhone() }
+                }
+                TvAppsManager.CompanionState.ENABLED -> {
+                    dialog.setMessage(
+                        "المرافق مثبّت وخدمة إمكانية الوصول مفعّلة ✅\n" +
+                            "إن لم يتصل الريموت به، افتح المرافق على " +
+                            "الشاشة وأدخل عنوانه ورمزه في إعدادات المرافق هنا."
+                    )
+                    dialog.setButton(
+                        AlertDialog.BUTTON_POSITIVE, "إعدادات المرافق"
+                    ) { _, _ -> showCompanionDialog() }
+                }
+            }
+        }
+    }
+
+    private fun companionActivationSteps(): String =
+        "المرافق مثبّت لكن خدمة إمكانية الوصول غير مفعّلة. فعّلها مرة واحدة:\n" +
+            "1) على الشاشة افتح تطبيق Mi Remote Companion.\n" +
+            "2) اضغط زر «تفعيل إمكانية الوصول».\n" +
+            "3) في شاشة النظام فعّل «Mi Remote Companion» وأكّد.\n" +
+            "4) إن ظهرت «إعدادات مقيدة»: الإعدادات ← التطبيقات ← " +
+            "Mi Remote Companion ← السماح بالإعدادات المقيدة، ثم كرر.\n" +
+            "5) ارجع للمرافق وتأكد أن الحالة «مفعّلة ✅»، وأدخل عنوانه " +
+            "ورمزه في إعدادات المرافق على الجوال إن طُلب."
+
+    private fun openCompanionOnTv() {
+        adbShell(
+            "am start -n ${TvAppsManager.COMPANION_PACKAGE}/.MainActivity",
+            onDone = { show("فُتح المرافق على الشاشة") },
+            onError = { show("تعذر فتح المرافق: ${it.message}") }
+        )
+    }
+
+    /** Saves companion host+token fetched over ADB; no manual copying. */
+    private suspend fun autoConfigureCompanion(host: String): Boolean {
+        repeat(3) {
+            val token = runCatching {
+                TvAppsManager(this).companionToken(host)
+            }.getOrNull()
+            if (!token.isNullOrBlank()) {
+                getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
+                    .edit()
+                    .putString("companion_host", host)
+                    .putString("companion_token", token)
+                    .apply()
+                return true
+            }
+            delay(800)
+        }
+        return false
+    }
+
+    /** One-tap companion install: embedded APK -> ADB push -> pm install. */
+    private fun installCompanionFromPhone() {
+        val host = adbHost() ?: run {
+            show("اقترن Wi-Fi بالشاشة أولاً من الإعدادات")
+            return
+        }
+        show("جارٍ تثبيت المرافق على الشاشة…")
+        activityScope.launch {
+            try {
+                val apk = withContext(Dispatchers.IO) {
+                    assets.open("companion.apk")
+                }
+                TvAppsManager(this@MainActivity).installCompanion(host, apk)
+                autoConfigureCompanion(host)
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("ثُبّت المرافق على الشاشة ✅")
+                    .setMessage(companionActivationSteps())
+                    .setPositiveButton("فتح المرافق على الشاشة") { _, _ ->
+                        openCompanionOnTv()
+                    }
+                    .setNegativeButton("لاحقاً", null)
+                    .show()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("تعذر تثبيت المرافق")
+                    .setMessage(
+                        (error.message ?: "خطأ غير معروف") +
+                            "\n\nتأكد أن «تصحيح الأخطاء اللاسلكي» مفعّل " +
+                            "على الشاشة وأن الجوال والشاشة على نفس Wi-Fi."
+                    )
+                    .setPositiveButton("إعادة المحاولة") { _, _ ->
+                        installCompanionFromPhone()
+                    }
+                    .setNegativeButton("إغلاق", null)
+                    .show()
+            }
+        }
     }
 
     /** Sends a companion command; onResult(ok, responseOrError). */

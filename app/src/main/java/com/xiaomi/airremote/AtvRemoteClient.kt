@@ -108,6 +108,11 @@ class AtvRemoteClient(context: Context) {
             .setCertificateNotBefore(notBefore.time)
             .setCertificateNotAfter(notAfter.time)
             .setDigests(
+                // DIGEST_NONE is essential: the TLS stack hashes the
+                // handshake itself and asks the key to sign the raw
+                // digest; without it CertificateVerify signing fails
+                // and the TV closes the handshake (no pairing code).
+                KeyProperties.DIGEST_NONE,
                 KeyProperties.DIGEST_SHA256,
                 KeyProperties.DIGEST_SHA384,
                 KeyProperties.DIGEST_SHA512
@@ -116,6 +121,18 @@ class AtvRemoteClient(context: Context) {
                 KeyProperties.SIGNATURE_PADDING_RSA_PKCS1,
                 KeyProperties.SIGNATURE_PADDING_RSA_PSS
             )
+            // Conscrypt/BoringSSL prepares RSA-PSS padding itself and
+            // then needs a raw RSA operation from the Keystore.
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .apply {
+                if (android.os.Build.VERSION.SDK_INT >= 35) {
+                    setMgf1Digests(
+                        KeyProperties.DIGEST_SHA256,
+                        KeyProperties.DIGEST_SHA384,
+                        KeyProperties.DIGEST_SHA512
+                    )
+                }
+            }
             .build()
         KeyPairGenerator.getInstance(
             KeyProperties.KEY_ALGORITHM_RSA, "AndroidKeyStore"
@@ -132,6 +149,48 @@ class AtvRemoteClient(context: Context) {
         val keyManagerFactory = KeyManagerFactory.getInstance(
             KeyManagerFactory.getDefaultAlgorithm()
         ).apply { init(keyStore, null) }
+        // The TV's CertificateRequest issuers never match our
+        // self-signed issuer, so the default key manager may send no
+        // client certificate at all. Force our alias, like other
+        // working Android clients of this protocol.
+        val delegate = keyManagerFactory.keyManagers
+            .filterIsInstance<javax.net.ssl.X509KeyManager>().firstOrNull()
+        val forcingKeyManager = object :
+            javax.net.ssl.X509ExtendedKeyManager() {
+            override fun getClientAliases(
+                keyType: String?, issuers: Array<out java.security.Principal>?
+            ): Array<String> = arrayOf(ALIAS)
+            override fun chooseClientAlias(
+                keyType: Array<out String>?,
+                issuers: Array<out java.security.Principal>?,
+                socket: java.net.Socket?
+            ): String = ALIAS
+            override fun chooseEngineClientAlias(
+                keyType: Array<out String>?,
+                issuers: Array<out java.security.Principal>?,
+                engine: javax.net.ssl.SSLEngine?
+            ): String = ALIAS
+            override fun getServerAliases(
+                keyType: String?, issuers: Array<out java.security.Principal>?
+            ): Array<String>? = null
+            override fun chooseServerAlias(
+                keyType: String?,
+                issuers: Array<out java.security.Principal>?,
+                socket: java.net.Socket?
+            ): String? = null
+            override fun getCertificateChain(
+                alias: String?
+            ): Array<X509Certificate>? =
+                delegate?.getCertificateChain(alias)
+                    ?: (keyStore.getCertificate(ALIAS) as? X509Certificate)
+                        ?.let { arrayOf(it) }
+            override fun getPrivateKey(
+                alias: String?
+            ): java.security.PrivateKey? =
+                delegate?.getPrivateKey(alias)
+                    ?: keyStore.getKey(ALIAS, null)
+                        as? java.security.PrivateKey
+        }
         val trustManager = object : X509TrustManager {
             override fun checkClientTrusted(
                 chain: Array<out X509Certificate>?, authType: String?
@@ -155,7 +214,10 @@ class AtvRemoteClient(context: Context) {
             override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
         }
         return SSLContext.getInstance("TLS").apply {
-            init(keyManagerFactory.keyManagers, arrayOf<TrustManager>(trustManager), null)
+            init(
+                arrayOf<javax.net.ssl.KeyManager>(forcingKeyManager),
+                arrayOf<TrustManager>(trustManager), null
+            )
         }
     }
 
@@ -165,10 +227,9 @@ class AtvRemoteClient(context: Context) {
 
     private fun connect(host: String, port: Int, pinned: String?): SSLSocket {
         val sslSocket = sslContext(pinned).socketFactory.createSocket() as SSLSocket
-        // The TV remote service is known to work over TLS 1.2 (what the
-        // reference clients negotiate); pinning it avoids TLS 1.3
-        // client-auth signature schemes some TVs reject.
-        sslSocket.enabledProtocols = arrayOf("TLSv1.2")
+        // Working clients negotiate TLS 1.2 or 1.3 without cipher
+        // restrictions; the v3 key authorizations cover both.
+        sslSocket.enabledProtocols = arrayOf("TLSv1.2", "TLSv1.3")
         try {
             sslSocket.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
         } catch (error: Exception) {
@@ -494,9 +555,12 @@ class AtvRemoteClient(context: Context) {
     }
 
     private companion object {
-        // v2: v1 keys were restricted to PKCS#1 signing, which breaks
-        // TLS client authentication on some TVs.
-        const val ALIAS = "mi_remote_atv_v2"
+        // v3: v2 keys lacked DIGEST_NONE / ENCRYPTION_PADDING_NONE,
+        // which Conscrypt needs to sign CertificateVerify with a
+        // Keystore RSA key; the TV aborted the handshake before any
+        // pairing code appeared. Key authorizations cannot be widened
+        // after creation, so a fresh alias is required.
+        const val ALIAS = "mi_remote_atv_v3"
         const val KEY_CLIENT_NAME = "atv_client_name"
         const val KEY_PAIRED = "atv_voice_paired"
         const val KEY_HOST = "atv_voice_host"

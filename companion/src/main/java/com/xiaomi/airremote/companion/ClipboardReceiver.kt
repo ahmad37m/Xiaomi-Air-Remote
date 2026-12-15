@@ -37,8 +37,14 @@ class ClipboardReceiver : BroadcastReceiver() {
             resultData = "no-clipboard"
             return
         }
-        clipboard.setPrimaryClip(ClipData.newPlainText("mi-remote", text))
-        resultCode = 1
-        resultData = "ok"
+        // Verify the write actually landed: background clipboard access
+        // is restricted on some builds and can fail silently, and the
+        // phone must only paste on a true confirmation.
+        val written = runCatching {
+            clipboard.setPrimaryClip(ClipData.newPlainText("mi-remote", text))
+            clipboard.primaryClip?.getItemAt(0)?.text?.toString() == text
+        }.getOrDefault(false)
+        resultCode = if (written) 1 else 0
+        resultData = if (written) "ok" else "clipboard-blocked"
     }
 }
