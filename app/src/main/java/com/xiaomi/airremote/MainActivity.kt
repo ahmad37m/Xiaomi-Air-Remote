@@ -114,6 +114,8 @@ class MainActivity : Activity() {
 
     private lateinit var navPad: FrameLayout
     private lateinit var volumeLabel: TextView
+    private lateinit var linkLabel: TextView
+    @Volatile private var linkFailures = 0
     private var volumeDialogBar: SeekBar? = null
     private var predictedVolumePercent: Int? = null
     private val volumeBubbleHandler = Handler(Looper.getMainLooper())
@@ -521,6 +523,18 @@ class MainActivity : Activity() {
         header.addView(settingsButton, LinearLayout.LayoutParams(dp(46), dp(46)))
         root.addView(header)
 
+        // Companion link state: always visible, never a silent failure.
+        linkLabel = makeText(
+            "الربط بالمرافق: غير مضبوط بعد", 11f, mutedColor, true
+        ).apply {
+            gravity = Gravity.CENTER
+            background = shape(Color.rgb(24, 24, 28), 14, goldStroke())
+            includeFontPadding = true
+        }
+        root.addView(linkLabel, LinearLayout.LayoutParams(-1, dp(24)).apply {
+            topMargin = dp(4)
+        })
+
         // TV apps row: always visible, above the mode switch.
         root.addView(buildShortcutsSection(), LinearLayout.LayoutParams(-1, dp(130)).apply {
             topMargin = dp(6)
@@ -876,6 +890,7 @@ class MainActivity : Activity() {
             }
         }
         setContentView(frame)
+        startCompanionHeartbeat()
         root.setOnApplyWindowInsetsListener { view, insets ->
             val topBottom = if (Build.VERSION.SDK_INT >= 30) {
                 val bars = insets.getInsets(WindowInsets.Type.systemBars())
@@ -2805,6 +2820,76 @@ class MainActivity : Activity() {
             "أو إقران Wi-Fi؛ لوحة مفاتيح البلوتوث لا تدعم الحروف العربية."
     }
 
+    private fun setLinkState(text: String, ok: Boolean) {
+        if (!::linkLabel.isInitialized) return
+        runOnUiThread {
+            linkLabel.text = text
+            linkLabel.setTextColor(
+                if (ok) Color.rgb(120, 220, 140) else accentColor
+            )
+        }
+    }
+
+    /**
+     * Persistent client-server link to the companion: a heartbeat ping
+     * every 5s exchanges state (accessibility, foreground app, volume,
+     * screen size) and drives automatic reconnection -- after a Wi-Fi
+     * drop the link heals itself and the bar says so, instead of the
+     * next command failing silently.
+     */
+    private fun startCompanionHeartbeat() {
+        activityScope.launch {
+            while (true) {
+                val target = companionTarget()
+                if (target == null) {
+                    setLinkState("الربط بالمرافق: غير مضبوط بعد", false)
+                } else {
+                    try {
+                        val response = withContext(Dispatchers.IO) {
+                            CompanionClient.commandWithRetry(
+                                target.first, target.second,
+                                CompanionClient.buildCommand("ping"),
+                                attempts = 1
+                            )
+                        }
+                        if (CompanionClient.isOk(response)) {
+                            linkFailures = 0
+                            val access =
+                                CompanionClient.accessibilityOf(response)
+                            setLinkState(
+                                if (access) {
+                                    "الربط بالمرافق: متصل ✅"
+                                } else {
+                                    "الربط بالمرافق: متصل، إمكانية الوصول غير مفعّلة"
+                                },
+                                access
+                            )
+                        } else {
+                            throw IllegalStateException(
+                                CompanionClient.errorOf(response)
+                                    ?: "رد غير متوقع من المرافق"
+                            )
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        linkFailures++
+                        setLinkState(
+                            if (linkFailures < 3) {
+                                "الربط بالمرافق: جارٍ إعادة الاتصال…"
+                            } else {
+                                "الربط بالمرافق: غير متصل — " +
+                                    (error.message ?: "تعذر الوصول للشاشة")
+                            },
+                            false
+                        )
+                    }
+                }
+                delay(5_000)
+            }
+        }
+    }
+
     private suspend fun companionCommandSuspend(
         body: String
     ): Pair<Boolean, String> {
@@ -2812,7 +2897,7 @@ class MainActivity : Activity() {
             ?: return false to "المرافق غير مضبوط"
         return try {
             val response = withContext(Dispatchers.IO) {
-                CompanionClient.command(target.first, target.second, body)
+                CompanionClient.commandWithRetry(target.first, target.second, body)
             }
             CompanionClient.isOk(response) to
                 (CompanionClient.errorOf(response) ?: response)
@@ -3518,7 +3603,7 @@ class MainActivity : Activity() {
         activityScope.launch {
             try {
                 val response = withContext(Dispatchers.IO) {
-                    CompanionClient.command(target.first, target.second, body)
+                    CompanionClient.commandWithRetry(target.first, target.second, body)
                 }
                 onResult(
                     CompanionClient.isOk(response),

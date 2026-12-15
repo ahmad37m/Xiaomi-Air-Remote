@@ -9,9 +9,19 @@ import java.net.URL
 object CompanionClient {
     const val PORT = 8765
 
+    /** Monotonic sequence id: every command expects an ACK echoing it. */
+    private val sequence = java.util.concurrent.atomic.AtomicLong(0)
+    fun nextSeq(): Long = sequence.incrementAndGet()
+    fun seqOf(body: String): Long? =
+        Regex("\"seq\"\\s*:\\s*(\\d+)").find(body)
+            ?.groupValues?.get(1)?.toLongOrNull()
+    fun ackOf(response: String): Long? =
+        Regex("\"ack\"\\s*:\\s*(\\d+)").find(response)
+            ?.groupValues?.get(1)?.toLongOrNull()
+
     fun buildCommand(cmd: String, text: String? = null,
                      percent: Int? = null, pkg: String? = null): String {
-        val parts = mutableListOf("\"cmd\":\"${escape(cmd)}\"")
+        val parts = mutableListOf("\"cmd\":\"${escape(cmd)}\"", "\"seq\":${nextSeq()}")
         text?.let { parts += "\"text\":\"${escape(it)}\"" }
         percent?.let { parts += "\"percent\":$it" }
         pkg?.let { parts += "\"package\":\"${escape(it)}\"" }
@@ -60,4 +70,38 @@ object CompanionClient {
             connection.inputStream else connection.errorStream
         return BufferedReader(InputStreamReader(stream, "UTF-8")).readText()
     }
+
+    /**
+     * Reliable send: waits for the companion ACK echoing this command's
+     * sequence id and re-sends on transport failure / missing ACK with
+     * backoff. A definitive companion error (ok:false) is returned as-is
+     * without retrying, so the real reason reaches the user.
+     * Blocking; call from IO dispatcher.
+     */
+    fun commandWithRetry(
+        host: String, token: String, body: String, attempts: Int = 3
+    ): String {
+        val seq = seqOf(body)
+        var lastError: Exception? = null
+        var delayMs = 400L
+        repeat(attempts) { attempt ->
+            try {
+                val response = command(host, token, body)
+                if (!isOk(response)) return response
+                if (seq == null || ackOf(response) == seq) return response
+                lastError = IllegalStateException("لم يصل تأكيد استلام الأمر")
+            } catch (error: Exception) {
+                lastError = error
+            }
+            if (attempt < attempts - 1) {
+                Thread.sleep(delayMs)
+                delayMs *= 2
+            }
+        }
+        throw lastError ?: IllegalStateException("تعذر الاتصال بالمرافق")
+    }
+
+    /** Companion state from a ping/status response, for the link bar. */
+    fun accessibilityOf(response: String): Boolean =
+        Regex("\"accessibility\"\\s*:\\s*true").containsMatchIn(response)
 }

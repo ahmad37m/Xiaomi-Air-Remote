@@ -113,7 +113,12 @@ class CompanionService : Service() {
             val (status, payload) = when {
                 !authorized -> 401 to Protocol.errorJson("رمز إقران غير صحيح")
                 path.startsWith("/status") -> 200 to statusJson()
-                path.startsWith("/command") -> execute(body)
+                path.startsWith("/command") -> {
+                    val (code, payload) = execute(body)
+                    code to Protocol.withAck(
+                        payload, Protocol.parseCommand(body)?.seq
+                    )
+                }
                 else -> 404 to Protocol.errorJson("غير معروف")
             }
             val bytes = payload.toByteArray(Charsets.UTF_8)

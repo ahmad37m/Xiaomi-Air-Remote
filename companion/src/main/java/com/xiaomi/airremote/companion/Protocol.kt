@@ -6,6 +6,7 @@ object Protocol {
 
     data class Command(
         val cmd: String,
+        val seq: Long? = null,
         val text: String? = null,
         val percent: Int? = null,
         val pkg: String? = null,
@@ -15,6 +16,7 @@ object Protocol {
         val cmd = stringField(body, "cmd") ?: return null
         return Command(
             cmd = cmd,
+            seq = intField(body, "seq")?.toLong(),
             text = stringField(body, "text"),
             percent = intField(body, "percent"),
             pkg = stringField(body, "package"),
@@ -77,6 +79,12 @@ object Protocol {
         val percent = if (max > 0) index * 100 / max else 0
         return "\"volume\":{\"index\":$index,\"max\":$max," +
             "\"percent\":$percent,\"muted\":$muted}"
+    }
+
+    /** Echo the command sequence id as its ACK in a JSON payload. */
+    fun withAck(payload: String, seq: Long?): String {
+        if (seq == null || !payload.startsWith("{")) return payload
+        return "{\"ack\":$seq," + payload.drop(1)
     }
 
     fun percentToIndex(percent: Int, max: Int): Int =
