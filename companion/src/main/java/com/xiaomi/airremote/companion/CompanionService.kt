@@ -138,7 +138,9 @@ class CompanionService : Service() {
     }
 
     private fun statusJson(): String = Protocol.okJson(
-        "\"app\":\"mi-remote-companion\",\"version\":\"1.0.0\"," +
+        "\"app\":\"mi-remote-companion\",\"version\":\"1.0.3\"," +
+            "\"width\":${resources.displayMetrics.widthPixels}," +
+            "\"height\":${resources.displayMetrics.heightPixels}," +
             "\"accessibility\":${TypingAccessibilityService.instance != null}," +
             "\"foreground\":\"${Protocol.escape(
                 TypingAccessibilityService.foregroundPackage.orEmpty()

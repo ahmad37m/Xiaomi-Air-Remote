@@ -577,8 +577,7 @@ class MainActivity : Activity() {
             setMargins(dp(2), 0, dp(6), 0)
         })
         val calibrateButton = makeButton("◎ معايرة") {
-            airMouse.calibrate()
-            show("تمت المعايرة: وجّه الهاتف نحو الشاشة")
+            calibrateAndCenterCursor()
         }.apply {
             background = shape(Color.rgb(42, 42, 48), 22, goldStroke())
             setTextColor(accentColor)
@@ -711,8 +710,28 @@ class MainActivity : Activity() {
         mediaRow.addView(mute, LinearLayout.LayoutParams(dp(56), dp(42)))
         mediaColumn.addView(mediaRow, LinearLayout.LayoutParams(-1, dp(52)))
 
+        // One single volume element: mute (above), hold-repeat -/+,
+        // one draggable bar and one percent. No duplicated rocker.
         val volumeRow = horizontalRow()
-        weightedButton(volumeRow, "−", 0.6f) { sendConsumer(0x00EA); refreshTvVolume(delayMs = 600) }
+        fun volumeStepButton(symbol: String, usage: Int): TextView {
+            return makeText(symbol, 20f, accentColor, true).apply {
+                background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
+                isClickable = true
+                isFocusable = true
+                setOnTouchListener { _, event ->
+                    when (event.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> sendConsumerDown(usage)
+                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                            sendConsumerUp()
+                            refreshTvVolume(delayMs = 600)
+                        }
+                    }
+                    true
+                }
+            }
+        }
+        volumeRow.addView(volumeStepButton("−", 0x00EA),
+            LinearLayout.LayoutParams(dp(48), dp(42)))
         volumeBar = SeekBar(this).apply {
             max = 100
             progress = 50
@@ -755,43 +774,14 @@ class MainActivity : Activity() {
         volumeRow.addView(volumeBar, LinearLayout.LayoutParams(0, -1, 2f).apply {
             setMargins(dp(4), 0, dp(4), 0)
         })
-        weightedButton(volumeRow, "+", 0.6f) { sendConsumer(0x00E9); refreshTvVolume(delayMs = 600) }
-        volumeLabel = makeText("مستوى الصوت: —", 11f, mutedColor, true)
+        volumeRow.addView(volumeStepButton("+", 0x00E9),
+            LinearLayout.LayoutParams(dp(48), dp(42)))
+        volumeLabel = makeText("—٪", 13f, accentColor, true)
+        volumeRow.addView(volumeLabel, LinearLayout.LayoutParams(dp(52), dp(42)))
         mediaColumn.addView(volumeRow, LinearLayout.LayoutParams(-1, dp(42)))
-        mediaColumn.addView(volumeLabel, LinearLayout.LayoutParams(-1, dp(18)))
         refreshTvVolume()
         mediaPanel.addView(mediaColumn, LinearLayout.LayoutParams(0, -2, 1f))
 
-        val rocker = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            background = shape(Color.rgb(34, 33, 30), 26, goldStroke())
-            setPadding(dp(3), dp(5), dp(3), dp(5))
-        }
-        fun rockerButton(symbol: String, usage: Int): TextView {
-            return makeText(symbol, 20f, accentColor, true).apply {
-                background = shape(Color.rgb(42, 42, 48), 20, goldStroke())
-                isClickable = true
-                isFocusable = true
-                setOnTouchListener { _, event ->
-                    when (event.actionMasked) {
-                        MotionEvent.ACTION_DOWN -> sendConsumerDown(usage)
-                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
-                            sendConsumerUp()
-                    }
-                    true
-                }
-            }
-        }
-        rocker.addView(rockerButton("+", 0x00E9),
-            LinearLayout.LayoutParams(dp(46), dp(40)))
-        rocker.addView(makeText("VOL", 8f, mutedColor, true),
-            LinearLayout.LayoutParams(dp(46), dp(16)))
-        rocker.addView(rockerButton("−", 0x00EA),
-            LinearLayout.LayoutParams(dp(46), dp(40)))
-        mediaPanel.addView(rocker, LinearLayout.LayoutParams(dp(54), -2).apply {
-            setMargins(dp(8), 0, 0, 0)
-        })
         root.addView(mediaPanel, LinearLayout.LayoutParams(-1, -2).apply {
             bottomMargin = dp(8)
         })
@@ -1819,7 +1809,7 @@ class MainActivity : Activity() {
             sendMouse(0, 0, 0, 0)
         }
         touchPad.text = if (mode == ControlMode.AIR) {
-            "✣\nوجّه أعلى الهاتف نحو الشاشة وحرّكه لتحريك المؤشر"
+            "✣\nوجّه الهاتف لمنتصف الشاشة ثم اضغط معايرة، وحرّكه لتحريك المؤشر"
         } else {
             "◉\nلوحة اللمس"
         }
@@ -2575,6 +2565,61 @@ class MainActivity : Activity() {
         }
         }
 
+    /**
+     * Calibration that actually centers the cursor: HID is relative, so
+     * zeroing the direction reference alone leaves the cursor wherever
+     * it was. Drive it into the top-left corner, then right/down by
+     * half the screen (real size from the companion when available,
+     * Full HD estimate otherwise), then zero the reference with the
+     * phone pointing at screen center. Air motion is paused during
+     * the move so there is no jump afterwards.
+     */
+    private fun calibrateAndCenterCursor() {
+        if (shahidMode) {
+            show("المعايرة غير متاحة في وضع شاهد")
+            return
+        }
+        show("جارٍ نقل المؤشر إلى منتصف الشاشة…")
+        activityScope.launch {
+            var width = 1920
+            var height = 1080
+            if (companionTarget() != null) {
+                val (ok, response) = companionCommandSuspend(
+                    CompanionClient.buildCommand("ping")
+                )
+                if (ok) {
+                    Regex("\"width\"\\s*:\\s*(\\d+)").find(response)
+                        ?.groupValues?.get(1)?.toIntOrNull()
+                        ?.let { if (it > 0) width = it }
+                    Regex("\"height\"\\s*:\\s*(\\d+)").find(response)
+                        ?.groupValues?.get(1)?.toIntOrNull()
+                        ?.let { if (it > 0) height = it }
+                }
+            }
+            val wasActive = airMouse.active
+            airMouse.active = false
+            airMouse.calibrate()
+            for ((dx, dy) in CenterCalibration.steps(width, height)) {
+                var remainingX = dx
+                var remainingY = dy
+                while (remainingX != 0 || remainingY != 0) {
+                    val stepX = remainingX.coerceIn(-127, 127)
+                    val stepY = remainingY.coerceIn(-127, 127)
+                    sendMouse(stepX, stepY, 0, 0)
+                    remainingX -= stepX
+                    remainingY -= stepY
+                    delay(8)
+                }
+                delay(120)
+            }
+            // Zero the reference at the centered position; the cursor
+            // then stays put while the hand is still.
+            airMouse.calibrate()
+            airMouse.active = wasActive
+            show("تمت المعايرة: المؤشر في المنتصف")
+        }
+    }
+
     private fun sendMouse(
         dx: Int,
         dy: Int,
@@ -2838,9 +2883,7 @@ class MainActivity : Activity() {
                         volumeStart = level.percent
                         volumeProgress = level.percent
                         if (::volumeLabel.isInitialized) {
-                            volumeLabel.text =
-                                "مستوى الصوت: " + level.percent + "% (" +
-                                    level.index + "/" + level.max + ")"
+                            volumeLabel.text = level.percent.toString() + "٪"
                         }
                     }
                 }
@@ -2860,9 +2903,7 @@ class MainActivity : Activity() {
                         volumeStart = level.percent
                         volumeProgress = level.percent
                         if (::volumeLabel.isInitialized) {
-                            volumeLabel.text =
-                                "مستوى الصوت: " + level.percent + "% (" +
-                                    level.index + "/" + level.max + ")"
+                            volumeLabel.text = level.percent.toString() + "٪"
                         }
                     }
                 }
