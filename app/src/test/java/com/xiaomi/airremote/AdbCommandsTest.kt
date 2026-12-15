@@ -17,10 +17,30 @@ class AdbCommandsTest {
     fun arabicNeedsUnicodePath() {
         assertTrue(AdbCommands.needsUnicodePath("بحث عن فيلم"))
         assertFalse(AdbCommands.needsUnicodePath("search 123"))
+        val command = AdbCommands.unicodeTextCommand("مرحبا")
+        assertTrue(command.contains("input keyevent 279"))
+        // Clipboard goes through the companion bridge (no shell
+        // clipboard command exists), base64-encoded, and paste only
+        // happens on confirmed result=1.
+        assertTrue(command.contains(AdbCommands.COMPANION_CLIPBOARD_ACTION))
+        assertTrue(command.contains("result=1"))
+        assertTrue(!command.contains("cmd clipboard"))
+        val encoded = java.util.Base64.getEncoder()
+            .encodeToString("مرحبا".toByteArray(Charsets.UTF_8))
+        assertTrue(command.contains(encoded))
+    }
+
+    @Test
+    fun unicodePasteNeedsConfirmationMarker() {
         assertTrue(
-            AdbCommands.unicodeTextCommand("مرحبا")
-                .contains("input keyevent 279")
+            AdbCommands.unicodePasteConfirmed(
+                "Broadcast completed: result=1\nMI_REMOTE_PASTED"
+            )
         )
+        assertFalse(
+            AdbCommands.unicodePasteConfirmed("MI_REMOTE_CLIPBOARD_FAILED")
+        )
+        assertFalse(AdbCommands.unicodePasteConfirmed(""))
     }
 
     @Test

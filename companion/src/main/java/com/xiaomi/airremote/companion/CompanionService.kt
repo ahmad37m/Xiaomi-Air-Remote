@@ -205,8 +205,14 @@ class CompanionService : Service() {
                         ?: return 503 to Protocol.errorJson(
                             "فعّل خدمة إمكانية الوصول على الشاشة أولاً"
                         )
-                    if (service.pressKey(command.text.orEmpty()))
-                        200 to Protocol.okJson()
+                    val keyName = command.text.orEmpty()
+                    val done = if (keyName == "backspace") {
+                        // percent carries the coalesced backspace count.
+                        service.deleteLastChars(command.percent ?: 1)
+                    } else {
+                        service.pressKey(keyName)
+                    }
+                    if (done) 200 to Protocol.okJson()
                     else 400 to Protocol.errorJson("مفتاح غير معروف")
                 }
                 "swipe" -> {

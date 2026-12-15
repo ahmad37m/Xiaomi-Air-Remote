@@ -71,21 +71,51 @@ class AtvRemoteClient(context: Context) {
 
     // ---- identity ----
 
+    /**
+     * Unique per-install client name. The TV keeps one pairing per
+     * certificate subject, so a shared CN would let installs knock each
+     * other off; the reference client uses the client name as the CN.
+     */
+    fun clientName(): String {
+        prefs.getString(KEY_CLIENT_NAME, null)?.let { return it }
+        val suffix = (1..4).joinToString("") {
+            "%02x".format((0..255).random())
+        }
+        val name = "Mi Remote-$suffix"
+        prefs.edit().putString(KEY_CLIENT_NAME, name).apply()
+        return name
+    }
+
     private fun ensureIdentity(): X509Certificate {
         val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (keyStore.getCertificate(ALIAS) as? X509Certificate)?.let { return it }
         val notBefore = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }
         val notAfter = Calendar.getInstance().apply { add(Calendar.YEAR, 10) }
+        // TLS 1.3 client authentication signs with RSA-PSS; a key
+        // restricted to PKCS#1 padding cannot sign, so the TV aborts
+        // the handshake and the first read fails ("Read error ssl=...")
+        // before any pairing code appears. Allow both paddings and the
+        // digests TLS may negotiate. (New alias: key restrictions of an
+        // existing key cannot be widened.)
         val spec = KeyGenParameterSpec.Builder(
             ALIAS, KeyProperties.PURPOSE_SIGN
         )
             .setKeySize(2048)
-            .setCertificateSubject(X500Principal("CN=Mi Remote"))
-            .setCertificateSerialNumber(BigInteger.ONE)
+            .setCertificateSubject(X500Principal("CN=${clientName()}"))
+            .setCertificateSerialNumber(
+                BigInteger.valueOf(System.currentTimeMillis())
+            )
             .setCertificateNotBefore(notBefore.time)
             .setCertificateNotAfter(notAfter.time)
-            .setDigests(KeyProperties.DIGEST_SHA256)
-            .setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PKCS1)
+            .setDigests(
+                KeyProperties.DIGEST_SHA256,
+                KeyProperties.DIGEST_SHA384,
+                KeyProperties.DIGEST_SHA512
+            )
+            .setSignaturePaddings(
+                KeyProperties.SIGNATURE_PADDING_RSA_PKCS1,
+                KeyProperties.SIGNATURE_PADDING_RSA_PSS
+            )
             .build()
         KeyPairGenerator.getInstance(
             KeyProperties.KEY_ALGORITHM_RSA, "AndroidKeyStore"
@@ -135,9 +165,29 @@ class AtvRemoteClient(context: Context) {
 
     private fun connect(host: String, port: Int, pinned: String?): SSLSocket {
         val sslSocket = sslContext(pinned).socketFactory.createSocket() as SSLSocket
-        sslSocket.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+        // The TV remote service is known to work over TLS 1.2 (what the
+        // reference clients negotiate); pinning it avoids TLS 1.3
+        // client-auth signature schemes some TVs reject.
+        sslSocket.enabledProtocols = arrayOf("TLSv1.2")
+        try {
+            sslSocket.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+        } catch (error: Exception) {
+            runCatching { sslSocket.close() }
+            throw IllegalStateException(
+                AtvRemoteProtocol.friendlyPairingError("الاتصال بالشاشة", error.message)
+            )
+        }
         sslSocket.soTimeout = READ_TIMEOUT_MS
-        sslSocket.startHandshake()
+        try {
+            sslSocket.startHandshake()
+        } catch (error: Exception) {
+            runCatching { sslSocket.close() }
+            throw IllegalStateException(
+                AtvRemoteProtocol.friendlyPairingError(
+                    "مصافحة TLS مع الشاشة", error.message
+                )
+            )
+        }
         return sslSocket
     }
 
@@ -194,12 +244,18 @@ class AtvRemoteClient(context: Context) {
             val serverKey = serverCert.publicKey as RSAPublicKey
             val input = pairing.inputStream
 
-            send(pairing, AtvRemoteProtocol.pairingRequest("Mi Remote"))
-            expectPairing(input, field = 11) // pairing_request_ack
-            send(pairing, AtvRemoteProtocol.pairingOptions())
-            expectPairing(input, field = 20) // options
-            send(pairing, AtvRemoteProtocol.pairingConfiguration())
-            expectPairing(input, field = 31) // configuration_ack: code on TV
+            pairingStage("طلب الإقران") {
+                send(pairing, AtvRemoteProtocol.pairingRequest(clientName()))
+                expectPairing(input, field = 11) // pairing_request_ack
+            }
+            pairingStage("خيارات الإقران") {
+                send(pairing, AtvRemoteProtocol.pairingOptions())
+                expectPairing(input, field = 20) // options
+            }
+            pairingStage("إظهار رمز الإقران على الشاشة") {
+                send(pairing, AtvRemoteProtocol.pairingConfiguration())
+                expectPairing(input, field = 31) // configuration_ack: code on TV
+            }
 
             val code = requestCode()?.trim()
                 ?: throw IllegalStateException("أُلغي الإقران")
@@ -210,14 +266,32 @@ class AtvRemoteClient(context: Context) {
             ) ?: throw IllegalStateException(
                 "رمز الإقران غير صحيح — تأكد من الرمز الظاهر على الشاشة"
             )
-            send(pairing, AtvRemoteProtocol.pairingSecret(secret))
-            expectPairing(input, field = 41) // secret_ack
+            pairingStage("تأكيد رمز الإقران") {
+                send(pairing, AtvRemoteProtocol.pairingSecret(secret))
+                expectPairing(input, field = 41) // secret_ack
+            }
 
             prefs.edit()
                 .putBoolean(KEY_PAIRED, true)
                 .putString(KEY_HOST, host)
                 .putString(KEY_FINGERPRINT, fingerprint(serverCert))
                 .apply()
+        }
+    }
+
+    /** Runs one pairing step, tagging failures with the stage name. */
+    private fun pairingStage(stage: String, block: () -> Unit) {
+        try {
+            block()
+        } catch (error: IllegalStateException) {
+            if (error.message?.startsWith("فشل في مرحلة") == true) throw error
+            throw IllegalStateException(
+                AtvRemoteProtocol.friendlyPairingError(stage, error.message)
+            )
+        } catch (error: Exception) {
+            throw IllegalStateException(
+                AtvRemoteProtocol.friendlyPairingError(stage, error.message)
+            )
         }
     }
 
@@ -420,7 +494,10 @@ class AtvRemoteClient(context: Context) {
     }
 
     private companion object {
-        const val ALIAS = "mi_remote_atv"
+        // v2: v1 keys were restricted to PKCS#1 signing, which breaks
+        // TLS client authentication on some TVs.
+        const val ALIAS = "mi_remote_atv_v2"
+        const val KEY_CLIENT_NAME = "atv_client_name"
         const val KEY_PAIRED = "atv_voice_paired"
         const val KEY_HOST = "atv_voice_host"
         const val KEY_FINGERPRINT = "atv_voice_cert_sha256"

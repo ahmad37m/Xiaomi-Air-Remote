@@ -249,6 +249,34 @@ object AtvRemoteProtocol {
 
     fun hasRemoteField(message: ByteArray, field: Int): Boolean =
         parseFields(message).containsKey(field)
+
+    /**
+     * Turns a raw pairing failure into an Arabic message naming the
+     * stage that failed (connect / handshake / pairing request / code),
+     * without leaking technical values such as SSL object addresses.
+     */
+    fun friendlyPairingError(stage: String, rawMessage: String?): String {
+        val detail = rawMessage.orEmpty()
+            .replace(Regex("ssl=0x[0-9a-fA-F]+"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        val hint = when {
+            detail.contains("Read error", ignoreCase = true) ||
+                detail.contains("أغلقت الشاشة") ->
+                "أغلقت الشاشة الاتصال قبل إظهار الرمز — تأكد أن عنوان IP " +
+                    "هو عنوان الشاشة الصحيح، وأن الهاتف والشاشة على نفس " +
+                    "Wi-Fi دون VPN، ثم أعد المحاولة"
+            detail.contains("timed out", ignoreCase = true) ||
+                detail.contains("timeout", ignoreCase = true) ->
+                "انتهت مهلة الاتصال — تأكد أن الشاشة تعمل وعلى نفس " +
+                    "شبكة Wi-Fi، ثم أعد المحاولة"
+            detail.contains("refused", ignoreCase = true) ->
+                "رفضت الشاشة الاتصال — قد يكون عنوان IP غير صحيح أو " +
+                    "خدمة الريموت غير متاحة على هذه الشاشة"
+            else -> detail.ifBlank { "خطأ غير معروف" }
+        }
+        return "فشل في مرحلة «$stage»: $hint"
+    }
 }
 
 /**
