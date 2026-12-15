@@ -9,6 +9,7 @@
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <application
+        android:name=".CompanionApp"
         android:label="Mi Remote Companion"
         android:icon="@android:drawable/sym_def_app_icon"
         android:usesCleartextTraffic="true"

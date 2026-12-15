@@ -17,7 +17,13 @@ import android.view.accessibility.AccessibilityNodeInfo
 class TypingAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
-        instance = this
+        // Never let enabling the service crash the companion app.
+        runCatching {
+            instance = this
+            CompanionService.start(this)
+        }.onFailure {
+            CompanionPrefs.recordError(this, "تفعيل خدمة إمكانية الوصول", it)
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -34,7 +40,9 @@ class TypingAccessibilityService : AccessibilityService() {
     }
 
     /** Appends [text] to the focused editable field. Returns success. */
-    fun typeText(text: String): Boolean {
+    fun typeText(text: String): Boolean = runCatching { typeTextInternal(text) }.getOrDefault(false)
+
+    private fun typeTextInternal(text: String): Boolean {
         val root = rootInActiveWindow ?: return false
         val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
             ?: findEditable(root) ?: return false
@@ -55,7 +63,9 @@ class TypingAccessibilityService : AccessibilityService() {
     }
 
     /** Navigation/media keys so the phone works without Bluetooth HID. */
-    fun pressKey(name: String): Boolean = when (name) {
+    fun pressKey(name: String): Boolean = runCatching { pressKeyInternal(name) }.getOrDefault(false)
+
+    private fun pressKeyInternal(name: String): Boolean = when (name) {
         "back" -> performGlobalAction(GLOBAL_ACTION_BACK)
         "home" -> performGlobalAction(GLOBAL_ACTION_HOME)
         "recents" -> performGlobalAction(GLOBAL_ACTION_RECENTS)
@@ -72,7 +82,9 @@ class TypingAccessibilityService : AccessibilityService() {
     }
 
     /** Horizontal/vertical swipe; dx,dy as fraction of screen (-1..1). */
-    fun swipe(dx: Float, dy: Float): Boolean {
+    fun swipe(dx: Float, dy: Float): Boolean = runCatching { swipeInternal(dx, dy) }.getOrDefault(false)
+
+    private fun swipeInternal(dx: Float, dy: Float): Boolean {
         val metrics = resources.displayMetrics
         val w = metrics.widthPixels.toFloat()
         val h = metrics.heightPixels.toFloat()
