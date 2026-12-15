@@ -222,8 +222,13 @@ class CompanionService : Service() {
                         ?: return 503 to Protocol.errorJson(
                             "فعّل خدمة إمكانية الوصول على الشاشة أولاً"
                         )
-                    val dx = (command.percent ?: 0) / 100f
-                    if (service.swipe(dx, 0f)) 200 to Protocol.okJson()
+                    val amount = (command.percent ?: 0) / 100f
+                    val done = if (command.text == "v") {
+                        service.swipe(0f, amount)
+                    } else {
+                        service.swipe(amount, 0f)
+                    }
+                    if (done) 200 to Protocol.okJson()
                     else 500 to Protocol.errorJson("تعذر تنفيذ المسح")
                 }
                 "foreground" -> 200 to Protocol.okJson(

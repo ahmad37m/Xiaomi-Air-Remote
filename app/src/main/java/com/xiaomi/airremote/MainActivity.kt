@@ -1120,10 +1120,121 @@ class MainActivity : Activity() {
                 background = shape(Color.rgb(34, 33, 30), 16, goldStroke())
                 isClickable = true
                 isFocusable = true
-                setOnClickListener { launchTvApp(packageName) }
-                setOnLongClickListener {
-                    showShortcutOptions(packageName, label)
-                    true
+                // Tap opens instantly. Long-press then drag reorders
+                // (haptic + lifted look, saved immediately on drop);
+                // long-press without dragging shows options/delete.
+                val handler = Handler(Looper.getMainLooper())
+                var dragging = false
+                var moved = false
+                var downX = 0f
+                var dragDx = 0f
+                var longPress: Runnable? = null
+                setOnTouchListener { view, event ->
+                    when (event.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                            downX = event.rawX
+                            dragDx = 0f
+                            dragging = false
+                            moved = false
+                            val runnable = Runnable {
+                                dragging = true
+                                view.parent
+                                    .requestDisallowInterceptTouchEvent(true)
+                                view.performHapticFeedback(
+                                    HapticFeedbackConstants.LONG_PRESS
+                                )
+                                view.scaleX = 1.08f
+                                view.scaleY = 1.08f
+                                view.elevation = dp(10).toFloat()
+                                show("اسحب لترتيب المفضلة")
+                            }
+                            longPress = runnable
+                            handler.postDelayed(runnable, 400)
+                            true
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            if (dragging) {
+                                dragDx = event.rawX - downX
+                                view.translationX = dragDx
+                                val itemWidth = dp(80).toFloat()
+                                var index =
+                                    shortcutPackages.indexOf(packageName)
+                                while (dragDx > itemWidth / 2 &&
+                                    index < shortcutPackages.lastIndex
+                                ) {
+                                    val reordered = FavoritesLogic.move(
+                                        shortcutPackages.toList(), index, 1
+                                    )
+                                    shortcutPackages.clear()
+                                    shortcutPackages.addAll(reordered)
+                                    shortcutStrip.removeView(view)
+                                    shortcutStrip.addView(
+                                        view, index + 1,
+                                        LinearLayout.LayoutParams(
+                                            dp(74), dp(78)
+                                        ).apply {
+                                            setMargins(dp(3), 0, dp(3), 0)
+                                        }
+                                    )
+                                    downX += itemWidth
+                                    dragDx -= itemWidth
+                                    view.translationX = dragDx
+                                    moved = true
+                                    index++
+                                    view.performHapticFeedback(
+                                        HapticFeedbackConstants.KEYBOARD_TAP
+                                    )
+                                }
+                                while (dragDx < -itemWidth / 2 && index > 0) {
+                                    val reordered = FavoritesLogic.move(
+                                        shortcutPackages.toList(), index, -1
+                                    )
+                                    shortcutPackages.clear()
+                                    shortcutPackages.addAll(reordered)
+                                    shortcutStrip.removeView(view)
+                                    shortcutStrip.addView(
+                                        view, index - 1,
+                                        LinearLayout.LayoutParams(
+                                            dp(74), dp(78)
+                                        ).apply {
+                                            setMargins(dp(3), 0, dp(3), 0)
+                                        }
+                                    )
+                                    downX -= itemWidth
+                                    dragDx += itemWidth
+                                    view.translationX = dragDx
+                                    moved = true
+                                    index--
+                                    view.performHapticFeedback(
+                                        HapticFeedbackConstants.KEYBOARD_TAP
+                                    )
+                                }
+                            }
+                            true
+                        }
+                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                            longPress?.let { handler.removeCallbacks(it) }
+                            longPress = null
+                            view.parent
+                                .requestDisallowInterceptTouchEvent(false)
+                            view.scaleX = 1f
+                            view.scaleY = 1f
+                            view.translationX = 0f
+                            when {
+                                dragging && moved -> {
+                                    saveShortcutOrder()
+                                    show("حُفظ ترتيب المفضلة")
+                                }
+                                dragging ->
+                                    showShortcutOptions(packageName, label)
+                                event.actionMasked == MotionEvent.ACTION_UP ->
+                                    launchTvApp(packageName)
+                            }
+                            dragging = false
+                            true
+                        }
+                        else -> false
+                    }
                 }
             }
             item.addView(appIconView(packageName, 44))
@@ -1889,7 +2000,7 @@ class MainActivity : Activity() {
                 verticalScrollRemainder = raw - steps
 
                 if (steps != 0) {
-                    sendMouse(0, 0, 0, steps)
+                    sendVerticalScroll(steps)
                 }
 
                 verticalScrollLastY = event.y
@@ -1940,15 +2051,92 @@ class MainActivity : Activity() {
         return true
     }
 
+    private var pendingScrollX = 0
+    private var pendingScrollY = 0
+    private var scrollFlushScheduled = false
+    private var scrollGuidanceShown = false
+    private val scrollHandler = Handler(Looper.getMainLooper())
+
+    /**
+     * Scrolling that works inside TV apps (Shahid/YouTube ignore the
+     * HID wheel): companion dispatchGesture when available, coalesced
+     * so fast drags send one gesture; otherwise direction keys, which
+     * move focus through app lists. Natural direction throughout:
+     * content follows the finger.
+     */
+    private fun sendVerticalScroll(steps: Int) {
+        if (companionTarget() != null) {
+            pendingScrollY += steps
+            scheduleScrollFlush()
+            return
+        }
+        showScrollGuidanceOnce()
+        // Drag down (steps > 0) = content down = focus up.
+        val hidCode = if (steps > 0) 0x52 else 0x51
+        val adbCode = if (steps > 0) 19 else 20
+        repeat(kotlin.math.abs(steps).coerceIn(1, 5)) {
+            if (hidConnected()) sendKey(hidCode)
+            else if (adbHost() != null) {
+                adbShell("input keyevent $adbCode")
+            }
+        }
+    }
+
+    private fun scheduleScrollFlush() {
+        if (scrollFlushScheduled) return
+        scrollFlushScheduled = true
+        scrollHandler.postDelayed({
+            scrollFlushScheduled = false
+            val dx = pendingScrollX
+            val dy = pendingScrollY
+            pendingScrollX = 0
+            pendingScrollY = 0
+            if (dx != 0) {
+                companionCommand(
+                    CompanionClient.buildCommand(
+                        "swipe", percent = (dx * 4).coerceIn(-60, 60)
+                    )
+                ) { ok, msg -> if (!ok) showScrollCompanionError(msg) }
+            }
+            if (dy != 0) {
+                companionCommand(
+                    CompanionClient.buildCommand(
+                        "swipe", text = "v",
+                        percent = (dy * 4).coerceIn(-60, 60)
+                    )
+                ) { ok, msg -> if (!ok) showScrollCompanionError(msg) }
+            }
+        }, 220)
+    }
+
+    private fun showScrollCompanionError(msg: String) {
+        if (!scrollGuidanceShown) {
+            scrollGuidanceShown = true
+            show(
+                "التمرير داخل التطبيقات يحتاج خدمة إمكانية الوصول " +
+                    "للمرافق مفعّلة على الشاشة: $msg"
+            )
+        }
+    }
+
+    private fun showScrollGuidanceOnce() {
+        if (!scrollGuidanceShown) {
+            scrollGuidanceShown = true
+            show(
+                "التمرير يعمل الآن بمفاتيح الاتجاه داخل التطبيقات؛ " +
+                    "لتمرير أنعم فعّل التطبيق المرافق على الشاشة"
+            )
+        }
+    }
+
     private fun sendHorizontalScroll(amount: Int) {
         if (companionTarget() != null) {
             // AC Pan is ignored by many TV apps; a real gesture works.
-            val dx = (amount * 4).coerceIn(-60, 60)
-            companionCommand(
-                CompanionClient.buildCommand("swipe", percent = dx)
-            ) { _, _ -> }
+            pendingScrollX += amount
+            scheduleScrollFlush()
             return
         }
+        showScrollGuidanceOnce()
         if (!hidConnected()) {
             // Natural direction: dragging right moves content right,
             // i.e. focus moves left, and vice versa.
