@@ -1879,7 +1879,9 @@ class MainActivity : Activity() {
             }
 
             MotionEvent.ACTION_MOVE -> {
-                val delta = verticalScrollLastY - event.y
+                // Natural scrolling: content follows the finger, like a
+                // phone. Dragging down scrolls content down.
+                val delta = event.y - verticalScrollLastY
                 val raw =
                     delta / dp(8).toFloat() + verticalScrollRemainder
 
@@ -1948,12 +1950,17 @@ class MainActivity : Activity() {
             return
         }
         if (!hidConnected()) {
+            // Natural direction: dragging right moves content right,
+            // i.e. focus moves left, and vice versa.
             repeat(kotlin.math.abs(amount).coerceIn(1, 5)) {
-                sendKey(if (amount > 0) 0x4F else 0x50)
+                sendKey(if (amount > 0) 0x50 else 0x4F)
             }
             return
         }
-        sendMouse(0, 0, 0, 0, amount)
+        // HID AC Pan positive scrolls content left; invert so the
+        // content follows the finger. (Companion gesture above already
+        // follows the finger and is unchanged.)
+        sendMouse(0, 0, 0, 0, -amount)
     }
 
     private fun holdKeyButton(
