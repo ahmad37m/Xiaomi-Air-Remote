@@ -331,6 +331,10 @@ class MainActivity : Activity() {
             textSize = size
             setTextColor(color)
             gravity = Gravity.CENTER
+            textAlignment = View.TEXT_ALIGNMENT_CENTER
+            includeFontPadding = false
+            setLineSpacing(0f, 1.05f)
+            setPadding(0, 0, 0, 0)
             if (bold) setTypeface(null, Typeface.BOLD)
         }
     }
@@ -385,27 +389,29 @@ class MainActivity : Activity() {
         // Compact header: brand, connection status, connect, settings.
         val header = horizontalRow().apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(2), dp(2), dp(2), dp(4))
+            setPadding(0, 0, 0, dp(2))
         }
         val brandMark = makeText("◉", 20f, accentColor, true).apply {
             background = shape(Color.rgb(34, 32, 28), 14, goldStroke())
             elevation = dp(4).toFloat()
         }
-        header.addView(brandMark, LinearLayout.LayoutParams(dp(40), dp(40)).apply {
-            setMargins(0, 0, dp(9), 0)
+        header.addView(brandMark, LinearLayout.LayoutParams(dp(44), dp(44)).apply {
+            setMargins(0, 0, dp(10), 0)
         })
         val titleColumn = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        titleColumn.addView(makeText("Mi Remote", 17f, whiteColor, true).apply {
+        titleColumn.addView(makeText("Mi Remote", 16f, whiteColor, true).apply {
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
         })
-        status = makeText("غير متصل", 9f, mutedColor, true).apply {
+        status = makeText("غير متصل", 9.5f, mutedColor, true).apply {
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            maxLines = 1
         }
         titleColumn.addView(status)
-        header.addView(titleColumn, LinearLayout.LayoutParams(0, dp(40), 1f))
+        header.addView(titleColumn, LinearLayout.LayoutParams(0, dp(44), 1f))
 
         val powerButton = makeButton("") { sendConsumer(0x0030) }.apply {
             setCompoundDrawablesWithIntrinsicBounds(powerIconDrawable(), null, null, null)
@@ -417,7 +423,7 @@ class MainActivity : Activity() {
                 true
             }
         }
-        header.addView(powerButton, LinearLayout.LayoutParams(dp(42), dp(38)).apply {
+        header.addView(powerButton, LinearLayout.LayoutParams(dp(44), dp(42)).apply {
             setMargins(0, 0, dp(6), 0)
         })
         val assistantButton = makeButton("") {}.apply {
@@ -457,27 +463,28 @@ class MainActivity : Activity() {
             }
         }
         assistantButtonRef = assistantButton
-        header.addView(assistantButton, LinearLayout.LayoutParams(dp(42), dp(38)).apply {
+        header.addView(assistantButton, LinearLayout.LayoutParams(dp(44), dp(42)).apply {
             setMargins(0, 0, dp(6), 0)
         })
         connectButton = makeButton("اتصال") { handleConnectionButton() }.apply {
+            textSize = 13f
             background = shape(Color.rgb(58, 48, 24), 16, accentColor)
             setTextColor(accentColor)
         }
-        header.addView(connectButton, LinearLayout.LayoutParams(dp(80), dp(38)).apply {
-            setMargins(0, 0, dp(7), 0)
+        header.addView(connectButton, LinearLayout.LayoutParams(dp(76), dp(42)).apply {
+            setMargins(0, 0, dp(6), 0)
         })
         val settingsButton = makeButton("⚙") { showSettingsDialog() }.apply {
-            textSize = 19f
+            textSize = 18f
             background = shape(Color.rgb(30, 30, 34), 16, goldStroke())
             setTextColor(accentColor)
         }
-        header.addView(settingsButton, LinearLayout.LayoutParams(dp(42), dp(38)))
+        header.addView(settingsButton, LinearLayout.LayoutParams(dp(44), dp(42)))
         root.addView(header)
 
         // TV apps row: always visible, above the mode switch.
-        root.addView(buildShortcutsSection(), LinearLayout.LayoutParams(-1, dp(122)).apply {
-            topMargin = dp(4)
+        root.addView(buildShortcutsSection(), LinearLayout.LayoutParams(-1, dp(130)).apply {
+            topMargin = dp(6)
             bottomMargin = dp(8)
         })
 
@@ -491,11 +498,12 @@ class MainActivity : Activity() {
         modeNavButton = makeButton("✥  تنقّل") { setControlMode(ControlMode.NAV) }
         modeAirButton = makeButton("✣  هوائي") { setControlMode(ControlMode.AIR) }
         for (button in listOf(modeTouchButton, modeNavButton, modeAirButton)) {
-            modeSwitch.addView(button, LinearLayout.LayoutParams(0, dp(40), 1f).apply {
+            button.textSize = 13f
+            modeSwitch.addView(button, LinearLayout.LayoutParams(0, dp(42), 1f).apply {
                 setMargins(dp(2), 0, dp(2), 0)
             })
         }
-        root.addView(modeSwitch, LinearLayout.LayoutParams(-1, dp(48)).apply {
+        root.addView(modeSwitch, LinearLayout.LayoutParams(-1, dp(50)).apply {
             bottomMargin = dp(8)
         })
 
@@ -506,7 +514,7 @@ class MainActivity : Activity() {
         }
         touchControlLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(9), dp(9), dp(9), dp(9))
+            setPadding(dp(8), dp(8), dp(8), dp(8))
         }
         val touchTopRow = horizontalRow()
         touchPad = makeText("◉\nلوحة اللمس", 12f, mutedColor, true).apply {
@@ -521,23 +529,23 @@ class MainActivity : Activity() {
             setOnTouchListener { view, event -> handleTouchPad(view, event) }
         }
         touchTopRow.addView(touchPad, LinearLayout.LayoutParams(0, -1, 1f).apply {
-            setMargins(0, 0, dp(7), dp(6))
+            setMargins(0, 0, dp(8), dp(8))
         })
         verticalScrollStrip = makeText("↕\nتمرير", 12f, accentColor, true).apply {
             background = shape(Color.rgb(34, 33, 30), 18, goldStroke())
             setOnTouchListener { view, event -> handleVerticalScroll(view, event) }
         }
-        touchTopRow.addView(verticalScrollStrip, LinearLayout.LayoutParams(dp(52), -1).apply {
-            setMargins(dp(2), 0, 0, dp(6))
+        touchTopRow.addView(verticalScrollStrip, LinearLayout.LayoutParams(dp(54), -1).apply {
+            setMargins(0, 0, 0, dp(8))
         })
         touchControlLayout.addView(touchTopRow, LinearLayout.LayoutParams(-1, 0, 1f))
-        horizontalScrollStrip = makeText("↔     تمرير أفقي     ↔", 11f, accentColor, true).apply {
+        horizontalScrollStrip = makeText("↔  تمرير أفقي  ↔", 11.5f, accentColor, true).apply {
             background = shape(Color.rgb(34, 33, 30), 18, goldStroke())
             setOnTouchListener { view, event -> handleHorizontalScroll(view, event) }
         }
-        touchControlLayout.addView(horizontalScrollStrip, LinearLayout.LayoutParams(-1, dp(40)).apply {
-            setMargins(0, dp(1), 0, 0)
-        })
+        touchControlLayout.addView(
+            horizontalScrollStrip, LinearLayout.LayoutParams(-1, dp(42))
+        )
 
         // Air Mouse sensitivity, visible only in air mode.
         airSensitivityLabel = makeText(
@@ -606,9 +614,7 @@ class MainActivity : Activity() {
         }
         airControlsRow.addView(calibrateButton, LinearLayout.LayoutParams(0, dp(56), 1f))
         touchControlLayout.addView(airControlsRow, LinearLayout.LayoutParams(-1, -2))
-        controlArea.addView(touchControlLayout, FrameLayout.LayoutParams(-1, -1).apply {
-            setMargins(dp(5), dp(5), dp(5), dp(5))
-        })
+        controlArea.addView(touchControlLayout, FrameLayout.LayoutParams(-1, -1))
 
         // Circular four-way directional controller. HID key usages unchanged.
         navPad = FrameLayout(this).apply { visibility = View.GONE }
@@ -695,7 +701,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = shape(Color.rgb(24, 24, 28), 22, goldStroke())
-            setPadding(dp(8), dp(6), dp(8), dp(6))
+            setPadding(dp(8), dp(8), dp(8), dp(8))
             elevation = dp(3).toFloat()
         }
         val mediaColumn = LinearLayout(this).apply {
@@ -713,15 +719,15 @@ class MainActivity : Activity() {
                 setTextColor(accentColor)
             }
         }
-        mediaRow.addView(mediaButton("⏮", 0x00B6), LinearLayout.LayoutParams(dp(48), dp(48)).apply {
-            setMargins(dp(4), 0, dp(4), 0)
+        mediaRow.addView(mediaButton("⏮", 0x00B6), LinearLayout.LayoutParams(dp(52), dp(48)).apply {
+            setMargins(dp(2), 0, dp(2), 0)
         })
-        mediaRow.addView(mediaButton("▶ / ⏸", 0x00CD).apply { textSize = 13f },
-            LinearLayout.LayoutParams(dp(64), dp(48)).apply {
-                setMargins(dp(4), 0, dp(4), 0)
+        mediaRow.addView(mediaButton("▶ ❚❚", 0x00CD).apply { textSize = 13f },
+            LinearLayout.LayoutParams(dp(60), dp(48)).apply {
+                setMargins(dp(2), 0, dp(2), 0)
             })
-        mediaRow.addView(mediaButton("⏭", 0x00B5), LinearLayout.LayoutParams(dp(48), dp(48)).apply {
-            setMargins(dp(4), 0, dp(4), 0)
+        mediaRow.addView(mediaButton("⏭", 0x00B5), LinearLayout.LayoutParams(dp(52), dp(48)).apply {
+            setMargins(dp(2), 0, dp(2), 0)
         })
         // Volume per Ahmad's spec: buttons only, no permanent bar.
         // Tapping +/- shows the percent instantly (predicted, then
@@ -781,7 +787,9 @@ class MainActivity : Activity() {
             background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
             setTextColor(accentColor)
         }
-        mediaRow.addView(mute, LinearLayout.LayoutParams(dp(56), dp(42)))
+        mediaRow.addView(mute, LinearLayout.LayoutParams(dp(56), dp(48)).apply {
+            setMargins(dp(2), 0, dp(2), 0)
+        })
         mediaColumn.addView(mediaRow, LinearLayout.LayoutParams(-1, dp(52)))
         refreshTvVolume()
         mediaPanel.addView(mediaColumn, LinearLayout.LayoutParams(0, -2, 1f))
@@ -793,27 +801,27 @@ class MainActivity : Activity() {
         // Bottom capsule bar: actions only.
         val bottomBar = horizontalRow().apply {
             background = shape(Color.rgb(24, 24, 28), 28, goldStroke())
-            setPadding(dp(6), dp(5), dp(6), dp(5))
+            setPadding(dp(6), dp(6), dp(6), dp(6))
             elevation = dp(5).toFloat()
         }
         holdConsumerButton(bottomBar, "⌂\nالرئيسية", 0x0223)
-        val backItem = makeButton("‹\nرجوع") { sendConsumer(0x0224) }
-        bottomBar.addView(backItem, LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+        val backItem = makeButton("‹\nرجوع") { sendConsumer(0x0224) }.apply { textSize = 11f }
+        bottomBar.addView(backItem, LinearLayout.LayoutParams(0, -1, 1f).apply {
             setMargins(dp(2), 0, dp(2), 0)
         })
-        val appsItem = makeButton("▦\nAPPS") { openTvAppsDrawer() }
-        bottomBar.addView(appsItem, LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+        val appsItem = makeButton("▦\nAPPS") { openTvAppsDrawer() }.apply { textSize = 11f }
+        bottomBar.addView(appsItem, LinearLayout.LayoutParams(0, -1, 1f).apply {
             setMargins(dp(2), 0, dp(2), 0)
         })
-        val menuItem = makeButton("☰\nالقائمة") { sendConsumer(0x0040) }
-        bottomBar.addView(menuItem, LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+        val menuItem = makeButton("☰\nالقائمة") { sendConsumer(0x0040) }.apply { textSize = 11f }
+        bottomBar.addView(menuItem, LinearLayout.LayoutParams(0, -1, 1f).apply {
             setMargins(dp(2), 0, dp(2), 0)
         })
-        val keyboardItem = makeButton("⌨\nكتابة") { showKeyboardDialog() }
-        bottomBar.addView(keyboardItem, LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+        val keyboardItem = makeButton("⌨\nكتابة") { showKeyboardDialog() }.apply { textSize = 11f }
+        bottomBar.addView(keyboardItem, LinearLayout.LayoutParams(0, -1, 1f).apply {
             setMargins(dp(2), 0, dp(2), 0)
         })
-        root.addView(bottomBar, LinearLayout.LayoutParams(-1, dp(58)))
+        root.addView(bottomBar, LinearLayout.LayoutParams(-1, dp(66)))
 
         setContentView(root)
         root.setOnApplyWindowInsetsListener { view, insets ->
@@ -1029,22 +1037,24 @@ class MainActivity : Activity() {
         val section = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = shape(Color.rgb(24, 24, 28), 22, goldStroke())
-            setPadding(dp(8), dp(5), dp(8), dp(5))
+            setPadding(dp(10), dp(8), dp(10), dp(8))
         }
-        val header = horizontalRow()
-        header.addView(makeText("تطبيقات التلفزيون", 11f, whiteColor, true).apply {
+        val header = horizontalRow().apply { gravity = Gravity.CENTER_VERTICAL }
+        header.addView(makeText("تطبيقات التلفزيون", 12f, whiteColor, true).apply {
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
-        }, LinearLayout.LayoutParams(0, dp(27), 1f))
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            maxLines = 1
+        }, LinearLayout.LayoutParams(0, dp(30), 1f))
         header.addView(makeButton("+ إضافة", { showAddTvAppsDialog() }).apply {
-            textSize = 10f
-            background = shape(Color.rgb(58, 48, 24), 14, accentColor)
-        }, LinearLayout.LayoutParams(dp(76), dp(27)).apply {
-            setMargins(dp(3), 0, dp(3), 0)
+            textSize = 11f
+            background = shape(Color.rgb(58, 48, 24), 15, accentColor)
+        }, LinearLayout.LayoutParams(dp(74), dp(30)).apply {
+            setMargins(dp(4), 0, dp(4), 0)
         })
         header.addView(makeButton("ترتيب", { showManageShortcutsDialog() }).apply {
-            textSize = 10f
-            background = shape(Color.rgb(42, 42, 48), 14, goldStroke())
-        }, LinearLayout.LayoutParams(dp(58), dp(27)))
+            textSize = 11f
+            background = shape(Color.rgb(42, 42, 48), 15, goldStroke())
+        }, LinearLayout.LayoutParams(dp(64), dp(30)))
         section.addView(header)
 
         val scroll = HorizontalScrollView(this).apply {
@@ -1055,7 +1065,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
         }
         scroll.addView(shortcutStrip, FrameLayout.LayoutParams(-2, -1))
-        section.addView(scroll, LinearLayout.LayoutParams(-1, dp(82)))
+        section.addView(scroll, LinearLayout.LayoutParams(-1, dp(80)).apply { topMargin = dp(6) })
         renderShortcutStrip()
         return section
     }
@@ -1082,10 +1092,53 @@ class MainActivity : Activity() {
             val iconFile = shortcutIconFile(packageName)
             val bitmap = if (iconFile.exists()) BitmapFactory.decodeFile(iconFile.absolutePath) else null
             if (bitmap != null) setImageBitmap(bitmap)
-            else setImageResource(android.R.drawable.sym_def_app_icon)
+            else setImageBitmap(fallbackIconBitmap(packageName))
             scaleType = ImageView.ScaleType.FIT_CENTER
             layoutParams = LinearLayout.LayoutParams(dp(size), dp(size))
         }
+    }
+
+    // Distinctive branded tile used until the real TV icon is fetched
+    // over ADB/companion and cached: each known app keeps its own
+    // colour and initial instead of the generic Android icon.
+    private fun fallbackIconBitmap(packageName: String): Bitmap {
+        val label = shortcutLabel(packageName)
+        val (background, foreground, glyph) = when {
+            packageName.contains("netflix", true) ->
+                Triple(Color.rgb(20, 20, 20), Color.rgb(229, 9, 20), "N")
+            packageName.contains("youtube", true) ->
+                Triple(Color.rgb(245, 245, 245), Color.rgb(255, 0, 0), "▶")
+            packageName.contains("shahid", true) ->
+                Triple(Color.rgb(0, 105, 120), Color.WHITE, "ش")
+            packageName.contains("stc", true) ->
+                Triple(Color.rgb(79, 0, 140), Color.WHITE, "S")
+            else -> Triple(
+                Color.rgb(42, 42, 48), accentColor,
+                label.trim().take(1).uppercase().ifEmpty { "▦" }
+            )
+        }
+        val side = dp(96)
+        val bitmap = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val tile = GradientDrawable().apply {
+            setColor(background)
+            cornerRadius = dp(22).toFloat()
+            setStroke(dp(1), goldStroke())
+            setBounds(0, 0, side, side)
+        }
+        tile.draw(canvas)
+        val paint = android.graphics.Paint(
+            android.graphics.Paint.ANTI_ALIAS_FLAG
+        ).apply {
+            color = foreground
+            textSize = side * 0.52f
+            typeface = Typeface.DEFAULT_BOLD
+            textAlign = android.graphics.Paint.Align.CENTER
+        }
+        val baseline = side / 2f -
+            (paint.descent() + paint.ascent()) / 2f
+        canvas.drawText(glyph, side / 2f, baseline, paint)
+        return bitmap
     }
 
     private fun loadSavedShortcuts() {
@@ -1191,7 +1244,7 @@ class MainActivity : Activity() {
                                     shortcutStrip.addView(
                                         view, index + 1,
                                         LinearLayout.LayoutParams(
-                                            dp(74), dp(78)
+                                            dp(76), dp(76)
                                         ).apply {
                                             setMargins(dp(3), 0, dp(3), 0)
                                         }
@@ -1215,7 +1268,7 @@ class MainActivity : Activity() {
                                     shortcutStrip.addView(
                                         view, index - 1,
                                         LinearLayout.LayoutParams(
-                                            dp(74), dp(78)
+                                            dp(76), dp(76)
                                         ).apply {
                                             setMargins(dp(3), 0, dp(3), 0)
                                         }
@@ -1257,12 +1310,12 @@ class MainActivity : Activity() {
                     }
                 }
             }
-            item.addView(appIconView(packageName, 44))
-            item.addView(makeText(label, 9.5f, whiteColor, true).apply {
+            item.addView(appIconView(packageName, 42))
+            item.addView(makeText(label, 10f, whiteColor, true).apply {
                 maxLines = 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
-            }, LinearLayout.LayoutParams(dp(70), dp(18)))
-            shortcutStrip.addView(item, LinearLayout.LayoutParams(dp(74), dp(78)).apply {
+            }, LinearLayout.LayoutParams(dp(72), dp(20)).apply { topMargin = dp(3) })
+            shortcutStrip.addView(item, LinearLayout.LayoutParams(dp(76), dp(76)).apply {
                 setMargins(dp(3), 0, dp(3), 0)
             })
         }
@@ -2173,12 +2226,12 @@ class MainActivity : Activity() {
         weight: Float = 1f,
         code: Int
     ): TextView {
-        val button = makeButton(value) {}
+        val button = makeButton(value) {}.apply { textSize = 11f }
 
         parent.addView(
             button,
             LinearLayout.LayoutParams(0, -1, weight).apply {
-                setMargins(dp(3), dp(3), dp(3), dp(3))
+                setMargins(dp(2), 0, dp(2), 0)
             }
         )
 
@@ -2200,12 +2253,12 @@ class MainActivity : Activity() {
         usage: Int,
         weight: Float = 1f
     ): TextView {
-        val button = makeButton(value) {}
+        val button = makeButton(value) {}.apply { textSize = 11f }
 
         parent.addView(
             button,
             LinearLayout.LayoutParams(0, -1, weight).apply {
-                setMargins(dp(3), dp(3), dp(3), dp(3))
+                setMargins(dp(2), 0, dp(2), 0)
             }
         )
 
