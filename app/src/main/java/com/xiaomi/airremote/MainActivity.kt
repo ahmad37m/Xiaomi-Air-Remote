@@ -3174,7 +3174,8 @@ class MainActivity : Activity() {
         }
         form.addView(appsColumn)
         lateinit var dialog: AlertDialog
-        val trimButton = makeButton("🧹  تنظيف الذاكرة المؤقتة (كاش فقط)") {
+        lateinit var trimButton: TextView
+        trimButton = makeButton("🧹  تنظيف الذاكرة المؤقتة (كاش فقط)") {
             if (host == null) return@makeButton
             trimButton.isEnabled = false
             status.text = "جارٍ تنظيف الكاش…"
