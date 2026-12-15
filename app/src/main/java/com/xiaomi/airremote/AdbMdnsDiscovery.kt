@@ -23,15 +23,31 @@ class AdbMdnsDiscovery(context: Context) {
     private val appContext = context.applicationContext
 
     suspend fun discoverPairingPort(host: String): Int =
-        discoverPort(host, "_adb-tls-pairing._tcp.")
+        discoverWithRetry(host, "_adb-tls-pairing._tcp.")
 
     suspend fun discoverConnectPort(host: String): Int =
-        discoverPort(host, "_adb-tls-connect._tcp.")
+        discoverWithRetry(host, "_adb-tls-connect._tcp.")
+
+    /**
+     * TVs can be slow to advertise (and mDNS packets get lost), so retry the
+     * whole discovery instead of failing on the first timeout.
+     */
+    private suspend fun discoverWithRetry(host: String, serviceType: String): Int {
+        var lastError: Throwable? = null
+        repeat(ATTEMPTS) {
+            try {
+                return discoverPort(host, serviceType)
+            } catch (e: IllegalStateException) {
+                lastError = e
+            }
+        }
+        throw lastError ?: IllegalStateException("تعذر اكتشاف منفذ ADB")
+    }
 
     private suspend fun discoverPort(host: String, serviceType: String): Int =
         withContext(Dispatchers.Main.immediate) {
             try {
-                withTimeout(20_000L) {
+                withTimeout(30_000L) {
                     suspendCancellableCoroutine { continuation ->
                         val nsd = appContext.getSystemService(Context.NSD_SERVICE) as NsdManager
                         val wifi = appContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
@@ -42,6 +58,7 @@ class AdbMdnsDiscovery(context: Context) {
                         val completed = AtomicBoolean(false)
                         val pending = ArrayDeque<NsdServiceInfo>()
                         val seen = mutableSetOf<String>()
+                        val resolveFailures = mutableMapOf<String, Int>()
                         var resolving = false
                         var discoveryListener: NsdManager.DiscoveryListener? = null
 
@@ -82,6 +99,11 @@ class AdbMdnsDiscovery(context: Context) {
                                         errorCode: Int
                                     ) {
                                         resolving = false
+                                        val key = serviceInfo.serviceName.orEmpty()
+                                        val failures =
+                                            (resolveFailures[key] ?: 0) + 1
+                                        resolveFailures[key] = failures
+                                        if (failures < 3) pending.addLast(candidate)
                                         resolveNext()
                                     }
 
@@ -153,8 +175,13 @@ class AdbMdnsDiscovery(context: Context) {
             } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
                 val label = if (serviceType.contains("pairing")) "الإقران" else "الاتصال"
                 throw IllegalStateException(
-                    "لم يتم العثور على منفذ $label. تأكد من تشغيل التصحيح اللاسلكي وظهور التلفزيون على الشبكة."
+                    "لم يتم العثور على منفذ $label عبر الاكتشاف التلقائي. " +
+                        "أبقِ شاشة «الإقران برمز» مفتوحة على التلفزيون، " +
+                        "أو أدخل منفذ الإقران الظاهر عليها يدوياً."
                 )
             }
         }
 }
+
+
+private const val ATTEMPTS = 2

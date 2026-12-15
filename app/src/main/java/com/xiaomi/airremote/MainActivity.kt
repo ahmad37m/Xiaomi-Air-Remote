@@ -2763,6 +2763,17 @@ class MainActivity : Activity() {
                 android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD
             )
         }
+        // Manual pairing port as shown next to the IP on the TV pairing
+        // screen; optional, but pairing then never depends on mDNS.
+        val portInput = if (alreadyPaired) {
+            null
+        } else {
+            addField(
+                "منفذ الإقران (اختياري، يظهر بجانب IP على الشاشة)",
+                "",
+                android.text.InputType.TYPE_CLASS_NUMBER
+            )
+        }
 
         val dialog = AlertDialog.Builder(this)
             .setTitle(if (alreadyPaired) "إعادة الاتصال بالتلفزيون" else "إقران التلفزيون عبر Wi-Fi")
@@ -2770,7 +2781,7 @@ class MainActivity : Activity() {
                 if (alreadyPaired)
                     "تم حفظ الاقتران سابقاً. يمكنك الاتصال أو إعادة الإقران إذا ألغيت التفويض من التلفزيون."
                 else
-                    "أدخل رمز الاقتران الظاهر على التلفزيون. سيكتشف التطبيق منفذي الإقران والاتصال تلقائياً."
+                    "على التلفزيون: الإعدادات ← خيارات المطور ← تصحيح الأخطاء اللاسلكي ← الإقران برمز، وأبقِ الشاشة مفتوحة. أدخل رمز الاقتران، وإن تعذر الاكتشاف التلقائي أدخل أيضاً منفذ الإقران الظاهر بجانب عنوان IP. الجوال والتلفزيون على Wi-Fi نفسها ودون VPN."
             )
             .setView(form)
             .setPositiveButton(if (alreadyPaired) "اتصال" else "إقران واتصال", null)
@@ -2797,8 +2808,16 @@ class MainActivity : Activity() {
                         show("أدخل رمز الاقتران المكوّن من 6 أرقام")
                         return@setOnClickListener
                     }
+                    val target = AdbPairingInput.parse(
+                        hostAddress,
+                        portInput?.text?.toString().orEmpty()
+                    )
+                    if (target == null) {
+                        show("تحقق من عنوان IP ومنفذ الإقران (أرقام فقط)")
+                        return@setOnClickListener
+                    }
                     dialog.dismiss()
-                    pairWirelessAdb(hostAddress, pairingCode)
+                    pairWirelessAdb(target.host, pairingCode, target.pairingPort)
                 }
             }
             if (alreadyPaired) {
@@ -2832,7 +2851,7 @@ class MainActivity : Activity() {
             } catch (error: Exception) {
                 runOnUiThread {
                     wifiStatus = "Wi-Fi غير متصل"
-                    showErrorDetails("تفاصيل خطأ الاتصال", error)
+                    showAdbPairingError(error)
                 }
             }
         }, "XiaomiAirRemote-ADB-Reconnect").start()
@@ -2840,7 +2859,8 @@ class MainActivity : Activity() {
 
     private fun pairWirelessAdb(
         hostAddress: String,
-        pairingCode: String
+        pairingCode: String,
+        manualPairingPort: Int? = null
     ) {
         wifiStatus = "جارٍ إقران التلفزيون عبر Wi-Fi..."
         show("جارٍ الإقران والاتصال. أبقِ الهاتف والتلفزيون على الشبكة نفسها.")
@@ -2849,7 +2869,7 @@ class MainActivity : Activity() {
             try {
                 val model = kotlinx.coroutines.runBlocking {
                     WirelessAdbManager(this@MainActivity)
-                        .pairAndVerify(hostAddress, pairingCode)
+                        .pairAndVerify(hostAddress, pairingCode, manualPairingPort)
                 }
 
                 getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
@@ -2865,10 +2885,22 @@ class MainActivity : Activity() {
             } catch (error: Exception) {
                 runOnUiThread {
                     wifiStatus = "Wi-Fi غير متصل"
-                    showErrorDetails("تفاصيل خطأ الإقران أو الاتصال", error)
+                    showAdbPairingError(error)
                 }
             }
         }, "XiaomiAirRemote-ADB-Pairing").start()
+    }
+
+    /** Arabic guidance with retry/manual-entry actions; no stack trace. */
+    private fun showAdbPairingError(error: Throwable) {
+        AlertDialog.Builder(this)
+            .setTitle("تعذر الإقران عبر Wi-Fi")
+            .setMessage(AdbPairingInput.failureGuidance(error.message))
+            .setPositiveButton("إعادة المحاولة / إدخال يدوي") { _, _ ->
+                showWirelessAdbDialog()
+            }
+            .setNegativeButton("إغلاق", null)
+            .show()
     }
 
     private fun showErrorDetails(title: String, error: Throwable) {

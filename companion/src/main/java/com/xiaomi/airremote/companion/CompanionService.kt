@@ -26,8 +26,21 @@ class CompanionService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        startForegroundWithNotification()
+        // If startForeground fails after startForegroundService(), Android
+        // kills the whole app. Catch it, record it for the TV screen, and
+        // stop cleanly so the UI stays open and can retry.
+        val foregroundOk = runCatching { startForegroundWithNotification() }
+            .onFailure {
+                state = "تعذر بدء خدمة المرافق"
+                CompanionPrefs.recordError(this, "بدء خدمة المرافق", it)
+            }
+            .isSuccess
+        if (!foregroundOk) {
+            stopSelf()
+            return
+        }
         running = true
+        state = "جارٍ بدء خادم المرافق…"
         thread(name = "companion-http", isDaemon = true) { serve() }
     }
 
@@ -65,17 +78,38 @@ class CompanionService : Service() {
     }
 
     private fun serve() {
-        try {
-            ServerSocket(Protocol.PORT).use { server ->
-                serverSocket = server
-                while (running) {
-                    val client = runCatching { server.accept() }.getOrNull()
-                        ?: break
-                    thread(isDaemon = true) { handle(client) }
+        // Retry binding (e.g. port still held by a previous instance) with
+        // backoff instead of dying silently; state is shown on the TV UI.
+        var delayMs = 1_000L
+        while (running) {
+            try {
+                ServerSocket(Protocol.PORT).use { server ->
+                    serverSocket = server
+                    state = "الخدمة تعمل وتستقبل أوامر الريموت"
+                    CompanionPrefs.clearError(this)
+                    delayMs = 1_000L
+                    while (running) {
+                        val client = runCatching { server.accept() }.getOrNull()
+                            ?: break
+                        thread(isDaemon = true) {
+                            runCatching { handle(client) }
+                                .onFailure {
+                                    CompanionPrefs.recordError(
+                                        this, "معالجة أمر من الريموت", it,
+                                    )
+                                }
+                        }
+                    }
                 }
+            } catch (e: Exception) {
+                if (!running) return
+                state = "المنفذ ${Protocol.PORT} مشغول أو تعذر فتحه، إعادة محاولة…"
+                CompanionPrefs.recordError(this, "فتح منفذ المرافق", e)
             }
-        } catch (_: Exception) {
-            // Port busy etc.; service stays up and can be restarted from UI.
+            if (running) {
+                runCatching { Thread.sleep(delayMs) }
+                delayMs = minOf(delayMs * 2, 15_000L)
+            }
         }
     }
 
@@ -235,10 +269,22 @@ class CompanionService : Service() {
         private const val CHANNEL_ID = "companion"
         private const val NOTIFICATION_ID = 42
 
-        fun start(context: Context) {
+        /** Human-readable service state for the TV screen. */
+        @Volatile var state: String = "الخدمة لم تبدأ بعد"
+
+        /** Returns false (and records why) instead of crashing the caller. */
+        fun start(context: Context): Boolean {
             val intent = Intent(context, CompanionService::class.java)
-            if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent)
-            else context.startService(intent)
+            return runCatching {
+                if (Build.VERSION.SDK_INT >= 26) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            }.onFailure {
+                state = "تعذر بدء خدمة المرافق"
+                CompanionPrefs.recordError(context, "طلب بدء خدمة المرافق", it)
+            }.isSuccess
         }
     }
 }

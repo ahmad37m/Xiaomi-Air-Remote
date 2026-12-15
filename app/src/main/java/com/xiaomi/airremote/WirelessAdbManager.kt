@@ -22,7 +22,8 @@ class WirelessAdbManager(context: Context) {
 
     suspend fun pairAndVerify(
         host: String,
-        pairingCode: String
+        pairingCode: String,
+        manualPairingPort: Int? = null
     ): String = withContext(Dispatchers.IO) {
         require(host.isNotBlank()) { "عنوان IP غير صالح" }
         require(pairingCode.matches(Regex("\\d{6}"))) {
@@ -32,7 +33,14 @@ class WirelessAdbManager(context: Context) {
         // The TLS-connect advertisement may not exist until pairing succeeds.
         // Discover only the pairing service first, complete pairing, then wait
         // for Android to publish the connect service for the newly paired host.
-        val pairingPort = discovery.discoverPairingPort(host)
+        // A manually entered port (shown on the TV pairing screen) skips
+        // mDNS entirely, which is the reliable fallback when discovery
+        // times out on some networks.
+        if (manualPairingPort != null) {
+            require(manualPairingPort in 1..65535) { "منفذ الإقران غير صالح" }
+        }
+        val pairingPort = manualPairingPort
+            ?: discovery.discoverPairingPort(host)
         val identity = buildPairingIdentity(keyProvider)
 
         AdbClient.pairTls(
@@ -43,7 +51,16 @@ class WirelessAdbManager(context: Context) {
             identity = identity
         ).getOrThrow()
 
-        val connectPort = discovery.discoverConnectPort(host)
+        val connectPort = try {
+            discovery.discoverConnectPort(host)
+        } catch (e: Exception) {
+            throw IllegalStateException(
+                "نجح الإقران لكن تعذر العثور على منفذ الاتصال. " +
+                    "أبقِ «تصحيح الأخطاء اللاسلكي» مفعّلاً واضغط «اتصال» " +
+                    "لإعادة المحاولة دون رمز جديد.",
+                e,
+            )
+        }
         verifyAtPort(host, connectPort)
     }
 
