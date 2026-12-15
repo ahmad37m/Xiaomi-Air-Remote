@@ -105,8 +105,10 @@ class MainActivity : Activity() {
     private data class TvAppEntry(val packageName: String, val label: String, val iconFile: File)
 
     private lateinit var navPad: FrameLayout
-    private lateinit var volumeBar: SeekBar
     private lateinit var volumeLabel: TextView
+    private var volumeDialogBar: SeekBar? = null
+    private var predictedVolumePercent: Int? = null
+    private val volumeBubbleHandler = Handler(Looper.getMainLooper())
     private var tvVolume: AdbCommands.VolumeLevel? = null
 
     private var airSensitivity = AirMouseSensitivity.DEFAULT
@@ -127,8 +129,6 @@ class MainActivity : Activity() {
     private var touchRemainderX = 0f
     private var touchRemainderY = 0f
 
-    private var volumeStart = 50
-    private var volumeProgress = 50
 
     private val touchSlop by lazy {
         ViewConfiguration.get(this).scaledTouchSlop
@@ -701,84 +701,66 @@ class MainActivity : Activity() {
         mediaRow.addView(mediaButton("⏭", 0x00B5), LinearLayout.LayoutParams(dp(48), dp(48)).apply {
             setMargins(dp(4), 0, dp(4), 0)
         })
-        mediaRow.addView(makeText("الصوت", 11f, mutedColor, true),
-            LinearLayout.LayoutParams(0, dp(48), 1f))
-        val mute = makeButton("كتم") { sendConsumer(0x00E2) }.apply {
-            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
-            setTextColor(accentColor)
-        }
-        mediaRow.addView(mute, LinearLayout.LayoutParams(dp(56), dp(42)))
-        mediaColumn.addView(mediaRow, LinearLayout.LayoutParams(-1, dp(52)))
-
-        // One single volume element: mute (above), hold-repeat -/+,
-        // one draggable bar and one percent. No duplicated rocker.
-        val volumeRow = horizontalRow()
-        fun volumeStepButton(symbol: String, usage: Int): TextView {
+        // Volume per Ahmad's spec: buttons only, no permanent bar.
+        // Tapping +/- shows the percent instantly (predicted, then
+        // corrected by the real reading) in a bubble that fades;
+        // long-pressing a volume button opens a temporary slider.
+        fun volumeStepButton(symbol: String, usage: Int, delta: Int): TextView {
             return makeText(symbol, 20f, accentColor, true).apply {
                 background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
                 isClickable = true
                 isFocusable = true
+                val handler = Handler(Looper.getMainLooper())
+                var longPress: Runnable? = null
                 setOnTouchListener { _, event ->
                     when (event.actionMasked) {
-                        MotionEvent.ACTION_DOWN -> sendConsumerDown(usage)
+                        MotionEvent.ACTION_DOWN -> {
+                            sendConsumerDown(usage)
+                            showPredictedVolume(delta)
+                            val runnable = Runnable {
+                                sendConsumerUp()
+                                showVolumeSliderDialog()
+                            }
+                            longPress = runnable
+                            handler.postDelayed(runnable, 550)
+                        }
                         MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                            longPress?.let { handler.removeCallbacks(it) }
+                            longPress = null
                             sendConsumerUp()
-                            refreshTvVolume(delayMs = 600)
+                            refreshTvVolume(delayMs = 500)
                         }
                     }
                     true
                 }
             }
         }
-        volumeRow.addView(volumeStepButton("−", 0x00EA),
-            LinearLayout.LayoutParams(dp(48), dp(42)))
-        volumeBar = SeekBar(this).apply {
-            max = 100
-            progress = 50
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onStartTrackingTouch(seekBar: SeekBar?) { volumeStart = progress }
-                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    volumeProgress = progress
-                }
-                override fun onStopTrackingTouch(seekBar: SeekBar?) {
-                    val level = tvVolume
-                    if (level != null && companionTarget() != null) {
-                        companionCommand(
-                            CompanionClient.buildCommand(
-                                "volume_set", percent = volumeProgress
-                            )
-                        ) { _, _ -> refreshTvVolume(delayMs = 300) }
-                        volumeStart = volumeProgress
-                    } else if (level != null) {
-                        // Real level known: set it absolutely over ADB.
-                        val target = volumeProgress * level.max / 100
-                        adbShell(
-                            AdbCommands.volumeSetCommand(target),
-                            onDone = { refreshTvVolume(delayMs = 400) }
-                        )
-                        volumeStart = volumeProgress
-                    } else {
-                        val difference = volumeProgress - volumeStart
-                        val steps = (abs(difference) / 5).coerceIn(0, 10)
-                        repeat(steps) {
-                            if (difference > 0) sendConsumer(0x00E9)
-                            else if (difference < 0) sendConsumer(0x00EA)
-                        }
-                        volumeBar.progress = 50
-                        volumeStart = 50
-                        volumeProgress = 50
-                    }
-                }
+        mediaRow.addView(volumeStepButton("−", 0x00EA, -1),
+            LinearLayout.LayoutParams(dp(48), dp(48)).apply {
+                setMargins(dp(2), 0, dp(2), 0)
             })
+        volumeLabel = makeText("", 15f, accentColor, true).apply {
+            visibility = View.GONE
+            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
         }
-        volumeRow.addView(volumeBar, LinearLayout.LayoutParams(0, -1, 2f).apply {
-            setMargins(dp(4), 0, dp(4), 0)
-        })
-        volumeRow.addView(volumeStepButton("+", 0x00E9),
-            LinearLayout.LayoutParams(dp(48), dp(42)))
-        volumeLabel = makeText("—٪", 13f, accentColor, true)
-        volumeRow.addView(volumeLabel, LinearLayout.LayoutParams(dp(52), dp(42)))
-        mediaColumn.addView(volumeRow, LinearLayout.LayoutParams(-1, dp(42)))
+        mediaRow.addView(volumeLabel,
+            LinearLayout.LayoutParams(dp(58), dp(48)).apply {
+                setMargins(dp(2), 0, dp(2), 0)
+            })
+        mediaRow.addView(volumeStepButton("+", 0x00E9, 1),
+            LinearLayout.LayoutParams(dp(48), dp(48)).apply {
+                setMargins(dp(2), 0, dp(2), 0)
+            })
+        val mute = makeButton("كتم") {
+            sendConsumer(0x00E2)
+            showVolumeBubble("كتم")
+            refreshTvVolume(delayMs = 500)
+        }.apply {
+            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
+            setTextColor(accentColor)
+        }
+        mediaRow.addView(mute, LinearLayout.LayoutParams(dp(56), dp(42)))
+        mediaColumn.addView(mediaRow, LinearLayout.LayoutParams(-1, dp(52)))
         refreshTvVolume()
         mediaPanel.addView(mediaColumn, LinearLayout.LayoutParams(0, -2, 1f))
 
@@ -2867,7 +2849,105 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Reads the TV's real volume level over ADB and shows it on the bar. */
+    /** Shows the volume percent bubble briefly, then hides it. */
+    private fun showVolumeBubble(text: String) {
+        if (!::volumeLabel.isInitialized) return
+        volumeLabel.text = text
+        volumeLabel.visibility = View.VISIBLE
+        volumeBubbleHandler.removeCallbacksAndMessages(null)
+        volumeBubbleHandler.postDelayed({
+            volumeLabel.visibility = View.GONE
+        }, 2_500)
+    }
+
+    /**
+     * Instant percent on every +/- tap, like live typing: predict from
+     * the last known real level and show it immediately; the real
+     * reading arriving later corrects it in place.
+     */
+    private fun showPredictedVolume(deltaSteps: Int) {
+        val level = tvVolume
+        val current = predictedVolumePercent ?: level?.percent
+        if (current == null) {
+            showVolumeBubble(if (deltaSteps > 0) "الصوت +" else "الصوت −")
+            return
+        }
+        val stepPercent = if (level != null && level.max > 0) {
+            (100 + level.max - 1) / level.max
+        } else {
+            4
+        }
+        val predicted = (current + deltaSteps * stepPercent)
+            .coerceIn(0, 100)
+        predictedVolumePercent = predicted
+        showVolumeBubble(predicted.toString() + "٪")
+    }
+
+    /**
+     * Temporary slider opened by long-pressing a volume button: drag to
+     * an absolute level, percent updates instantly while dragging, and
+     * the dialog disappears on close. No permanent bar in the UI.
+     */
+    private fun showVolumeSliderDialog() {
+        val percentText = makeText(
+            (predictedVolumePercent ?: tvVolume?.percent ?: 50)
+                .toString() + "٪",
+            20f, accentColor, true
+        )
+        val bar = SeekBar(this).apply {
+            max = 100
+            progress = predictedVolumePercent ?: tvVolume?.percent ?: 50
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+                override fun onProgressChanged(
+                    seekBar: SeekBar?, progress: Int, fromUser: Boolean
+                ) {
+                    if (fromUser) {
+                        predictedVolumePercent = progress
+                        percentText.text = progress.toString() + "٪"
+                        showVolumeBubble(progress.toString() + "٪")
+                    }
+                }
+
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                    setVolumeAbsolute(progress)
+                }
+            })
+        }
+        volumeDialogBar = bar
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(4))
+            addView(percentText)
+            addView(bar, LinearLayout.LayoutParams(-1, dp(48)))
+        }
+        refreshTvVolume()
+        AlertDialog.Builder(this)
+            .setTitle("مستوى الصوت")
+            .setView(form)
+            .setPositiveButton("تم", null)
+            .setOnDismissListener { volumeDialogBar = null }
+            .show()
+    }
+
+    private fun setVolumeAbsolute(percent: Int) {
+        val level = tvVolume
+        if (companionTarget() != null) {
+            companionCommand(
+                CompanionClient.buildCommand("volume_set", percent = percent)
+            ) { _, _ -> refreshTvVolume(delayMs = 300) }
+        } else if (level != null && adbHost() != null) {
+            val target = percent * level.max / 100
+            adbShell(
+                AdbCommands.volumeSetCommand(target),
+                onDone = { refreshTvVolume(delayMs = 400) }
+            )
+        } else {
+            show("ضبط الصوت المطلق يحتاج المرافق أو إقران Wi-Fi")
+        }
+    }
+
+    /** Reads the TV's real volume level and corrects the prediction. */
     private fun refreshTvVolume(delayMs: Long = 0) {
         if (companionTarget() != null) {
             activityScope.launch {
@@ -2877,12 +2957,13 @@ class MainActivity : Activity() {
                 ) { ok, response ->
                     val level = if (ok) CompanionClient.parseVolume(response)
                         else null
-                    if (level != null && ::volumeBar.isInitialized) {
+                    if (level != null) {
                         tvVolume = level
-                        volumeBar.progress = level.percent
-                        volumeStart = level.percent
-                        volumeProgress = level.percent
-                        if (::volumeLabel.isInitialized) {
+                        predictedVolumePercent = level.percent
+                        volumeDialogBar?.progress = level.percent
+                        if (::volumeLabel.isInitialized &&
+                            volumeLabel.visibility == View.VISIBLE
+                        ) {
                             volumeLabel.text = level.percent.toString() + "٪"
                         }
                     }
@@ -2897,12 +2978,13 @@ class MainActivity : Activity() {
                 AdbCommands.volumeGetCommand(),
                 onDone = { out ->
                     val level = AdbCommands.parseVolume(out)
-                    if (level != null && ::volumeBar.isInitialized) {
+                    if (level != null) {
                         tvVolume = level
-                        volumeBar.progress = level.percent
-                        volumeStart = level.percent
-                        volumeProgress = level.percent
-                        if (::volumeLabel.isInitialized) {
+                        predictedVolumePercent = level.percent
+                        volumeDialogBar?.progress = level.percent
+                        if (::volumeLabel.isInitialized &&
+                            volumeLabel.visibility == View.VISIBLE
+                        ) {
                             volumeLabel.text = level.percent.toString() + "٪"
                         }
                     }
