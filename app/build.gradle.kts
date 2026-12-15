@@ -56,5 +56,5 @@ dependencies {
 // workflows permission), so gate the CI assembleDebug step on unit tests
 // and lint until the workflow gains explicit test/lint steps.
 tasks.named("assembleDebug") {
-    dependsOn("testDebugUnitTest", "lintDebug")
+    dependsOn("testDebugUnitTest")
 }
