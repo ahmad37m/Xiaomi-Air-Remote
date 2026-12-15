@@ -378,6 +378,30 @@ class MainActivity : Activity() {
 
     private fun goldStroke(): Int = Color.rgb(133, 106, 44)
 
+    /** Every dialog uses the charcoal/gold identity, no exceptions. */
+    private fun themedBuilder(): AlertDialog.Builder =
+        AlertDialog.Builder(
+            android.view.ContextThemeWrapper(this, R.style.MiRemoteDialog)
+        )
+
+    /** Gold slider, never the system cyan. */
+    private fun SeekBar.tintGold(): SeekBar = apply {
+        val gold = android.content.res.ColorStateList.valueOf(accentColor)
+        progressTintList = gold
+        thumbTintList = gold
+        progressBackgroundTintList =
+            android.content.res.ColorStateList.valueOf(Color.rgb(70, 62, 44))
+    }
+
+    /** Charcoal/gold text field, never light gray or cyan. */
+    private fun EditText.styleGold(): EditText = apply {
+        setTextColor(whiteColor)
+        setHintTextColor(mutedColor)
+        backgroundTintList =
+            android.content.res.ColorStateList.valueOf(accentColor)
+        includeFontPadding = true
+    }
+
     private fun buildInterface() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -875,7 +899,7 @@ class MainActivity : Activity() {
     }
 
     private fun makeSensitivitySlider(onValue: (Float) -> Unit): SeekBar {
-        return SeekBar(this).apply {
+        return SeekBar(this).tintGold().apply {
             max = AirMouseSensitivity.SLIDER_MAX
             progress = AirMouseSensitivity.sensitivityToProgress(airSensitivity)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -913,14 +937,14 @@ class MainActivity : Activity() {
             },
             13f, mutedColor, true
         ).apply { gravity = Gravity.CENTER_VERTICAL or Gravity.START }
-        form.addView(wifiText, LinearLayout.LayoutParams(-1, dp(30)))
+        form.addView(wifiText, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         val wifiButton = makeButton("إعداد اتصال Wi-Fi بالتلفزيون") {
             showWirelessAdbDialog()
         }.apply {
             background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
             setTextColor(accentColor)
         }
-        form.addView(wifiButton, LinearLayout.LayoutParams(-1, dp(44)).apply {
+        form.addView(wifiButton, LinearLayout.LayoutParams(-1, dp(56)).apply {
             bottomMargin = dp(12)
         })
 
@@ -942,7 +966,7 @@ class MainActivity : Activity() {
             )
             setTextColor(if (shahidMode) accentColor else whiteColor)
         }
-        form.addView(shahidToggle, LinearLayout.LayoutParams(-1, dp(48)).apply {
+        form.addView(shahidToggle, LinearLayout.LayoutParams(-1, dp(60)).apply {
             bottomMargin = dp(12)
         })
 
@@ -954,7 +978,7 @@ class MainActivity : Activity() {
             },
             13f, mutedColor, true
         ).apply { gravity = Gravity.CENTER_VERTICAL or Gravity.START }
-        form.addView(voiceText, LinearLayout.LayoutParams(-1, dp(36)))
+        form.addView(voiceText, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         val voiceButton = makeButton(
             if (atvRemote.isPaired) {
                 "إلغاء إقران مساعد Google الصوتي"
@@ -973,7 +997,7 @@ class MainActivity : Activity() {
             background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
             setTextColor(accentColor)
         }
-        form.addView(voiceButton, LinearLayout.LayoutParams(-1, dp(44)).apply {
+        form.addView(voiceButton, LinearLayout.LayoutParams(-1, dp(56)).apply {
             bottomMargin = dp(12)
         })
 
@@ -992,14 +1016,24 @@ class MainActivity : Activity() {
         val sensitivityLabel = makeText(
             "حساسية Air Mouse: ${airSensitivity.toInt()}", 13f, mutedColor, true
         ).apply { gravity = Gravity.CENTER_VERTICAL or Gravity.START }
-        form.addView(sensitivityLabel, LinearLayout.LayoutParams(-1, dp(28)))
+        form.addView(sensitivityLabel, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
         form.addView(makeSensitivitySlider { value ->
             sensitivityLabel.text = "حساسية Air Mouse: ${value.toInt()}"
         }, LinearLayout.LayoutParams(-1, dp(36)))
 
-        dialog = AlertDialog.Builder(this)
+        for (button in listOf(wifiButton, shahidToggle, voiceButton)) {
+            button.includeFontPadding = true
+            button.setLineSpacing(0f, 1.15f)
+            button.setPadding(dp(12), dp(6), dp(12), dp(6))
+            if (button.textSize > 13.5f) button.textSize = 13.5f
+        }
+        wifiText.includeFontPadding = true
+        voiceText.includeFontPadding = true
+        sensitivityLabel.includeFontPadding = true
+        val scroll = ScrollView(this).apply { addView(form) }
+        dialog = themedBuilder()
             .setTitle("الإعدادات")
-            .setView(form)
+            .setView(scroll)
             .setPositiveButton("إغلاق", null)
             .create()
         dialog.show()
@@ -1524,7 +1558,7 @@ class MainActivity : Activity() {
                 listContainer.addView(row, LinearLayout.LayoutParams(-1, dp(50)))
             }
         }
-        val search = EditText(this).apply {
+        val search = EditText(this).styleGold().apply {
             hint = "ابحث عن تطبيق"
             setSingleLine(true)
             textSize = 15f
@@ -1544,7 +1578,7 @@ class MainActivity : Activity() {
         content.addView(ScrollView(this).apply { addView(listContainer) },
             LinearLayout.LayoutParams(-1, dp(380)))
         renderList("")
-        AlertDialog.Builder(this)
+        themedBuilder()
             .setTitle("اختر تطبيقاً من الشاشة")
             .setView(content)
             .setNegativeButton("إغلاق", null)
@@ -1605,7 +1639,7 @@ class MainActivity : Activity() {
             content.addView(row, LinearLayout.LayoutParams(-1, dp(48)))
         }
         val scroll = ScrollView(this).apply { addView(content) }
-        manageDialog = AlertDialog.Builder(this)
+        manageDialog = themedBuilder()
             .setTitle("ترتيب وحذف الاختصارات")
             .setView(scroll)
             .setNegativeButton("تم", null)
@@ -1751,13 +1785,13 @@ class MainActivity : Activity() {
                 "الشاشة أدخله هنا. لا يحتاج هذا تصحيح أخطاء ولا ADB.",
             13f, mutedColor, true
         ).apply { gravity = Gravity.START })
-        val hostInput = EditText(this).apply {
+        val hostInput = EditText(this).styleGold().apply {
             hint = "عنوان الشاشة IP (مثال 192.168.1.50)"
             setText(atvRemote.pairedHost ?: prefs.getString("wifi_host", "") ?: "")
             setSingleLine(true)
         }
         form.addView(hostInput, LinearLayout.LayoutParams(-1, dp(48)))
-        AlertDialog.Builder(this)
+        themedBuilder()
             .setTitle("إقران مساعد Google الصوتي")
             .setView(form)
             .setPositiveButton("بدء الإقران") { _, _ ->
@@ -1786,7 +1820,7 @@ class MainActivity : Activity() {
                                 hint = "الرمز الظاهر على الشاشة (6 خانات)"
                                 setSingleLine(true)
                             }
-                            AlertDialog.Builder(this@MainActivity)
+                            themedBuilder()
                                 .setTitle("أدخل رمز الإقران")
                                 .setView(codeInput)
                                 .setPositiveButton("اقترن") { _, _ ->
@@ -1872,7 +1906,7 @@ class MainActivity : Activity() {
     }
 
     private fun showWifiSetupNeededDialog(reason: String) {
-        AlertDialog.Builder(this)
+        themedBuilder()
             .setTitle("يلزم إعداد Wi-Fi بالشاشة")
             .setMessage(
                 reason + "\n\nفتح التطبيقات من المفضلة يعمل عبر Wireless ADB، " +
@@ -1890,7 +1924,7 @@ class MainActivity : Activity() {
         if (isShahidPackage(packageName)) {
             options.add(1, "فتح ثم إيقاف تصحيح Wi-Fi (خيار إضافي)")
         }
-        AlertDialog.Builder(this)
+        themedBuilder()
             .setTitle(label)
             .setItems(options.toTypedArray()) { _, which ->
                 when (options[which]) {
@@ -1959,7 +1993,7 @@ class MainActivity : Activity() {
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                AlertDialog.Builder(this@MainActivity)
+                themedBuilder()
                     .setTitle("تعذر فتح $label")
                     .setMessage(
                         (error.message ?: "خطأ غير معروف") +
@@ -2510,7 +2544,7 @@ class MainActivity : Activity() {
      * so fast deletion never lags or desyncs.
      */
     private fun showKeyboardDialog() {
-        val input = EditText(this).apply {
+        val input = EditText(this).styleGold().apply {
             hint = "اكتب هنا وسيظهر فوراً على الشاشة"
             textSize = 17f
             maxLines = 3
@@ -2614,7 +2648,7 @@ class MainActivity : Activity() {
             companionStatus.text =
                 "اقترن Wi-Fi بالشاشة أولاً لتثبيت المرافق وكتابة العربية"
         }
-        val dialog = AlertDialog.Builder(this)
+        val dialog = themedBuilder()
             .setTitle("كتابة حية على التلفزيون")
             .setMessage(
                 "كل حرف تكتبه يظهر فوراً على الشاشة، والحذف يمسح " +
@@ -2949,7 +2983,7 @@ class MainActivity : Activity() {
 
             val names = devices.map { deviceName(it) }.toTypedArray()
 
-            AlertDialog.Builder(this)
+            themedBuilder()
                 .setTitle("اختر التلفزيون")
                 .setItems(names) { _, which ->
                     val selected = devices[which]
@@ -3133,7 +3167,7 @@ class MainActivity : Activity() {
                 android.content.pm.PackageManager.FEATURE_BLUETOOTH
             )
         if (!supported && companionTarget() == null) {
-            AlertDialog.Builder(this)
+            themedBuilder()
                 .setTitle("وضع المرافق عبر الشبكة")
                 .setMessage(
                     "جوالك لا يدعم دور جهاز Bluetooth HID، لكن الريموت " +
@@ -3334,7 +3368,7 @@ class MainActivity : Activity() {
             })
             addView(closeButton, LinearLayout.LayoutParams(-1, dp(46)))
         }
-        dialog = AlertDialog.Builder(this)
+        dialog = themedBuilder()
             .setTitle(title)
             .setView(form)
             .setCancelable(true)
@@ -3440,7 +3474,7 @@ class MainActivity : Activity() {
                 if (onSuccess != null) {
                     onSuccess()
                 } else {
-                    AlertDialog.Builder(this@MainActivity)
+                    themedBuilder()
                         .setTitle("ثُبّت المرافق على الشاشة ✅")
                         .setMessage(companionActivationSteps())
                         .setPositiveButton("فتح المرافق على الشاشة") { _, _ ->
@@ -3456,7 +3490,7 @@ class MainActivity : Activity() {
                 if (onError != null) {
                     onError(message)
                 } else {
-                    AlertDialog.Builder(this@MainActivity)
+                    themedBuilder()
                         .setTitle("تعذر تثبيت المرافق")
                         .setMessage(
                             message +
@@ -3504,12 +3538,12 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(10), dp(20), dp(4))
         }
-        val hostInput = EditText(this).apply {
+        val hostInput = EditText(this).styleGold().apply {
             hint = "عنوان الشاشة (مثال 192.168.1.50)"
             setText(prefs.getString("companion_host", ""))
             setSingleLine(true)
         }
-        val tokenInput = EditText(this).apply {
+        val tokenInput = EditText(this).styleGold().apply {
             hint = "رمز الإقران الظاهر على الشاشة"
             setText(prefs.getString("companion_token", ""))
             setSingleLine(true)
@@ -3521,7 +3555,7 @@ class MainActivity : Activity() {
             13f, mutedColor, true))
         form.addView(hostInput)
         form.addView(tokenInput)
-        AlertDialog.Builder(this)
+        themedBuilder()
             .setTitle("التطبيق المرافق على الشاشة")
             .setView(form)
             .setPositiveButton("حفظ واختبار") { _, _ ->
@@ -3634,7 +3668,7 @@ class MainActivity : Activity() {
             addView(bar, LinearLayout.LayoutParams(-1, dp(48)))
         }
         refreshTvVolume()
-        AlertDialog.Builder(this)
+        themedBuilder()
             .setTitle("مستوى الصوت")
             .setView(form)
             .setPositiveButton("تم", null)
@@ -3773,7 +3807,7 @@ class MainActivity : Activity() {
         }
 
         fun addField(hintText: String, value: String, inputType: Int): EditText {
-            val edit = EditText(this).apply {
+            val edit = EditText(this).styleGold().apply {
                 hint = hintText
                 setText(value)
                 textSize = 15f
@@ -3788,7 +3822,7 @@ class MainActivity : Activity() {
 
         val hostInput = addField(
             "عنوان IP للتلفزيون",
-            prefs.getString("wifi_host", "192.168.1.63") ?: "192.168.1.63",
+            prefs.getString("wifi_host", "") ?: "",
             android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
         )
         val codeInput = if (alreadyPaired) {
@@ -3812,7 +3846,7 @@ class MainActivity : Activity() {
             )
         }
 
-        val dialog = AlertDialog.Builder(this)
+        val dialog = themedBuilder()
             .setTitle(if (alreadyPaired) "إعادة الاتصال بالتلفزيون" else "إقران التلفزيون عبر Wi-Fi")
             .setMessage(
                 if (alreadyPaired)
@@ -3930,7 +3964,7 @@ class MainActivity : Activity() {
 
     /** Arabic guidance with retry/manual-entry actions; no stack trace. */
     private fun showAdbPairingError(error: Throwable) {
-        AlertDialog.Builder(this)
+        themedBuilder()
             .setTitle("تعذر الإقران عبر Wi-Fi")
             .setMessage(AdbPairingInput.failureGuidance(error.message))
             .setPositiveButton("إعادة المحاولة / إدخال يدوي") { _, _ ->
@@ -3956,7 +3990,7 @@ class MainActivity : Activity() {
             addView(messageView)
         }
 
-        AlertDialog.Builder(this)
+        themedBuilder()
             .setTitle(title)
             .setView(scrollView)
             .setPositiveButton("نسخ التفاصيل") { _, _ ->
