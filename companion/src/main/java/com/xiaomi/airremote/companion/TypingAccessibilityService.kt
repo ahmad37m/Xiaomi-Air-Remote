@@ -86,6 +86,21 @@ class TypingAccessibilityService : AccessibilityService() {
         focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }.getOrDefault(false)
 
+    /** Real tap at a screen fraction, for apps ignoring mouse clicks. */
+    fun tapAt(xFraction: Float, yFraction: Float): Boolean = runCatching {
+        val metrics = resources.displayMetrics
+        val path = Path().apply {
+            moveTo(
+                xFraction.coerceIn(0f, 1f) * metrics.widthPixels,
+                yFraction.coerceIn(0f, 1f) * metrics.heightPixels
+            )
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 60))
+            .build()
+        dispatchGesture(gesture, null, null)
+    }.getOrDefault(false)
+
     /** Navigation/media keys so the phone works without Bluetooth HID. */
     fun pressKey(name: String): Boolean = runCatching { pressKeyInternal(name) }.getOrDefault(false)
 

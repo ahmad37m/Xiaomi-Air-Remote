@@ -163,6 +163,16 @@ class CompanionService : Service() {
                     if (service.typeText(text)) 200 to Protocol.okJson()
                     else 500 to Protocol.errorJson("لا يوجد حقل كتابة مركّز")
                 }
+                "tap" -> {
+                    val service = TypingAccessibilityService.instance
+                        ?: return 503 to Protocol.errorJson(
+                            "فعّل خدمة إمكانية الوصول على الشاشة أولاً"
+                        )
+                    val x = (command.percent ?: 50) / 100f
+                    val y = (command.text?.toFloatOrNull() ?: 50f) / 100f
+                    if (service.tapAt(x, y)) 200 to Protocol.okJson()
+                    else 500 to Protocol.errorJson("تعذر تنفيذ النقر")
+                }
                 "volume_get" -> 200 to Protocol.okJson(volumeExtra())
                 "volume_set" -> {
                     val am = audio()
