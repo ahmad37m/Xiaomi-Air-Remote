@@ -391,13 +391,13 @@ class MainActivity : Activity() {
         // Compact header: brand, connection status, connect, settings.
         val header = horizontalRow().apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(2))
+            setPadding(0, dp(2), 0, dp(2))
         }
         val brandMark = makeText("◉", 20f, accentColor, true).apply {
             background = shape(Color.rgb(34, 32, 28), 14, goldStroke())
             elevation = dp(4).toFloat()
         }
-        header.addView(brandMark, LinearLayout.LayoutParams(dp(44), dp(44)).apply {
+        header.addView(brandMark, LinearLayout.LayoutParams(dp(46), dp(46)).apply {
             setMargins(0, 0, dp(10), 0)
         })
         val titleColumn = LinearLayout(this).apply {
@@ -406,17 +406,24 @@ class MainActivity : Activity() {
         }
         titleColumn.addView(makeText("Mi Remote", 16f, whiteColor, true).apply {
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
-        })
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            maxLines = 1
+        }, LinearLayout.LayoutParams(-1, dp(26)))
         status = makeText("غير متصل", 9.5f, mutedColor, true).apply {
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
             textAlignment = View.TEXT_ALIGNMENT_VIEW_START
             maxLines = 1
         }
-        titleColumn.addView(status)
-        header.addView(titleColumn, LinearLayout.LayoutParams(0, dp(44), 1f))
+        titleColumn.addView(status, LinearLayout.LayoutParams(-1, dp(18)))
+        header.addView(titleColumn, LinearLayout.LayoutParams(0, dp(46), 1f).apply {
+            setMargins(0, 0, dp(8), 0)
+        })
 
         val powerButton = makeButton("") { sendConsumer(0x0030) }.apply {
             setCompoundDrawablesWithIntrinsicBounds(powerIconDrawable(), null, null, null)
+            compoundDrawablePadding = 0
+            setPadding(0, 0, 0, 0)
+            gravity = Gravity.CENTER
             contentDescription = "طاقة"
             background = shape(Color.rgb(30, 30, 34), 16, goldStroke())
             setTextColor(accentColor)
@@ -425,11 +432,14 @@ class MainActivity : Activity() {
                 true
             }
         }
-        header.addView(powerButton, LinearLayout.LayoutParams(dp(44), dp(42)).apply {
+        header.addView(powerButton, LinearLayout.LayoutParams(dp(46), dp(46)).apply {
             setMargins(0, 0, dp(6), 0)
         })
         val assistantButton = makeButton("") {}.apply {
             setCompoundDrawablesWithIntrinsicBounds(assistantIconDrawable(), null, null, null)
+            compoundDrawablePadding = 0
+            setPadding(0, 0, 0, 0)
+            gravity = Gravity.CENTER
             contentDescription = "مساعد Google"
             background = shape(Color.rgb(30, 30, 34), 16, goldStroke())
             setTextColor(accentColor)
@@ -465,23 +475,26 @@ class MainActivity : Activity() {
             }
         }
         assistantButtonRef = assistantButton
-        header.addView(assistantButton, LinearLayout.LayoutParams(dp(44), dp(42)).apply {
+        header.addView(assistantButton, LinearLayout.LayoutParams(dp(46), dp(46)).apply {
             setMargins(0, 0, dp(6), 0)
         })
         connectButton = makeButton("اتصال") { handleConnectionButton() }.apply {
-            textSize = 13f
+            textSize = 12.5f
+            maxLines = 1
+            setPadding(dp(2), 0, dp(2), 0)
             background = shape(Color.rgb(58, 48, 24), 16, accentColor)
             setTextColor(accentColor)
         }
-        header.addView(connectButton, LinearLayout.LayoutParams(dp(76), dp(42)).apply {
+        header.addView(connectButton, LinearLayout.LayoutParams(dp(92), dp(46)).apply {
             setMargins(0, 0, dp(6), 0)
         })
         val settingsButton = makeButton("⚙") { showSettingsDialog() }.apply {
             textSize = 18f
+            setPadding(0, 0, 0, 0)
             background = shape(Color.rgb(30, 30, 34), 16, goldStroke())
             setTextColor(accentColor)
         }
-        header.addView(settingsButton, LinearLayout.LayoutParams(dp(44), dp(42)))
+        header.addView(settingsButton, LinearLayout.LayoutParams(dp(46), dp(46)))
         root.addView(header)
 
         // TV apps row: always visible, above the mode switch.
@@ -830,8 +843,10 @@ class MainActivity : Activity() {
                 addView(
                     volumeLabel,
                     android.widget.FrameLayout.LayoutParams(dp(72), dp(44)).apply {
+                        // Above the media panel so the bubble never
+                        // covers the +/- volume buttons.
                         gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                        bottomMargin = dp(150)
+                        bottomMargin = dp(218)
                     }
                 )
             }
