@@ -170,6 +170,17 @@ class CompanionService : Service() {
                     am.setStreamVolume(AudioManager.STREAM_MUSIC, index, 0)
                     200 to Protocol.okJson(volumeExtra())
                 }
+                "volume_up", "volume_down" -> {
+                    val am = audio()
+                    am.adjustStreamVolume(
+                        AudioManager.STREAM_MUSIC,
+                        if (command.cmd == "volume_up")
+                            AudioManager.ADJUST_RAISE
+                        else AudioManager.ADJUST_LOWER,
+                        0,
+                    )
+                    200 to Protocol.okJson(volumeExtra())
+                }
                 "mute" -> {
                     val am = audio()
                     val mute = !am.isStreamMute(AudioManager.STREAM_MUSIC)
@@ -189,6 +200,24 @@ class CompanionService : Service() {
                     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     startActivity(intent)
                     200 to Protocol.okJson()
+                }
+                "key" -> {
+                    val service = TypingAccessibilityService.instance
+                        ?: return 503 to Protocol.errorJson(
+                            "فعّل خدمة إمكانية الوصول على الشاشة أولاً"
+                        )
+                    if (service.pressKey(command.text.orEmpty()))
+                        200 to Protocol.okJson()
+                    else 400 to Protocol.errorJson("مفتاح غير معروف")
+                }
+                "swipe" -> {
+                    val service = TypingAccessibilityService.instance
+                        ?: return 503 to Protocol.errorJson(
+                            "فعّل خدمة إمكانية الوصول على الشاشة أولاً"
+                        )
+                    val dx = (command.percent ?: 0) / 100f
+                    if (service.swipe(dx, 0f)) 200 to Protocol.okJson()
+                    else 500 to Protocol.errorJson("تعذر تنفيذ المسح")
                 }
                 "foreground" -> 200 to Protocol.okJson(
                     "\"foreground\":\"${Protocol.escape(
