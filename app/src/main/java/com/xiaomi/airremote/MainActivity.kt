@@ -962,14 +962,15 @@ class MainActivity : Activity() {
             bottomMargin = dp(12)
         })
 
-        val companionButton = makeButton("التطبيق المرافق: تثبيت وحالة (عربي + تمرير + نقر)") {
+        val companionButton = makeButton("⬇  ثبّت المرافق على الشاشة") {
             dialog.dismiss()
             showCompanionSetupDialog()
         }.apply {
-            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
-            setTextColor(accentColor)
+            background = shape(accentColor, 16, Color.rgb(240, 214, 130))
+            setTextColor(Color.rgb(24, 20, 8))
+            textSize = 15f
         }
-        form.addView(companionButton, LinearLayout.LayoutParams(-1, dp(44)).apply {
+        form.addView(companionButton, LinearLayout.LayoutParams(-1, dp(52)).apply {
             bottomMargin = dp(12)
         })
 
@@ -3236,60 +3237,131 @@ class MainActivity : Activity() {
         } else {
             "التطبيق المرافق على الشاشة"
         }
-        val dialog = AlertDialog.Builder(this)
+        // Custom view: the big gold install button is part of the dialog
+        // from the first frame. (AlertDialog.setButton() after show()
+        // never renders, which hid the install button entirely.)
+        val status = makeText(
+            "جارٍ فحص حالة المرافق على الشاشة…", 14f, whiteColor, false
+        ).apply {
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+        }
+        var installing = false
+        lateinit var installButton: TextView
+        lateinit var secondaryButton: TextView
+        lateinit var dialog: AlertDialog
+        fun setInstalling(active: Boolean) {
+            installing = active
+            installButton.isEnabled = !active
+            installButton.alpha = if (active) 0.55f else 1f
+            installButton.text = if (active) {
+                "⏳  جارٍ تثبيت المرافق على الشاشة…"
+            } else {
+                "⬇  ثبّت المرافق على الشاشة"
+            }
+        }
+        installButton = makeButton("⬇  ثبّت المرافق على الشاشة") {
+            if (installing) return@makeButton
+            if (host == null) {
+                status.text = "اقترن Wi-Fi بالشاشة أولاً: فعّل «تصحيح " +
+                    "الأخطاء اللاسلكي» على الشاشة ثم اضغط «إعداد Wi-Fi» " +
+                    "بالأسفل، وبعد الإقران عد واضغط زر التثبيت."
+                return@makeButton
+            }
+            setInstalling(true)
+            status.text = "جارٍ دفع المرافق من جوالك إلى الشاشة " +
+                "وتثبيته عبر Wi-Fi… لا تغلق التطبيق."
+            installCompanionFromPhone(
+                onSuccess = {
+                    setInstalling(false)
+                    status.text = "ثُبّت المرافق على الشاشة ✅\n" +
+                        companionActivationSteps()
+                    secondaryButton.text = "فتح المرافق على الشاشة"
+                    secondaryButton.visibility = View.VISIBLE
+                    secondaryButton.setOnClickListener { openCompanionOnTv() }
+                },
+                onError = { message ->
+                    setInstalling(false)
+                    status.text = "تعذر تثبيت المرافق: $message\n\n" +
+                        "تأكد أن «تصحيح الأخطاء اللاسلكي» مفعّل على " +
+                        "الشاشة وأن الجوال والشاشة على نفس Wi-Fi، " +
+                        "ثم اضغط زر التثبيت مجدداً."
+                }
+            )
+        }.apply {
+            background = shape(accentColor, 18, Color.rgb(240, 214, 130))
+            setTextColor(Color.rgb(24, 20, 8))
+            textSize = 16f
+        }
+        secondaryButton = makeButton("إعداد Wi-Fi") {
+            dialog.dismiss()
+            showWirelessAdbDialog()
+        }.apply {
+            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
+            setTextColor(accentColor)
+            visibility = if (host == null) View.VISIBLE else View.GONE
+        }
+        val closeButton = makeButton("إغلاق") { dialog.dismiss() }.apply {
+            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
+            setTextColor(whiteColor)
+        }
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(12))
+            addView(status, LinearLayout.LayoutParams(-1, -2).apply {
+                bottomMargin = dp(14)
+            })
+            addView(installButton, LinearLayout.LayoutParams(-1, dp(56)).apply {
+                bottomMargin = dp(10)
+            })
+            addView(secondaryButton, LinearLayout.LayoutParams(-1, dp(46)).apply {
+                bottomMargin = dp(10)
+            })
+            addView(closeButton, LinearLayout.LayoutParams(-1, dp(46)))
+        }
+        dialog = AlertDialog.Builder(this)
             .setTitle(title)
-            .setMessage("جارٍ فحص حالة المرافق على الشاشة…")
-            .setNegativeButton("إغلاق", null)
+            .setView(form)
+            .setCancelable(true)
             .create()
         dialog.show()
         if (host == null) {
-            dialog.setMessage(
-                "أولاً اقترن Wi-Fi بالشاشة من الإعدادات ⚙ ← إعداد اتصال " +
-                    "Wi-Fi (فعّل «تصحيح الأخطاء اللاسلكي» على الشاشة)، " +
-                    "ثم عد هنا لتثبيت المرافق بضغطة واحدة."
-            )
-            dialog.setButton(AlertDialog.BUTTON_POSITIVE, "إعداد Wi-Fi") { _, _ ->
-                showWirelessAdbDialog()
-            }
+            status.text = "المرافق غير مثبّت على الشاشة. أولاً اقترن " +
+                "Wi-Fi بالشاشة من «إعداد Wi-Fi» بالأسفل، ثم اضغط " +
+                "الزر الذهبي «ثبّت المرافق على الشاشة»."
             return
         }
         activityScope.launch {
             val state = runCatching {
                 TvAppsManager(this@MainActivity).companionState(host)
             }.getOrElse { TvAppsManager.CompanionState.UNKNOWN }
+            if (installing) return@launch
             when (state) {
                 TvAppsManager.CompanionState.NOT_INSTALLED,
                 TvAppsManager.CompanionState.UNKNOWN -> {
-                    dialog.setMessage(
-                        "المرافق غير مثبّت على الشاشة. اضغط الزر وسيُثبّت " +
-                            "من جوالك مباشرة عبر Wi-Fi، دون نقل ملفات " +
-                            "ودون حظر Play Protect."
-                    )
-                    dialog.setButton(
-                        AlertDialog.BUTTON_POSITIVE,
-                        "ثبّت المرافق على الشاشة"
-                    ) { _, _ -> installCompanionFromPhone() }
+                    status.text = "المرافق غير مثبّت على الشاشة. اضغط " +
+                        "الزر الذهبي بالأسفل وسيُثبّت من جوالك مباشرة " +
+                        "عبر Wi-Fi، دون نقل ملفات ودون حظر Play Protect."
                 }
                 TvAppsManager.CompanionState.INSTALLED_DISABLED -> {
-                    dialog.setMessage(companionActivationSteps())
-                    dialog.setButton(
-                        AlertDialog.BUTTON_POSITIVE,
-                        "فتح المرافق على الشاشة"
-                    ) { _, _ -> openCompanionOnTv() }
-                    dialog.setButton(
-                        AlertDialog.BUTTON_NEUTRAL,
-                        "إعادة تثبيت/تحديث"
-                    ) { _, _ -> installCompanionFromPhone() }
+                    status.text = companionActivationSteps()
+                    installButton.text = "⬇  إعادة تثبيت/تحديث المرافق"
+                    secondaryButton.text = "فتح المرافق على الشاشة"
+                    secondaryButton.visibility = View.VISIBLE
+                    secondaryButton.setOnClickListener { openCompanionOnTv() }
                 }
                 TvAppsManager.CompanionState.ENABLED -> {
-                    dialog.setMessage(
-                        "المرافق مثبّت وخدمة إمكانية الوصول مفعّلة ✅\n" +
-                            "إن لم يتصل الريموت به، افتح المرافق على " +
-                            "الشاشة وأدخل عنوانه ورمزه في إعدادات المرافق هنا."
-                    )
-                    dialog.setButton(
-                        AlertDialog.BUTTON_POSITIVE, "إعدادات المرافق"
-                    ) { _, _ -> showCompanionDialog() }
+                    status.text = "المرافق مثبّت وخدمة إمكانية الوصول " +
+                        "مفعّلة ✅\nإن لم يتصل الريموت به، افتح المرافق " +
+                        "على الشاشة وأدخل عنوانه ورمزه في إعدادات " +
+                        "المرافق هنا."
+                    installButton.text = "⬇  إعادة تثبيت/تحديث المرافق"
+                    secondaryButton.text = "إعدادات المرافق"
+                    secondaryButton.visibility = View.VISIBLE
+                    secondaryButton.setOnClickListener {
+                        dialog.dismiss()
+                        showCompanionDialog()
+                    }
                 }
             }
         }
@@ -3333,12 +3405,16 @@ class MainActivity : Activity() {
     }
 
     /** One-tap companion install: embedded APK -> ADB push -> pm install. */
-    private fun installCompanionFromPhone() {
+    private fun installCompanionFromPhone(
+        onSuccess: (() -> Unit)? = null,
+        onError: ((String) -> Unit)? = null
+    ) {
         val host = adbHost() ?: run {
-            show("اقترن Wi-Fi بالشاشة أولاً من الإعدادات")
+            val message = "اقترن Wi-Fi بالشاشة أولاً من الإعدادات"
+            if (onError != null) onError(message) else show(message)
             return
         }
-        show("جارٍ تثبيت المرافق على الشاشة…")
+        if (onSuccess == null) show("جارٍ تثبيت المرافق على الشاشة…")
         activityScope.launch {
             try {
                 val apk = withContext(Dispatchers.IO) {
@@ -3346,29 +3422,38 @@ class MainActivity : Activity() {
                 }
                 TvAppsManager(this@MainActivity).installCompanion(host, apk)
                 autoConfigureCompanion(host)
-                AlertDialog.Builder(this@MainActivity)
-                    .setTitle("ثُبّت المرافق على الشاشة ✅")
-                    .setMessage(companionActivationSteps())
-                    .setPositiveButton("فتح المرافق على الشاشة") { _, _ ->
-                        openCompanionOnTv()
-                    }
-                    .setNegativeButton("لاحقاً", null)
-                    .show()
+                if (onSuccess != null) {
+                    onSuccess()
+                } else {
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("ثُبّت المرافق على الشاشة ✅")
+                        .setMessage(companionActivationSteps())
+                        .setPositiveButton("فتح المرافق على الشاشة") { _, _ ->
+                            openCompanionOnTv()
+                        }
+                        .setNegativeButton("لاحقاً", null)
+                        .show()
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                AlertDialog.Builder(this@MainActivity)
-                    .setTitle("تعذر تثبيت المرافق")
-                    .setMessage(
-                        (error.message ?: "خطأ غير معروف") +
-                            "\n\nتأكد أن «تصحيح الأخطاء اللاسلكي» مفعّل " +
-                            "على الشاشة وأن الجوال والشاشة على نفس Wi-Fi."
-                    )
-                    .setPositiveButton("إعادة المحاولة") { _, _ ->
-                        installCompanionFromPhone()
-                    }
-                    .setNegativeButton("إغلاق", null)
-                    .show()
+                val message = error.message ?: "خطأ غير معروف"
+                if (onError != null) {
+                    onError(message)
+                } else {
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("تعذر تثبيت المرافق")
+                        .setMessage(
+                            message +
+                                "\n\nتأكد أن «تصحيح الأخطاء اللاسلكي» مفعّل " +
+                                "على الشاشة وأن الجوال والشاشة على نفس Wi-Fi."
+                        )
+                        .setPositiveButton("إعادة المحاولة") { _, _ ->
+                            installCompanionFromPhone()
+                        }
+                        .setNegativeButton("إغلاق", null)
+                        .show()
+                }
             }
         }
     }
