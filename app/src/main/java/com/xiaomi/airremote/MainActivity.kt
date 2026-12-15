@@ -87,6 +87,12 @@ class MainActivity : Activity() {
     private lateinit var airSensitivityLabel: TextView
     private lateinit var airControlsRow: LinearLayout
     private var mouseButtonsHeld = 0
+    // Estimated cursor position (fraction of screen), tracked from
+    // relative HID movement and reset by calibration, so the companion
+    // can tap where the cursor is inside apps that ignore mouse clicks.
+    private var estimatedCursorX = 0.5f
+    private var estimatedCursorY = 0.5f
+    private var clickGuidanceShown = false
 
     private lateinit var controlArea: FrameLayout
     private lateinit var touchPad: TextView
@@ -558,18 +564,32 @@ class MainActivity : Activity() {
             elevation = dp(5).toFloat()
             isClickable = true
             isFocusable = true
+            val holdHandler = Handler(Looper.getMainLooper())
+            var holdStarter: Runnable? = null
             setOnTouchListener { view, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
-                        mouseButtonsHeld = 1
-                        sendMouse(0, 0, 1, 0)
                         view.performHapticFeedback(
                             android.view.HapticFeedbackConstants.KEYBOARD_TAP
                         )
+                        val starter = Runnable {
+                            mouseButtonsHeld = 1
+                            sendMouse(0, 0, 1, 0)
+                        }
+                        holdStarter = starter
+                        holdHandler.postDelayed(starter, 400)
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        mouseButtonsHeld = 0
-                        sendMouse(0, 0, 0, 0)
+                        holdStarter?.let { holdHandler.removeCallbacks(it) }
+                        holdStarter = null
+                        if (mouseButtonsHeld != 0) {
+                            mouseButtonsHeld = 0
+                            sendMouse(0, 0, 0, 0)
+                        } else if (
+                            event.actionMasked == MotionEvent.ACTION_UP
+                        ) {
+                            clickInApp()
+                        }
                     }
                 }
                 true
@@ -1956,11 +1976,7 @@ class MainActivity : Activity() {
                 view.parent.requestDisallowInterceptTouchEvent(false)
 
                 if (!touchMoved) {
-    sendMouse(0, 0, 1, 0)
-
-    view.postDelayed({
-        sendMouse(0, 0, 0, 0)
-    }, 80)
+                    clickInApp()
                 }
 
                 view.performClick()
@@ -2873,8 +2889,50 @@ class MainActivity : Activity() {
             // Zero the reference at the centered position; the cursor
             // then stays put while the hand is still.
             airMouse.calibrate()
+            estimatedCursorX = 0.5f
+            estimatedCursorY = 0.5f
             airMouse.active = wasActive
             show("تمت المعايرة: المؤشر في المنتصف")
+        }
+    }
+
+
+    /**
+     * Click that works inside TV apps (Shahid ignores HID mouse
+     * clicks): a real companion tap at the estimated cursor position,
+     * or OK/Enter selecting the focused item. Exactly one path fires,
+     * so nothing is clicked twice.
+     */
+    private fun clickInApp() {
+        if (companionTarget() != null) {
+            companionCommand(
+                CompanionClient.buildCommand(
+                    "tap",
+                    text = (estimatedCursorY * 100).toInt().toString(),
+                    percent = (estimatedCursorX * 100).toInt()
+                )
+            ) { ok, msg ->
+                if (!ok && !clickGuidanceShown) {
+                    clickGuidanceShown = true
+                    show(
+                        "النقر داخل التطبيقات يحتاج خدمة إمكانية " +
+                            "الوصول للمرافق مفعّلة على الشاشة: $msg"
+                    )
+                }
+            }
+            return
+        }
+        if (!clickGuidanceShown) {
+            clickGuidanceShown = true
+            show(
+                "النقر يختار العنصر المركّز؛ لنقر موضع المؤشر داخل " +
+                    "التطبيقات فعّل التطبيق المرافق على الشاشة"
+            )
+        }
+        if (adbHost() != null) {
+            adbShell("input keyevent 23")
+        } else {
+            sendKey(0x28)
         }
     }
 
@@ -2886,6 +2944,8 @@ class MainActivity : Activity() {
         pan: Int = 0
     ) {
         if (shahidMode) return
+        estimatedCursorX = (estimatedCursorX + dx / 1920f).coerceIn(0f, 1f)
+        estimatedCursorY = (estimatedCursorY + dy / 1080f).coerceIn(0f, 1f)
         val device = host ?: return
         if (hidService?.isConnected(device) != true) return
 
