@@ -102,6 +102,8 @@ class MainActivity : Activity() {
 
     private lateinit var navPad: FrameLayout
     private lateinit var volumeBar: SeekBar
+    private lateinit var volumeLabel: TextView
+    private var tvVolume: AdbCommands.VolumeLevel? = null
 
     private var airSensitivity = AirMouseSensitivity.DEFAULT
 
@@ -706,7 +708,7 @@ class MainActivity : Activity() {
         mediaColumn.addView(mediaRow, LinearLayout.LayoutParams(-1, dp(52)))
 
         val volumeRow = horizontalRow()
-        weightedButton(volumeRow, "−", 0.6f) { sendConsumer(0x00EA) }
+        weightedButton(volumeRow, "−", 0.6f) { sendConsumer(0x00EA); refreshTvVolume(delayMs = 600) }
         volumeBar = SeekBar(this).apply {
             max = 100
             progress = 50
@@ -716,23 +718,37 @@ class MainActivity : Activity() {
                     volumeProgress = progress
                 }
                 override fun onStopTrackingTouch(seekBar: SeekBar?) {
-                    val difference = volumeProgress - volumeStart
-                    val steps = (abs(difference) / 5).coerceIn(0, 10)
-                    repeat(steps) {
-                        if (difference > 0) sendConsumer(0x00E9)
-                        else if (difference < 0) sendConsumer(0x00EA)
+                    val level = tvVolume
+                    if (level != null) {
+                        // Real level known: set it absolutely over ADB.
+                        val target = volumeProgress * level.max / 100
+                        adbShell(
+                            AdbCommands.volumeSetCommand(target),
+                            onDone = { refreshTvVolume(delayMs = 400) }
+                        )
+                        volumeStart = volumeProgress
+                    } else {
+                        val difference = volumeProgress - volumeStart
+                        val steps = (abs(difference) / 5).coerceIn(0, 10)
+                        repeat(steps) {
+                            if (difference > 0) sendConsumer(0x00E9)
+                            else if (difference < 0) sendConsumer(0x00EA)
+                        }
+                        volumeBar.progress = 50
+                        volumeStart = 50
+                        volumeProgress = 50
                     }
-                    volumeBar.progress = 50
-                    volumeStart = 50
-                    volumeProgress = 50
                 }
             })
         }
         volumeRow.addView(volumeBar, LinearLayout.LayoutParams(0, -1, 2f).apply {
             setMargins(dp(4), 0, dp(4), 0)
         })
-        weightedButton(volumeRow, "+", 0.6f) { sendConsumer(0x00E9) }
+        weightedButton(volumeRow, "+", 0.6f) { sendConsumer(0x00E9); refreshTvVolume(delayMs = 600) }
+        volumeLabel = makeText("مستوى الصوت: —", 11f, mutedColor, true)
         mediaColumn.addView(volumeRow, LinearLayout.LayoutParams(-1, dp(42)))
+        mediaColumn.addView(volumeLabel, LinearLayout.LayoutParams(-1, dp(18)))
+        refreshTvVolume()
         mediaPanel.addView(mediaColumn, LinearLayout.LayoutParams(0, -2, 1f))
 
         val rocker = LinearLayout(this).apply {
@@ -2084,7 +2100,7 @@ class MainActivity : Activity() {
 
     private fun showKeyboardDialog() {
         val input = EditText(this).apply {
-            hint = "اكتب النص الإنجليزي أو الأرقام"
+            hint = "اكتب بالعربية أو الإنجليزية"
             setSingleLine(true)
             textSize = 17f
         }
@@ -2102,7 +2118,7 @@ class MainActivity : Activity() {
                 .setOnClickListener {
                     val value = input.text.toString()
                     if (value.isNotEmpty()) {
-                        sendText(value)
+                        sendTextSmart(value)
                         dialog.dismiss()
                     }
                 }
@@ -2366,6 +2382,92 @@ class MainActivity : Activity() {
             device,
             3,
             byteArrayOf(0, 0)
+        )
+    }
+
+    private fun adbHost(): String? {
+        val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
+        val host = prefs.getString("wifi_host", null)
+        return if (prefs.getBoolean("wifi_adb_paired", false) &&
+            !host.isNullOrBlank()
+        ) host else null
+    }
+
+    private fun adbShell(
+        command: String,
+        onDone: ((String) -> Unit)? = null,
+        onError: ((Exception) -> Unit)? = null
+    ) {
+        val host = adbHost() ?: run {
+            onError?.invoke(IllegalStateException("ADB غير مقترن"))
+            return
+        }
+        activityScope.launch {
+            try {
+                val out = withContext(Dispatchers.IO) {
+                    TvAppsManager(this@MainActivity).shellCommand(host, command)
+                }
+                onDone?.invoke(out)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                onError?.invoke(error)
+            }
+        }
+    }
+
+    /** Reads the TV's real volume level over ADB and shows it on the bar. */
+    private fun refreshTvVolume(delayMs: Long = 0) {
+        if (adbHost() == null) return
+        activityScope.launch {
+            if (delayMs > 0) kotlinx.coroutines.delay(delayMs)
+            adbShell(
+                AdbCommands.volumeGetCommand(),
+                onDone = { out ->
+                    val level = AdbCommands.parseVolume(out)
+                    if (level != null && ::volumeBar.isInitialized) {
+                        tvVolume = level
+                        volumeBar.progress = level.percent
+                        volumeStart = level.percent
+                        volumeProgress = level.percent
+                        if (::volumeLabel.isInitialized) {
+                            volumeLabel.text =
+                                "مستوى الصوت: " + level.percent + "% (" +
+                                    level.index + "/" + level.max + ")"
+                        }
+                    }
+                }
+            )
+        }
+    }
+
+    /**
+     * Arabic/Unicode text goes over Wireless ADB (clipboard + paste);
+     * plain ASCII keeps the instant HID path. Without ADB pairing,
+     * Arabic cannot be typed, so explain instead of dropping letters.
+     */
+    private fun sendTextSmart(value: String) {
+        if (!AdbCommands.needsUnicodePath(value)) {
+            sendText(value)
+            return
+        }
+        if (adbHost() == null) {
+            showWifiSetupNeededDialog(
+                "كتابة العربية تحتاج إقران الشاشة عبر Wi-Fi (ADB) أولاً؛ " +
+                    "لوحة مفاتيح HID لا تدعم الحروف العربية."
+            )
+            return
+        }
+        show("جارٍ إرسال النص العربي إلى التلفزيون...")
+        adbShell(
+            AdbCommands.unicodeTextCommand(value),
+            onDone = { show("تم إرسال النص إلى التلفزيون") },
+            onError = { error ->
+                show(
+                    "تعذر إرسال النص العربي: " +
+                        (error.message ?: "خطأ غير معروف")
+                )
+            }
         )
     }
 
