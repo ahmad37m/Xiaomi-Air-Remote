@@ -16,4 +16,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "Xiaomi-Air-Remote"
-include(":app")
+include(":app", ":companion")

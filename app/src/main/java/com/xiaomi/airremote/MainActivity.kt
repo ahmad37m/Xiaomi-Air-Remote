@@ -719,7 +719,14 @@ class MainActivity : Activity() {
                 }
                 override fun onStopTrackingTouch(seekBar: SeekBar?) {
                     val level = tvVolume
-                    if (level != null) {
+                    if (level != null && companionTarget() != null) {
+                        companionCommand(
+                            CompanionClient.buildCommand(
+                                "volume_set", percent = volumeProgress
+                            )
+                        ) { _, _ -> refreshTvVolume(delayMs = 300) }
+                        volumeStart = volumeProgress
+                    } else if (level != null) {
                         // Real level known: set it absolutely over ADB.
                         val target = volumeProgress * level.max / 100
                         adbShell(
@@ -932,6 +939,17 @@ class MainActivity : Activity() {
             setTextColor(accentColor)
         }
         form.addView(voiceButton, LinearLayout.LayoutParams(-1, dp(44)).apply {
+            bottomMargin = dp(12)
+        })
+
+        val companionButton = makeButton("التطبيق المرافق على الشاشة (عربي + صوت)") {
+            dialog.dismiss()
+            showCompanionDialog()
+        }.apply {
+            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
+            setTextColor(accentColor)
+        }
+        form.addView(companionButton, LinearLayout.LayoutParams(-1, dp(44)).apply {
             bottomMargin = dp(12)
         })
 
@@ -1708,6 +1726,16 @@ class MainActivity : Activity() {
         disableWirelessDebuggingAfter: Boolean = false
     ) {
         val label = shortcutLabel(packageName)
+        if (companionTarget() != null && !disableWirelessDebuggingAfter) {
+            show("جارٍ فتح $label على الشاشة...")
+            companionCommand(
+                CompanionClient.buildCommand("launch", pkg = packageName)
+            ) { ok, msg ->
+                if (ok) show("تم فتح $label على الشاشة")
+                else show("تعذر فتح $label عبر المرافق: $msg")
+            }
+            return
+        }
         val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
         val hostAddress = prefs.getString("wifi_host", null)
         if (!prefs.getBoolean("wifi_adb_paired", false) ||
@@ -2393,6 +2421,79 @@ class MainActivity : Activity() {
         ) host else null
     }
 
+    private fun companionTarget(): Pair<String, String>? {
+        val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
+        val host = prefs.getString("companion_host", null)
+        val token = prefs.getString("companion_token", null)
+        return if (!host.isNullOrBlank() && !token.isNullOrBlank())
+            host to token else null
+    }
+
+    /** Sends a companion command; onResult(ok, responseOrError). */
+    private fun companionCommand(
+        body: String,
+        onResult: (Boolean, String) -> Unit
+    ) {
+        val target = companionTarget() ?: run {
+            onResult(false, "المرافق غير مضبوط"); return
+        }
+        activityScope.launch {
+            try {
+                val response = withContext(Dispatchers.IO) {
+                    CompanionClient.command(target.first, target.second, body)
+                }
+                onResult(
+                    CompanionClient.isOk(response),
+                    CompanionClient.errorOf(response) ?: response
+                )
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                onResult(false, error.message ?: "تعذر الاتصال بالمرافق")
+            }
+        }
+    }
+
+    private fun showCompanionDialog() {
+        val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(10), dp(20), dp(4))
+        }
+        val hostInput = EditText(this).apply {
+            hint = "عنوان الشاشة (مثال 192.168.1.50)"
+            setText(prefs.getString("companion_host", ""))
+            setSingleLine(true)
+        }
+        val tokenInput = EditText(this).apply {
+            hint = "رمز الإقران الظاهر على الشاشة"
+            setText(prefs.getString("companion_token", ""))
+            setSingleLine(true)
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+        }
+        form.addView(makeText(
+            "ثبّت تطبيق Mi Remote Companion على الشاشة مرة واحدة، " +
+                "وافتحه لعرض العنوان والرمز، ثم أدخلهما هنا.",
+            13f, mutedColor, true))
+        form.addView(hostInput)
+        form.addView(tokenInput)
+        AlertDialog.Builder(this)
+            .setTitle("التطبيق المرافق على الشاشة")
+            .setView(form)
+            .setPositiveButton("حفظ واختبار") { _, _ ->
+                prefs.edit()
+                    .putString("companion_host", hostInput.text.toString().trim())
+                    .putString("companion_token", tokenInput.text.toString().trim())
+                    .apply()
+                companionCommand(CompanionClient.buildCommand("ping")) { ok, msg ->
+                    show(if (ok) "متصل بالمرافق ✓" else "تعذر الاتصال: $msg")
+                    if (ok) refreshTvVolume()
+                }
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
     private fun adbShell(
         command: String,
         onDone: ((String) -> Unit)? = null,
@@ -2418,6 +2519,29 @@ class MainActivity : Activity() {
 
     /** Reads the TV's real volume level over ADB and shows it on the bar. */
     private fun refreshTvVolume(delayMs: Long = 0) {
+        if (companionTarget() != null) {
+            activityScope.launch {
+                if (delayMs > 0) kotlinx.coroutines.delay(delayMs)
+                companionCommand(
+                    CompanionClient.buildCommand("volume_get")
+                ) { ok, response ->
+                    val level = if (ok) CompanionClient.parseVolume(response)
+                        else null
+                    if (level != null && ::volumeBar.isInitialized) {
+                        tvVolume = level
+                        volumeBar.progress = level.percent
+                        volumeStart = level.percent
+                        volumeProgress = level.percent
+                        if (::volumeLabel.isInitialized) {
+                            volumeLabel.text =
+                                "مستوى الصوت: " + level.percent + "% (" +
+                                    level.index + "/" + level.max + ")"
+                        }
+                    }
+                }
+            }
+            return
+        }
         if (adbHost() == null) return
         activityScope.launch {
             if (delayMs > 0) kotlinx.coroutines.delay(delayMs)
@@ -2451,10 +2575,19 @@ class MainActivity : Activity() {
             sendText(value)
             return
         }
+        if (companionTarget() != null) {
+            show("جارٍ إرسال النص العربي عبر المرافق...")
+            companionCommand(
+                CompanionClient.buildCommand("type", text = value)
+            ) { ok, msg ->
+                show(if (ok) "تم إرسال النص إلى التلفزيون" else "تعذر: $msg")
+            }
+            return
+        }
         if (adbHost() == null) {
             showWifiSetupNeededDialog(
-                "كتابة العربية تحتاج إقران الشاشة عبر Wi-Fi (ADB) أولاً؛ " +
-                    "لوحة مفاتيح HID لا تدعم الحروف العربية."
+                "كتابة العربية تحتاج التطبيق المرافق على الشاشة أو إقران " +
+                    "Wi-Fi (ADB)؛ لوحة مفاتيح HID لا تدعم الحروف العربية."
             )
             return
         }
