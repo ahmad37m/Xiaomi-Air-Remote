@@ -99,20 +99,62 @@ class TvAppsManager(context: Context) {
         }
     }
 
-    suspend fun launchApp(host: String, packageName: String, component: String? = null): String =
+    /**
+     * Launches [packageName]. When [disableWirelessDebuggingAfter] is true
+     * (Shahid black-screen workaround), wireless debugging and ADB are
+     * turned off right after the launch, in the same shell command so the
+     * settings are applied before the ADB connection drops. Developer
+     * options themselves stay enabled; wireless debugging must be turned
+     * back on manually on the TV before shortcuts work again.
+     */
+    suspend fun launchApp(
+        host: String,
+        packageName: String,
+        component: String? = null,
+        disableWirelessDebuggingAfter: Boolean = false
+    ): String =
         withContext(Dispatchers.IO) {
             require(packageName.matches(Regex("[A-Za-z0-9_.]+"))) {
                 "معرّف التطبيق غير صالح"
+            }
+            val disableSuffix = if (disableWirelessDebuggingAfter) {
+                " && settings put global adb_wifi_enabled 0" +
+                    " && settings put global adb_enabled 0"
+            } else {
+                ""
             }
             connect(host).use { client ->
                 val safeComponent = component?.takeIf {
                     it.matches(Regex("[A-Za-z0-9_.$]+"))
                 }
                 if (safeComponent != null) {
-                    val explicit = client.shell("am start -n $packageName/$safeComponent")
+                    val explicit = try {
+                        client.shell(
+                            "am start -n $packageName/$safeComponent$disableSuffix"
+                        )
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        // Disabling wireless debugging can drop the ADB
+                        // connection before the shell result returns; the
+                        // launch and settings were already sent in order.
+                        if (disableWirelessDebuggingAfter) {
+                            return@withContext ""
+                        }
+                        throw error
+                    }
                     if (explicit.isSuccess) return@withContext explicit.stdoutText.trim()
                 }
-                val fallback = client.shell("monkey -p $packageName 1")
+                val fallback = try {
+                    client.shell("monkey -p $packageName 1$disableSuffix")
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    if (disableWirelessDebuggingAfter) {
+                        return@withContext ""
+                    }
+                    throw error
+                }
                 if (!fallback.isSuccess) {
                     throw IllegalStateException(
                         fallback.stderrText.ifBlank { "تعذر تشغيل التطبيق" }
