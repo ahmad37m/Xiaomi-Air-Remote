@@ -184,6 +184,20 @@ class TvAppsManager(context: Context) {
             }
         }
 
+    /** Runs one shell command over the paired Wireless ADB connection. */
+    suspend fun shellCommand(host: String, command: String): String =
+        withContext(Dispatchers.IO) {
+            connect(host).use { client ->
+                val result = client.shell(command)
+                if (!result.isSuccess) {
+                    throw IllegalStateException(
+                        result.stderrText.ifBlank { "فشل تنفيذ الأمر على الشاشة" }
+                    )
+                }
+                result.stdoutText.trim()
+            }
+        }
+
     private suspend fun waitForForeground(
         client: io.github.rhythmcache.adb.AdbClient,
         packageName: String
