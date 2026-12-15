@@ -54,6 +54,12 @@
         </activity>
 
         <service
+            android:name=".CaptureService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+
+        <service
             android:name=".BluetoothHidService"
             android:enabled="true"
             android:exported="false"

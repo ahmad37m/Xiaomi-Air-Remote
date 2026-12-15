@@ -113,6 +113,21 @@ class CompanionService : Service() {
             val (status, payload) = when {
                 !authorized -> 401 to Protocol.errorJson("رمز إقران غير صحيح")
                 path.startsWith("/status") -> 200 to statusJson()
+                path.startsWith("/frame") -> {
+                    FrameStore.base64 = body.trim()
+                    FrameStore.version++
+                    val wasStopped = FrameStore.stopped
+                    FrameStore.stopped = false
+                    if (wasStopped) {
+                        runCatching {
+                            startActivity(
+                                Intent(this, FrameActivity::class.java)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
+                    }
+                    200 to Protocol.okJson()
+                }
                 path.startsWith("/command") -> {
                     val (code, payload) = execute(body)
                     code to Protocol.withAck(
@@ -280,6 +295,31 @@ class CompanionService : Service() {
                     }
                     if (done) 200 to Protocol.okJson()
                     else 500 to Protocol.errorJson("تعذر تنفيذ المسح")
+                }
+                "screenshot" -> {
+                    val service = TypingAccessibilityService.instance
+                        ?: return 503 to Protocol.errorJson(
+                            "فعّل خدمة إمكانية الوصول على الشاشة أولاً لعرض TV Mirror"
+                        )
+                    val latch = java.util.concurrent.CountDownLatch(1)
+                    var image: String? = null
+                    service.screenshotJpegBase64 {
+                        image = it
+                        latch.countDown()
+                    }
+                    latch.await(3, java.util.concurrent.TimeUnit.SECONDS)
+                    val frame = image
+                    if (frame == null) {
+                        500 to Protocol.errorJson(
+                            "تعذر التقاط شاشة التلفزيون؛ قد يحجب التطبيق الحالي الالتقاط"
+                        )
+                    } else {
+                        200 to Protocol.okJson("\"image\":\"$frame\"")
+                    }
+                }
+                "frame_stop" -> {
+                    FrameStore.stopped = true
+                    200 to Protocol.okJson()
                 }
                 "foreground" -> 200 to Protocol.okJson(
                     "\"foreground\":\"${Protocol.escape(

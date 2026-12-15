@@ -47,6 +47,60 @@ class TypingAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
+    /**
+     * TV Mirror frame: accessibility screenshot as base64 JPEG.
+     * Callback receives null when capture is unavailable (DRM apps may
+     * block capture; the phone then shows the real reason).
+     */
+    fun screenshotJpegBase64(callback: (String?) -> Unit) {
+        if (android.os.Build.VERSION.SDK_INT < 30) {
+            callback(null); return
+        }
+        runCatching {
+            takeScreenshot(
+                android.view.Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(
+                        result: ScreenshotResult
+                    ) {
+                        val bitmap = runCatching {
+                            android.graphics.Bitmap.wrapHardwareBuffer(
+                                result.hardwareBuffer, result.colorSpace
+                            )?.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+                        }.getOrNull()
+                        result.hardwareBuffer.close()
+                        if (bitmap == null) {
+                            callback(null); return
+                        }
+                        val scale = 960f / bitmap.width
+                        val scaled = if (scale < 1f) {
+                            android.graphics.Bitmap.createScaledBitmap(
+                                bitmap,
+                                960,
+                                (bitmap.height * scale).toInt().coerceAtLeast(1),
+                                true
+                            )
+                        } else bitmap
+                        val out = java.io.ByteArrayOutputStream()
+                        scaled.compress(
+                            android.graphics.Bitmap.CompressFormat.JPEG, 60, out
+                        )
+                        callback(
+                            android.util.Base64.encodeToString(
+                                out.toByteArray(), android.util.Base64.NO_WRAP
+                            )
+                        )
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        callback(null)
+                    }
+                }
+            )
+        }.onFailure { callback(null) }
+    }
+
     /** Appends [text] to the focused editable field. Returns success. */
     fun typeText(text: String): Boolean = runCatching { typeTextInternal(text) }.getOrDefault(false)
 
