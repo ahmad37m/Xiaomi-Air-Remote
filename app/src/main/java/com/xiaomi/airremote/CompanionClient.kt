@@ -101,6 +101,18 @@ object CompanionClient {
         throw lastError ?: IllegalStateException("تعذر الاتصال بالمرافق")
     }
 
+    const val EXPECTED_COMPANION_VERSION = "1.0.4"
+
+    fun stringField(response: String, key: String): String? =
+        Regex("\"" + Regex.escape(key) + "\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")
+            .find(response)?.groupValues?.get(1)
+    fun longField(response: String, key: String): Long? =
+        Regex("\"" + Regex.escape(key) + "\"\\s*:\\s*(-?\\d+)")
+            .find(response)?.groupValues?.get(1)?.toLongOrNull()
+    fun boolField(response: String, key: String): Boolean =
+        Regex("\"" + Regex.escape(key) + "\"\\s*:\\s*true")
+            .containsMatchIn(response)
+
     /** Companion state from a ping/status response, for the link bar. */
     fun accessibilityOf(response: String): Boolean =
         Regex("\"accessibility\"\\s*:\\s*true").containsMatchIn(response)

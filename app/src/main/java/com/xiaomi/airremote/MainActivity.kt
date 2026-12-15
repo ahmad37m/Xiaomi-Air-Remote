@@ -116,6 +116,8 @@ class MainActivity : Activity() {
     private lateinit var volumeLabel: TextView
     private lateinit var linkLabel: TextView
     @Volatile private var linkFailures = 0
+    @Volatile private var lastSystemState: String = "لم تُقرأ حالة الشاشة بعد"
+    @Volatile private var updateNoticeShownFor: String? = null
     private var volumeDialogBar: SeekBar? = null
     private var predictedVolumePercent: Int? = null
     private val volumeBubbleHandler = Handler(Looper.getMainLooper())
@@ -1025,6 +1027,37 @@ class MainActivity : Activity() {
             textSize = 15f
         }
         form.addView(companionButton, LinearLayout.LayoutParams(-1, dp(52)).apply {
+            bottomMargin = dp(12)
+        })
+
+        val systemStateText = makeText(
+            "حالة نظام الشاشة:\n$lastSystemState", 12.5f, mutedColor, true
+        ).apply {
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            includeFontPadding = true
+            setLineSpacing(0f, 1.2f)
+        }
+        form.addView(systemStateText, LinearLayout.LayoutParams(-1, -2).apply {
+            bottomMargin = dp(8)
+        })
+        val copyDiagnostics = makeButton("نسخ سجل التشخيص") {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE)
+                as android.content.ClipboardManager
+            clipboard.setPrimaryClip(
+                android.content.ClipData.newPlainText(
+                    "Mi Remote diagnostics",
+                    "حالة نظام الشاشة:\n$lastSystemState\n" +
+                        "حالة الربط: ${if (::linkLabel.isInitialized) linkLabel.text else "—"}"
+                )
+            )
+            show("نُسخ سجل التشخيص، الصقه لنا عند أي عطل")
+        }.apply {
+            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
+            setTextColor(accentColor)
+            includeFontPadding = true
+        }
+        form.addView(copyDiagnostics, LinearLayout.LayoutParams(-1, dp(48)).apply {
             bottomMargin = dp(12)
         })
 
@@ -2854,6 +2887,8 @@ class MainActivity : Activity() {
                         }
                         if (CompanionClient.isOk(response)) {
                             linkFailures = 0
+                            lastSystemState = describeSystemState(response)
+                            maybeOfferCompanionUpdate(response)
                             val access =
                                 CompanionClient.accessibilityOf(response)
                             setLinkState(
@@ -2887,6 +2922,75 @@ class MainActivity : Activity() {
                 }
                 delay(5_000)
             }
+        }
+    }
+
+    /** Arabic system-state summary from the companion heartbeat. */
+    private fun describeSystemState(response: String): String {
+        fun str(key: String) =
+            CompanionClient.stringField(response, key)?.ifBlank { null } ?: "—"
+        val storage = CompanionClient.longField(response, "storageFreeMb")
+        val memory = CompanionClient.longField(response, "memoryFreeMb")
+        val volume = CompanionClient.parseVolume(response)
+        return buildString {
+            append("الجهاز: ${str("model")} • Android ${str("android")}\n")
+            append("التطبيق الحالي: ${str("foreground")}\n")
+            append(
+                "الصوت: " + (volume?.let { "${it.percent}٪" } ?: "—") +
+                    " • الشاشة: ${CompanionClient.longField(response, "width") ?: "—"}" +
+                    "×${CompanionClient.longField(response, "height") ?: "—"}\n"
+            )
+            append(
+                "إمكانية الوصول: " +
+                    if (CompanionClient.accessibilityOf(response)) "مفعّلة ✅" else "غير مفعّلة"
+            )
+            append(
+                " • تصحيح الأخطاء اللاسلكي: " +
+                    if (CompanionClient.boolField(response, "wirelessDebugging")) "مفعّل" else "متوقف"
+            )
+            append("\nالشبكة: ${str("ip")}")
+            if (storage != null && storage >= 0) {
+                append(" • تخزين متاح: ${storage / 1024}GB")
+            }
+            if (memory != null && memory >= 0) {
+                append(" • ذاكرة متاحة: ${memory}MB")
+            }
+            append("\nإصدار المرافق: ${str("version")}")
+            val error = CompanionClient.stringField(response, "lastError")
+            if (!error.isNullOrBlank()) append("\nآخر خطأ: $error")
+        }
+    }
+
+    /**
+     * If the companion on the TV is older than the one embedded in this
+     * app, say so clearly and offer the one-tap update -- never a
+     * silent dangerous update.
+     */
+    private fun maybeOfferCompanionUpdate(response: String) {
+        val version = CompanionClient.stringField(response, "version")
+            ?: return
+        if (version == CompanionClient.EXPECTED_COMPANION_VERSION) return
+        if (updateNoticeShownFor == version) return
+        updateNoticeShownFor = version
+        runOnUiThread {
+            themedBuilder()
+                .setTitle("تحديث المرافق متاح")
+                .setMessage(
+                    "إصدار المرافق على الشاشة $version، والمضمّن في " +
+                        "التطبيق ${CompanionClient.EXPECTED_COMPANION_VERSION}. " +
+                        "حدّثه الآن من جوالك عبر Wi-Fi لتفادي المشاكل؟"
+                )
+                .setPositiveButton("حدّث المرافق الآن") { _, _ ->
+                    show("جارٍ تحديث المرافق على الشاشة…")
+                    installCompanionFromPhone(
+                        onSuccess = {
+                            show("حُدّث المرافق ✅ فعّل إمكانية الوصول إن طُلب")
+                        },
+                        onError = { show("تعذر تحديث المرافق: $it") }
+                    )
+                }
+                .setNegativeButton("لاحقاً", null)
+                .show()
         }
     }
 
