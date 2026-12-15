@@ -100,12 +100,15 @@ class TvAppsManager(context: Context) {
     }
 
     /**
-     * Launches [packageName]. When [disableWirelessDebuggingAfter] is true
-     * (Shahid black-screen workaround), wireless debugging and ADB are
-     * turned off right after the launch, in the same shell command so the
-     * settings are applied before the ADB connection drops. Developer
-     * options themselves stay enabled; wireless debugging must be turned
-     * back on manually on the TV before shortcuts work again.
+     * Launches [packageName] (trying known alias packages when the primary
+     * one is not installed) and verifies the app actually reached the
+     * foreground before reporting success. Attempts, in order: saved
+     * component, resolved Leanback component, Leanback monkey, plain
+     * monkey. When [disableWirelessDebuggingAfter] is true (Shahid
+     * workaround, long-press only), wireless debugging and ADB are turned
+     * off after a verified launch; developer options stay enabled and
+     * wireless debugging must be turned back on manually on the TV before
+     * shortcuts work again.
      */
     suspend fun launchApp(
         host: String,
@@ -114,53 +117,94 @@ class TvAppsManager(context: Context) {
         disableWirelessDebuggingAfter: Boolean = false
     ): String =
         withContext(Dispatchers.IO) {
-            require(packageName.matches(Regex("[A-Za-z0-9_.]+"))) {
-                "معرّف التطبيق غير صالح"
-            }
-            val disableSuffix = if (disableWirelessDebuggingAfter) {
-                " && settings put global adb_wifi_enabled 0" +
-                    " && settings put global adb_enabled 0"
-            } else {
-                ""
-            }
+            val candidates = KnownTvApps.candidatesFor(packageName)
             connect(host).use { client ->
-                val safeComponent = component?.takeIf {
-                    it.matches(Regex("[A-Za-z0-9_.$]+"))
-                }
-                if (safeComponent != null) {
-                    val explicit = try {
-                        client.shell(
-                            "am start -n $packageName/$safeComponent$disableSuffix"
+                var lastError = ""
+                var anyInstalled = false
+                for (candidate in candidates) {
+                    val path = runCatching {
+                        client.shell("pm path $candidate")
+                    }.getOrNull()
+                    val installed = path?.stdoutText
+                        ?.lineSequence()
+                        ?.any { it.trim().startsWith("package:") } == true
+                    if (!installed) continue
+                    anyInstalled = true
+
+                    val resolved = if (candidate == packageName) {
+                        component
+                    } else {
+                        null
+                    } ?: runCatching {
+                        val out = client.shell(
+                            TvLaunchCommands.resolveLeanbackCommand(candidate)
                         )
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (error: Exception) {
-                        // Disabling wireless debugging can drop the ADB
-                        // connection before the shell result returns; the
-                        // launch and settings were already sent in order.
-                        if (disableWirelessDebuggingAfter) {
-                            return@withContext ""
+                        TvLaunchCommands.parseResolvedComponent(
+                            out.stdoutText, candidate
+                        )
+                    }.getOrNull()
+
+                    for (command in TvLaunchCommands.attempts(candidate, resolved)) {
+                        val result = try {
+                            client.shell(command)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            lastError = error.message ?: command
+                            continue
                         }
-                        throw error
+                        if (!result.isSuccess &&
+                            result.stdoutText.contains("Error", ignoreCase = true)
+                        ) {
+                            lastError = result.stdoutText.trim()
+                            continue
+                        }
+                        if (waitForForeground(client, candidate)) {
+                            if (disableWirelessDebuggingAfter) {
+                                runCatching {
+                                    client.shell(
+                                        "settings put global adb_wifi_enabled 0" +
+                                            " && settings put global adb_enabled 0"
+                                    )
+                                }
+                            }
+                            return@withContext candidate
+                        }
+                        lastError = "لم يصل التطبيق إلى المقدمة على الشاشة"
                     }
-                    if (explicit.isSuccess) return@withContext explicit.stdoutText.trim()
                 }
-                val fallback = try {
-                    client.shell("monkey -p $packageName 1$disableSuffix")
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    if (disableWirelessDebuggingAfter) {
-                        return@withContext ""
-                    }
-                    throw error
-                }
-                if (!fallback.isSuccess) {
+                if (!anyInstalled) {
                     throw IllegalStateException(
-                        fallback.stderrText.ifBlank { "تعذر تشغيل التطبيق" }
+                        "التطبيق غير مثبّت على الشاشة ($packageName)"
                     )
                 }
-                fallback.stdoutText.trim()
+                throw IllegalStateException(
+                    lastError.ifBlank { "تعذر تشغيل التطبيق على الشاشة" }
+                )
             }
         }
+
+    private suspend fun waitForForeground(
+        client: io.github.rhythmcache.adb.AdbClient,
+        packageName: String
+    ): Boolean {
+        repeat(4) {
+            kotlinx.coroutines.delay(700)
+            val out = runCatching {
+                client.shell(
+                    "dumpsys window windows | grep -E " +
+                        "'mCurrentFocus|mFocusedApp'; " +
+                        "dumpsys activity activities | grep -E " +
+                        "'topResumedActivity|ResumedActivity' | head -5"
+                )
+            }.getOrNull() ?: return false
+            if (TvLaunchCommands.isPackageForeground(
+                    out.stdoutText, packageName
+                )
+            ) {
+                return true
+            }
+        }
+        return false
+    }
 }

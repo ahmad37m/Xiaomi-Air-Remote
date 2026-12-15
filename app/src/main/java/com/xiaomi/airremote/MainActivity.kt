@@ -870,11 +870,30 @@ class MainActivity : Activity() {
 
     private fun loadSavedShortcuts() {
         val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
+        val saved = prefs.getString("tv_shortcut_packages", "")
+            .orEmpty().split("\n").filter { it.matches(Regex("[A-Za-z0-9_.]+")) }
+        val alreadySeeded = prefs.getBoolean("favorites_seeded", false)
+        val seeded = FavoritesLogic.seedDefaults(saved, alreadySeeded)
         shortcutPackages.clear()
-        shortcutPackages.addAll(
-            prefs.getString("tv_shortcut_packages", "")
-                .orEmpty().split("\\n").filter { it.matches(Regex("[A-Za-z0-9_.]+")) }
-        )
+        shortcutPackages.addAll(seeded)
+        if (seeded != saved || !alreadySeeded) {
+            val editor = prefs.edit()
+                .putBoolean("favorites_seeded", true)
+                .putString("tv_shortcut_packages", seeded.joinToString("\n"))
+            for (app in KnownTvApps.defaults) {
+                if (!prefs.contains("tv_label_${app.packageName}")) {
+                    editor.putString("tv_label_${app.packageName}", app.label)
+                }
+            }
+            editor.apply()
+        }
+    }
+
+    private fun shortcutLabel(packageName: String): String {
+        val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
+        return prefs.getString("tv_label_$packageName", null)
+            ?: KnownTvApps.labelFor(packageName)
+            ?: packageName.substringAfterLast('.')
     }
 
     private fun saveShortcutOrder() {
@@ -894,9 +913,7 @@ class MainActivity : Activity() {
             return
         }
         shortcutPackages.forEach { packageName ->
-            val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
-            val label = prefs.getString("tv_label_$packageName", packageName.substringAfterLast('.'))
-                ?: packageName
+            val label = shortcutLabel(packageName)
             val item = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
@@ -904,6 +921,10 @@ class MainActivity : Activity() {
                 isClickable = true
                 isFocusable = true
                 setOnClickListener { launchTvApp(packageName) }
+                setOnLongClickListener {
+                    showShortcutOptions(packageName, label)
+                    true
+                }
             }
             item.addView(appIconView(packageName, 44))
             item.addView(makeText(label, 9.5f, whiteColor, true).apply {
@@ -921,7 +942,7 @@ class MainActivity : Activity() {
     private fun loadAvailableTvApps(onComplete: () -> Unit) {
         val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
         if (!prefs.getBoolean("wifi_adb_paired", false)) {
-            show("اربط التلفزيون عبر Wi-Fi أولاً")
+            showWifiSetupNeededDialog("الشاشة غير مقترنة عبر Wi-Fi بعد.")
             return
         }
         val hostAddress = prefs.getString("wifi_host", null)
@@ -993,7 +1014,9 @@ class MainActivity : Activity() {
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                show("تعذر جلب تطبيقات التلفزيون: ${error.message ?: "خطأ غير معروف"}")
+                showWifiSetupNeededDialog(
+                    "تعذر جلب تطبيقات الشاشة: ${error.message ?: "خطأ غير معروف"}"
+                )
             } finally {
                 isLoadingTvApps = false
             }
@@ -1001,52 +1024,110 @@ class MainActivity : Activity() {
     }
 
     private fun showAddTvAppsDialog() {
+        val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("wifi_adb_paired", false) ||
+            prefs.getString("wifi_host", null).isNullOrBlank()
+        ) {
+            showWifiSetupNeededDialog(
+                "إضافة تطبيقات الشاشة للمفضلة تحتاج اكتشافها عبر Wireless ADB أولاً."
+            )
+            return
+        }
         if (availableTvApps.isEmpty()) {
             loadAvailableTvApps { showAddTvAppsDialog() }
             return
         }
-        val remaining = availableTvApps.filterNot { shortcutPackages.contains(it.packageName) }
+        val remaining = availableTvApps.filterNot {
+            FavoritesLogic.add(shortcutPackages, it.packageName) == null
+        }
         if (remaining.isEmpty()) {
-            show("أضفت جميع التطبيقات المتاحة بالفعل")
+            show("أضفت جميع تطبيقات الشاشة المتاحة بالفعل")
             return
         }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(8), dp(4), dp(8), dp(4))
         }
-        remaining.forEach { app ->
-            val row = horizontalRow().apply {
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(5), dp(4), dp(5), dp(4))
-                isClickable = true
-            }
-            row.setOnClickListener {
-                shortcutPackages.add(app.packageName)
-                saveShortcutOrder()
-                row.isEnabled = false
-                row.alpha = 0.4f
-                showAddTvAppsDialogAfterAdd()
-            }
-            row.addView(appIconView(app.packageName, 38), LinearLayout.LayoutParams(dp(42), dp(42)))
-            row.addView(makeText(app.label, 13f, whiteColor, true).apply {
-                gravity = Gravity.CENTER_VERTICAL or Gravity.START
-                maxLines = 1
-            }, LinearLayout.LayoutParams(0, dp(46), 1f).apply {
-                setMargins(dp(10), 0, dp(6), 0)
-            })
-            row.addView(makeText("+", 23f, accentColor, true), LinearLayout.LayoutParams(dp(34), dp(42)))
-            content.addView(row, LinearLayout.LayoutParams(-1, dp(50)))
+        val listContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
         }
-        val scroll = ScrollView(this).apply { addView(content) }
+        fun renderList(query: String) {
+            listContainer.removeAllViews()
+            val filtered = remaining.filter {
+                query.isBlank() ||
+                    it.label.contains(query, ignoreCase = true) ||
+                    it.packageName.contains(query, ignoreCase = true)
+            }
+            if (filtered.isEmpty()) {
+                listContainer.addView(
+                    makeText("لا نتائج مطابقة", 12f, mutedColor),
+                    LinearLayout.LayoutParams(-1, dp(44))
+                )
+                return
+            }
+            filtered.forEach { app ->
+                val row = horizontalRow().apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(5), dp(4), dp(5), dp(4))
+                    isClickable = true
+                }
+                row.setOnClickListener {
+                    val updated = FavoritesLogic.add(
+                        shortcutPackages.toList(), app.packageName
+                    )
+                    if (updated == null) {
+                        show("${app.label} موجود في المفضلة بالفعل")
+                    } else {
+                        shortcutPackages.clear()
+                        shortcutPackages.addAll(updated)
+                        saveShortcutOrder()
+                        show("تمت إضافة ${app.label} للمفضلة")
+                    }
+                    row.isEnabled = false
+                    row.alpha = 0.4f
+                }
+                row.addView(
+                    appIconView(app.packageName, 38),
+                    LinearLayout.LayoutParams(dp(42), dp(42))
+                )
+                row.addView(makeText(app.label, 13f, whiteColor, true).apply {
+                    gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                    maxLines = 1
+                }, LinearLayout.LayoutParams(0, dp(46), 1f).apply {
+                    setMargins(dp(10), 0, dp(6), 0)
+                })
+                row.addView(
+                    makeText("+", 23f, accentColor, true),
+                    LinearLayout.LayoutParams(dp(34), dp(42))
+                )
+                listContainer.addView(row, LinearLayout.LayoutParams(-1, dp(50)))
+            }
+        }
+        val search = EditText(this).apply {
+            hint = "ابحث عن تطبيق"
+            setSingleLine(true)
+            textSize = 15f
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(
+                    s: CharSequence?, start: Int, count: Int, after: Int
+                ) {}
+                override fun onTextChanged(
+                    s: CharSequence?, start: Int, before: Int, count: Int
+                ) {
+                    renderList(s?.toString()?.trim().orEmpty())
+                }
+                override fun afterTextChanged(s: android.text.Editable?) {}
+            })
+        }
+        content.addView(search, LinearLayout.LayoutParams(-1, dp(50)))
+        content.addView(ScrollView(this).apply { addView(listContainer) },
+            LinearLayout.LayoutParams(-1, dp(380)))
+        renderList("")
         AlertDialog.Builder(this)
-            .setTitle("اختر تطبيقاً من التلفزيون")
-            .setView(scroll)
+            .setTitle("اختر تطبيقاً من الشاشة")
+            .setView(content)
             .setNegativeButton("إغلاق", null)
             .show()
-    }
-
-    private fun showAddTvAppsDialogAfterAdd() {
-        show("تمت إضافة الاختصار")
     }
 
     private fun showManageShortcutsDialog() {
@@ -1060,8 +1141,7 @@ class MainActivity : Activity() {
         }
         lateinit var manageDialog: AlertDialog
         shortcutPackages.toList().forEachIndexed { index, packageName ->
-            val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
-            val label = prefs.getString("tv_label_$packageName", packageName) ?: packageName
+            val label = shortcutLabel(packageName)
             val row = horizontalRow().apply { gravity = Gravity.CENTER_VERTICAL }
             row.addView(appIconView(packageName, 34), LinearLayout.LayoutParams(dp(40), dp(44)))
             row.addView(makeText(label, 11f, whiteColor, true).apply {
@@ -1112,56 +1192,65 @@ class MainActivity : Activity() {
         manageDialog.show()
     }
 
-    private fun launchTvApp(packageName: String) {
+    private fun showWifiSetupNeededDialog(reason: String) {
+        AlertDialog.Builder(this)
+            .setTitle("يلزم إعداد Wi-Fi بالشاشة")
+            .setMessage(
+                reason + "\n\nفتح التطبيقات من المفضلة يعمل عبر Wireless ADB، " +
+                    "فيحتاج تفعيل «تصحيح الأخطاء اللاسلكي» على الشاشة مرة " +
+                    "واحدة وإقرانها من إعدادات Mi Remote على نفس شبكة Wi-Fi. " +
+                    "تصحيح USB غير لازم لهذا المسار."
+            )
+            .setPositiveButton("إعداد Wi-Fi") { _, _ -> showWirelessAdbDialog() }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    private fun showShortcutOptions(packageName: String, label: String) {
+        val options = mutableListOf("فتح على الشاشة", "حذف من المفضلة", "ترتيب المفضلة")
+        if (isShahidPackage(packageName)) {
+            options.add(1, "فتح ثم إيقاف تصحيح Wi-Fi (خيار إضافي)")
+        }
+        AlertDialog.Builder(this)
+            .setTitle(label)
+            .setItems(options.toTypedArray()) { _, which ->
+                when (options[which]) {
+                    "فتح على الشاشة" -> launchTvApp(packageName)
+                    "فتح ثم إيقاف تصحيح Wi-Fi (خيار إضافي)" ->
+                        launchTvApp(packageName, disableWirelessDebuggingAfter = true)
+                    "حذف من المفضلة" -> {
+                        shortcutPackages.clear()
+                        shortcutPackages.addAll(
+                            FavoritesLogic.remove(shortcutPackages.toList(), packageName)
+                        )
+                        saveShortcutOrder()
+                        show("تم حذف $label من المفضلة")
+                    }
+                    "ترتيب المفضلة" -> showManageShortcutsDialog()
+                }
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    /** Single tap opens the app directly on the TV, Shahid included. */
+    private fun launchTvApp(
+        packageName: String,
+        disableWirelessDebuggingAfter: Boolean = false
+    ) {
+        val label = shortcutLabel(packageName)
         val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
         val hostAddress = prefs.getString("wifi_host", null)
-        if (hostAddress.isNullOrBlank()) {
-            show("اتصل بالتلفزيون عبر Wi-Fi أولاً")
+        if (!prefs.getBoolean("wifi_adb_paired", false) ||
+            hostAddress.isNullOrBlank()
+        ) {
+            showWifiSetupNeededDialog(
+                "الشاشة غير مقترنة عبر Wi-Fi بعد، فلا يمكن فتح $label من المفضلة."
+            )
             return
         }
         val component = prefs.getString("tv_component_$packageName", null)
-        if (isShahidPackage(packageName)) {
-            AlertDialog.Builder(this)
-                .setTitle("تشغيل شاهد")
-                .setMessage(
-                    "قد تتحول شاشة شاهد إلى الأسود بسبب بقاء تصحيح Wi-Fi " +
-                        "(Wireless debugging) مفعّلاً على التلفزيون، وهو لازم " +
-                        "لاختصارات التطبيقات.\n\n" +
-                        "خيار «تشغيل ثم إيقاف تصحيح Wi-Fi» يشغّل شاهد ثم " +
-                        "يوقف تصحيح Wi-Fi وADB دون إيقاف خيارات المطوّر كلها. " +
-                        "بعدها لن تعمل الاختصارات حتى تعيد تفعيل تصحيح Wi-Fi " +
-                        "يدوياً من إعدادات التلفزيون.\n\n" +
-                        "فعّل أيضاً «وضع شاهد (بدون فأرة)» قبل فتح شاهد إن " +
-                        "استمر السواد."
-                )
-                .setPositiveButton("تشغيل ثم إيقاف تصحيح Wi-Fi") { _, _ ->
-                    launchTvAppInternal(
-                        hostAddress, packageName, component,
-                        disableWirelessDebuggingAfter = true
-                    )
-                }
-                .setNeutralButton("تشغيل عادي") { _, _ ->
-                    launchTvAppInternal(
-                        hostAddress, packageName, component,
-                        disableWirelessDebuggingAfter = false
-                    )
-                }
-                .setNegativeButton("إلغاء", null)
-                .show()
-            return
-        }
-        launchTvAppInternal(
-            hostAddress, packageName, component,
-            disableWirelessDebuggingAfter = false
-        )
-    }
-
-    private fun launchTvAppInternal(
-        hostAddress: String,
-        packageName: String,
-        component: String?,
-        disableWirelessDebuggingAfter: Boolean
-    ) {
+        show("جارٍ فتح $label على الشاشة...")
         activityScope.launch {
             try {
                 withContext(Dispatchers.IO) {
@@ -1170,16 +1259,29 @@ class MainActivity : Activity() {
                         disableWirelessDebuggingAfter
                     )
                 }
-                if (disableWirelessDebuggingAfter) {
-                    show(
-                        "تم تشغيل شاهد وإيقاف تصحيح Wi-Fi. أعد تفعيله يدوياً " +
-                            "من التلفزيون لاستخدام الاختصارات لاحقاً"
-                    )
-                }
+                show(
+                    if (disableWirelessDebuggingAfter) {
+                        "تم فتح $label وإيقاف تصحيح Wi-Fi. أعد تفعيله يدوياً " +
+                            "من الشاشة لاستخدام المفضلة لاحقاً"
+                    } else {
+                        "تم فتح $label على الشاشة"
+                    }
+                )
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                show("تعذر تشغيل التطبيق: ${error.message ?: "خطأ غير معروف"}")
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("تعذر فتح $label")
+                    .setMessage(
+                        (error.message ?: "خطأ غير معروف") +
+                            "\n\nتأكد أن «تصحيح الأخطاء اللاسلكي» مفعّل على " +
+                            "الشاشة وأن الهاتف والشاشة على نفس شبكة Wi-Fi."
+                    )
+                    .setPositiveButton("إعداد Wi-Fi") { _, _ ->
+                        showWirelessAdbDialog()
+                    }
+                    .setNegativeButton("إغلاق", null)
+                    .show()
             }
         }
     }
