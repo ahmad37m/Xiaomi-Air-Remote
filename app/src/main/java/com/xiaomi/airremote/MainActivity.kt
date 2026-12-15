@@ -3340,6 +3340,7 @@ class MainActivity : Activity() {
     }
 
     /** Phone -> TV: system consent, then frames to the companion. */
+    @android.annotation.SuppressLint("NewApi")
     private fun requestShareScreen(singleApp: Boolean) {
         if (companionTarget() == null) {
             show("ثبّت المرافق على الشاشة وفعّله أولاً من الإعدادات")
@@ -3377,6 +3378,7 @@ class MainActivity : Activity() {
         startShareScreen(resultCode, data)
     }
 
+    @android.annotation.SuppressLint("NewApi")
     private fun startShareScreen(resultCode: Int, data: Intent) {
         val target = companionTarget() ?: return
         startForegroundService(Intent(this, CaptureService::class.java))

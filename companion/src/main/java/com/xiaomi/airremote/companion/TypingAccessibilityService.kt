@@ -52,6 +52,7 @@ class TypingAccessibilityService : AccessibilityService() {
      * Callback receives null when capture is unavailable (DRM apps may
      * block capture; the phone then shows the real reason).
      */
+    @android.annotation.SuppressLint("NewApi")
     fun screenshotJpegBase64(callback: (String?) -> Unit) {
         if (android.os.Build.VERSION.SDK_INT < 30) {
             callback(null); return
