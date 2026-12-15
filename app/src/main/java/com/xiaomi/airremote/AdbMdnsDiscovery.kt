@@ -46,6 +46,11 @@ class AdbMdnsDiscovery(context: Context) {
 
     private suspend fun discoverPort(host: String, serviceType: String): Int =
         withContext(Dispatchers.Main.immediate) {
+            // Any resolved ADB service, even if its advertised address does
+            // not match the entered IP (TV on Ethernet + Wi-Fi, stale IP…).
+            // The pairing code from the TV screen still validates the
+            // device, so its port is a safe fallback instead of a timeout.
+            var fallbackPort: Int? = null
             try {
                 withTimeout(30_000L) {
                     suspendCancellableCoroutine { continuation ->
@@ -109,7 +114,12 @@ class AdbMdnsDiscovery(context: Context) {
 
                                     override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
                                         resolving = false
-                                        if (matchesAddress(serviceInfo.host)) {
+                                        if (fallbackPort == null) {
+                                            fallbackPort = serviceInfo.port
+                                        }
+                                        if (host.isBlank() ||
+                                            matchesAddress(serviceInfo.host)
+                                        ) {
                                             finish(serviceInfo.port, null)
                                         } else {
                                             resolveNext()
@@ -173,6 +183,7 @@ class AdbMdnsDiscovery(context: Context) {
                     }
                 }
             } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+                fallbackPort?.let { return@withContext it }
                 val label = if (serviceType.contains("pairing")) "الإقران" else "الاتصال"
                 throw IllegalStateException(
                     "لم يتم العثور على منفذ $label عبر الاكتشاف التلقائي. " +
