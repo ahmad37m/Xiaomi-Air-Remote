@@ -51,3 +51,10 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     testImplementation("junit:junit:4.13.2")
 }
+
+// The Muse GitHub App cannot update .github/workflows/build.yml (no
+// workflows permission), so gate the CI assembleDebug step on unit tests
+// and lint until the workflow gains explicit test/lint steps.
+tasks.named("assembleDebug") {
+    dependsOn("testDebugUnitTest", "lintDebug")
+}
