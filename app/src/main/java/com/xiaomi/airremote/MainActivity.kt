@@ -29,9 +29,12 @@ import android.graphics.drawable.GradientDrawable
 import android.hardware.SensorManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -62,6 +65,10 @@ class MainActivity : Activity() {
     private enum class ControlMode { TOUCH, NAV, AIR }
     private var controlMode = ControlMode.TOUCH
     private var wifiStatus: String? = null
+
+    private val atvRemote by lazy { AtvRemoteClient(this) }
+    @Volatile private var voiceTalking = false
+    private var assistantButtonRef: TextView? = null
     private var shahidMode = false
     private var switchingHidMode = false
 
@@ -400,15 +407,42 @@ class MainActivity : Activity() {
         header.addView(powerButton, LinearLayout.LayoutParams(dp(42), dp(38)).apply {
             setMargins(0, 0, dp(6), 0)
         })
-        val assistantButton = makeButton("🎙") { sendConsumer(0x00CF) }.apply {
+        val assistantButton = makeButton("🎙") {}.apply {
             textSize = 15f
             background = shape(Color.rgb(30, 30, 34), 16, goldStroke())
             setTextColor(accentColor)
-            setOnLongClickListener {
-                sendConsumer(0x0221)
+            // Tap opens the assistant UI; press-and-hold is push-to-talk:
+            // the phone microphone streams to the TV assistant.
+            setOnClickListener(null)
+            isLongClickable = false
+            val talkHandler = Handler(Looper.getMainLooper())
+            var talkStarter: Runnable? = null
+            setOnTouchListener { view, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        val starter = Runnable {
+                            view.performHapticFeedback(
+                                HapticFeedbackConstants.LONG_PRESS
+                            )
+                            startVoiceTalk()
+                        }
+                        talkStarter = starter
+                        talkHandler.postDelayed(starter, 400)
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        talkStarter?.let { talkHandler.removeCallbacks(it) }
+                        talkStarter = null
+                        if (voiceTalking) {
+                            stopVoiceTalk()
+                        } else if (event.actionMasked == MotionEvent.ACTION_UP) {
+                            openGoogleAssistant()
+                        }
+                    }
+                }
                 true
             }
         }
+        assistantButtonRef = assistantButton
         header.addView(assistantButton, LinearLayout.LayoutParams(dp(42), dp(38)).apply {
             setMargins(0, 0, dp(6), 0)
         })
@@ -593,10 +627,31 @@ class MainActivity : Activity() {
             elevation = dp(7).toFloat()
             isClickable = true
             isFocusable = true
-            setOnTouchListener { _, event ->
+            setOnClickListener(null)
+            isLongClickable = false
+            val okHandler = Handler(Looper.getMainLooper())
+            var okFeedback: Runnable? = null
+            setOnTouchListener { view, event ->
                 when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> sendKeyDown(0x28)
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> sendKeyUp()
+                    MotionEvent.ACTION_DOWN -> {
+                        sendKeyDown(0x28)
+                        val feedback = Runnable {
+                            view.performHapticFeedback(
+                                HapticFeedbackConstants.LONG_PRESS
+                            )
+                            show("ضغط مطوّل على OK مسجّل")
+                        }
+                        okFeedback = feedback
+                        okHandler.postDelayed(
+                            feedback,
+                            ViewConfiguration.getLongPressTimeout().toLong()
+                        )
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        okFeedback?.let { okHandler.removeCallbacks(it) }
+                        okFeedback = null
+                        sendKeyUp()
+                    }
                 }
                 true
             }
@@ -830,6 +885,37 @@ class MainActivity : Activity() {
             setTextColor(if (shahidMode) accentColor else whiteColor)
         }
         form.addView(shahidToggle, LinearLayout.LayoutParams(-1, dp(48)).apply {
+            bottomMargin = dp(12)
+        })
+
+        val voiceText = makeText(
+            if (atvRemote.isPaired) {
+                "مساعد Google الصوتي: مقترن • ${atvRemote.pairedHost}"
+            } else {
+                "مساعد Google الصوتي: غير مقترن — اضغط مطوّلاً على 🎙 للتحدث بعد الإقران"
+            },
+            13f, mutedColor, true
+        ).apply { gravity = Gravity.CENTER_VERTICAL or Gravity.START }
+        form.addView(voiceText, LinearLayout.LayoutParams(-1, dp(36)))
+        val voiceButton = makeButton(
+            if (atvRemote.isPaired) {
+                "إلغاء إقران مساعد Google الصوتي"
+            } else {
+                "إقران مساعد Google الصوتي برمز الشاشة"
+            }
+        ) {
+            dialog.dismiss()
+            if (atvRemote.isPaired) {
+                activityScope.launch(Dispatchers.IO) { atvRemote.unpair() }
+                show("أُلغي إقران مساعد Google الصوتي")
+            } else {
+                showAtvPairingDialog()
+            }
+        }.apply {
+            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
+            setTextColor(accentColor)
+        }
+        form.addView(voiceButton, LinearLayout.LayoutParams(-1, dp(44)).apply {
             bottomMargin = dp(12)
         })
 
@@ -1336,6 +1422,224 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * Push-to-talk: streams the phone microphone (PCM 16-bit mono 8 kHz)
+     * to the TV assistant over the Android TV Remote protocol. Audio is
+     * streamed live, never recorded or stored, and the microphone stops
+     * the moment the finger lifts or the app leaves the foreground.
+     */
+    private fun startVoiceTalk() {
+        if (voiceTalking) return
+        if (!atvRemote.isPaired) {
+            showAtvPairingDialog()
+            return
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(
+                arrayOf(Manifest.permission.RECORD_AUDIO), 101
+            )
+            show("اسمح بالميكروفون ثم اضغط مطوّلاً على 🎙 وتحدث")
+            return
+        }
+        voiceTalking = true
+        assistantButtonRef?.background = shape(accentColor, 16, accentColor)
+        status.text = "جارٍ الاستماع… تحدث الآن"
+        status.setTextColor(accentColor)
+        activityScope.launch {
+            var recorder: android.media.AudioRecord? = null
+            try {
+                withContext(Dispatchers.IO) {
+                    atvRemote.startVoice()
+                    val minBuffer = android.media.AudioRecord.getMinBufferSize(
+                        8000,
+                        android.media.AudioFormat.CHANNEL_IN_MONO,
+                        android.media.AudioFormat.ENCODING_PCM_16BIT
+                    )
+                    @SuppressLint("MissingPermission")
+                    val audioRecord = android.media.AudioRecord(
+                        android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                        8000,
+                        android.media.AudioFormat.CHANNEL_IN_MONO,
+                        android.media.AudioFormat.ENCODING_PCM_16BIT,
+                        maxOf(minBuffer, 16 * 1024)
+                    )
+                    recorder = audioRecord
+                    check(
+                        audioRecord.state ==
+                            android.media.AudioRecord.STATE_INITIALIZED
+                    ) { "تعذر فتح ميكروفون الهاتف" }
+                    audioRecord.startRecording()
+                    val chunker = VoiceChunker()
+                    val buffer = ByteArray(2048)
+                    while (voiceTalking) {
+                        val read = audioRecord.read(buffer, 0, buffer.size)
+                        if (read > 0) {
+                            chunker.offer(buffer, read).forEach {
+                                atvRemote.sendVoiceChunk(it)
+                            }
+                        } else if (read < 0) {
+                            break
+                        }
+                    }
+                    chunker.flush()?.let { atvRemote.sendVoiceChunk(it) }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                show(
+                    "تعذر التحدث لمساعد Google: " +
+                        (error.message ?: "خطأ غير معروف")
+                )
+            } finally {
+                voiceTalking = false
+                try {
+                    recorder?.stop()
+                } catch (_: Exception) {
+                }
+                recorder?.release()
+                withContext(Dispatchers.IO) { atvRemote.endVoice() }
+                assistantButtonRef?.background =
+                    shape(Color.rgb(30, 30, 34), 16, goldStroke())
+                status.text = if (host != null) "متصل بالتلفزيون" else "غير متصل"
+            }
+        }
+    }
+
+    private fun stopVoiceTalk() {
+        voiceTalking = false
+    }
+
+    /** Pairing dialog for the voice assistant (code shown on the TV). */
+    private fun showAtvPairingDialog() {
+        val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(10), dp(20), dp(4))
+        }
+        form.addView(makeText(
+            "للتحدث من ميكروفون الهاتف إلى مساعد Google على الشاشة، " +
+                "اقترن مرة واحدة: تأكد أن الهاتف والشاشة على نفس شبكة " +
+                "Wi-Fi، ثم ابدأ الإقران وسيظهر رمز من 6 خانات على " +
+                "الشاشة أدخله هنا. لا يحتاج هذا تصحيح أخطاء ولا ADB.",
+            13f, mutedColor, true
+        ).apply { gravity = Gravity.START })
+        val hostInput = EditText(this).apply {
+            hint = "عنوان الشاشة IP (مثال 192.168.1.50)"
+            setText(atvRemote.pairedHost ?: prefs.getString("wifi_host", "") ?: "")
+            setSingleLine(true)
+        }
+        form.addView(hostInput, LinearLayout.LayoutParams(-1, dp(48)))
+        AlertDialog.Builder(this)
+            .setTitle("إقران مساعد Google الصوتي")
+            .setView(form)
+            .setPositiveButton("بدء الإقران") { _, _ ->
+                val host = hostInput.text.toString().trim()
+                if (host.isBlank()) {
+                    show("أدخل عنوان IP الشاشة أولاً")
+                } else {
+                    startAtvPairing(host)
+                }
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    private fun startAtvPairing(host: String) {
+        show("جارٍ الاتصال بالشاشة… سيظهر رمز على الشاشة")
+        activityScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    atvRemote.pair(host) {
+                        // Called on the IO thread once the TV shows the code.
+                        val latch = java.util.concurrent.CountDownLatch(1)
+                        var entered: String? = null
+                        runOnUiThread {
+                            val codeInput = EditText(this@MainActivity).apply {
+                                hint = "الرمز الظاهر على الشاشة (6 خانات)"
+                                setSingleLine(true)
+                            }
+                            AlertDialog.Builder(this@MainActivity)
+                                .setTitle("أدخل رمز الإقران")
+                                .setView(codeInput)
+                                .setPositiveButton("اقترن") { _, _ ->
+                                    entered = codeInput.text.toString()
+                                    latch.countDown()
+                                }
+                                .setNegativeButton("إلغاء") { _, _ ->
+                                    latch.countDown()
+                                }
+                                .setOnCancelListener { latch.countDown() }
+                                .show()
+                        }
+                        latch.await(2, java.util.concurrent.TimeUnit.MINUTES)
+                        entered
+                    }
+                }
+                show(
+                    "تم إقران مساعد Google الصوتي — اضغط مطوّلاً على 🎙 وتحدث"
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                show(
+                    "تعذر الإقران: " + (error.message ?: "خطأ غير معروف")
+                )
+            }
+        }
+    }
+
+    /**
+     * Opens Google Assistant on the TV. Preferred path is the paired
+     * Wireless ADB keyevent KEYCODE_VOICE_ASSIST (231), falling back to
+     * KEYCODE_ASSIST (219); without ADB it sends the HID Consumer Voice
+     * Command usage. Only one path fires, so the assistant never opens
+     * twice. Voice input itself uses the TV/its remote microphone: HID
+     * does not carry phone audio.
+     */
+    private fun openGoogleAssistant() {
+        val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
+        val hostAddress = prefs.getString("wifi_host", null)
+        if (!prefs.getBoolean("wifi_adb_paired", false) ||
+            hostAddress.isNullOrBlank()
+        ) {
+            sendConsumer(0x00CF)
+            show(
+                "أُرسل أمر المساعد عبر البلوتوث. إن لم يفتح، فعّل " +
+                    "«تصحيح الأخطاء اللاسلكي» واقترن من إعدادات Mi Remote " +
+                    "لفتحه عبر Wi-Fi."
+            )
+            return
+        }
+        show("جارٍ فتح مساعد Google على الشاشة...")
+        activityScope.launch {
+            var lastError: Exception? = null
+            for (keyCode in listOf(231, 219)) {
+                try {
+                    withContext(Dispatchers.IO) {
+                        TvAppsManager(this@MainActivity).shellCommand(
+                            hostAddress, "input keyevent $keyCode"
+                        )
+                    }
+                    show("تم فتح مساعد Google على الشاشة")
+                    return@launch
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    lastError = error
+                }
+            }
+            sendConsumer(0x00CF)
+            showWifiSetupNeededDialog(
+                "تعذر فتح مساعد Google عبر ADB (" +
+                    (lastError?.message ?: "خطأ غير معروف") +
+                    ")، فأُرسل أمر المساعد عبر البلوتوث بدلاً من ذلك. " +
+                    "تحقق أن «تصحيح الأخطاء اللاسلكي» مفعّل وأن الشاشة مقترنة."
+            )
+        }
+    }
+
     private fun openTvAppsDrawer() {
         // KEYCODE_ALL_APPS (284) opens the TV apps drawer where supported.
         sendAdbKeyEvent(284, "درج التطبيقات APPS")
@@ -1657,11 +1961,39 @@ class MainActivity : Activity() {
             }
         )
 
-        button.setOnTouchListener { _, event ->
+        // True hold: the consumer usage stays pressed for the whole touch
+        // (so a long-press on Home reaches the TV as a long-press), with no
+        // click/long-click listener competing with the touch handler.
+        button.setOnClickListener(null)
+        button.isLongClickable = false
+        val handler = Handler(Looper.getMainLooper())
+        var longPressFeedback: Runnable? = null
+        button.setOnTouchListener { view, event ->
             when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> sendConsumerDown(usage)
+                MotionEvent.ACTION_DOWN -> {
+                    sendConsumerDown(usage)
+                    val feedback = Runnable {
+                        view.performHapticFeedback(
+                            HapticFeedbackConstants.LONG_PRESS
+                        )
+                        button.background = shape(accentColor, 18, accentColor)
+                        button.setTextColor(Color.rgb(24, 20, 10))
+                        show("ضغط مطوّل مسجّل — الزر ما زال مضغوطاً على الشاشة")
+                    }
+                    longPressFeedback = feedback
+                    handler.postDelayed(
+                        feedback,
+                        ViewConfiguration.getLongPressTimeout().toLong()
+                    )
+                }
                 MotionEvent.ACTION_UP,
-                MotionEvent.ACTION_CANCEL -> sendConsumerUp()
+                MotionEvent.ACTION_CANCEL -> {
+                    longPressFeedback?.let { handler.removeCallbacks(it) }
+                    longPressFeedback = null
+                    button.background = shape(buttonColor, 18, goldStroke())
+                    button.setTextColor(whiteColor)
+                    sendConsumerUp()
+                }
             }
             true
         }
@@ -2289,6 +2621,7 @@ class MainActivity : Activity() {
     override fun onPause() {
         super.onPause()
         releaseAllControls()
+        stopVoiceTalk()
         if (airMouseEnabled) toggleAirMouse()
     }
 
