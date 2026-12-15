@@ -113,6 +113,24 @@ object CompanionClient {
         Regex("\"" + Regex.escape(key) + "\"\\s*:\\s*true")
             .containsMatchIn(response)
 
+    /** Share Screen frame (base64 JPEG) to the companion viewer. */
+    fun postFrame(host: String, token: String, base64Jpeg: String): String {
+        val url = URL("http://$host:$PORT/frame")
+        val connection = url.openConnection() as HttpURLConnection
+        connection.connectTimeout = 3000
+        connection.readTimeout = 5000
+        connection.requestMethod = "POST"
+        connection.doOutput = true
+        connection.setRequestProperty("X-Token", token)
+        connection.setRequestProperty("Content-Type", "text/plain")
+        connection.outputStream.use {
+            it.write(base64Jpeg.toByteArray(Charsets.UTF_8))
+        }
+        val stream = if (connection.responseCode in 200..299)
+            connection.inputStream else connection.errorStream
+        return BufferedReader(InputStreamReader(stream, "UTF-8")).readText()
+    }
+
     /** Companion state from a ping/status response, for the link bar. */
     fun accessibilityOf(response: String): Boolean =
         Regex("\"accessibility\"\\s*:\\s*true").containsMatchIn(response)

@@ -1073,6 +1073,18 @@ class MainActivity : Activity() {
             bottomMargin = dp(12)
         })
 
+        val shareButton = makeButton("Share Screen / TV Mirror — مشاركة الشاشة") {
+            dialog.dismiss()
+            showShareScreenDialog()
+        }.apply {
+            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
+            setTextColor(accentColor)
+            includeFontPadding = true
+        }
+        form.addView(shareButton, LinearLayout.LayoutParams(-1, dp(52)).apply {
+            bottomMargin = dp(12)
+        })
+
         val sensitivityLabel = makeText(
             "حساسية Air Mouse: ${airSensitivity.toInt()}", 13f, mutedColor, true
         ).apply { gravity = Gravity.CENTER_VERTICAL or Gravity.START }
@@ -3171,6 +3183,289 @@ class MainActivity : Activity() {
         val cols = out.trim().split(Regex("\\s+"))
         cols.getOrNull(3)?.toLongOrNull()?.div(1024)
     }.getOrNull()
+
+    // ---- Share Screen / TV Mirror (each option separate) ----
+
+    @Volatile private var mirrorActive = false
+    @Volatile private var shareActive = false
+    private var mediaProjection: android.media.projection.MediaProjection? = null
+    private var virtualDisplay: android.hardware.display.VirtualDisplay? = null
+
+    private fun showShareScreenDialog() {
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(12))
+        }
+        lateinit var dialog: AlertDialog
+        fun option(title: String, subtitle: String, action: () -> Unit) {
+            val button = makeButton("$title\n$subtitle") {
+                dialog.dismiss(); action()
+            }.apply {
+                background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
+                setTextColor(accentColor)
+                includeFontPadding = true
+                setLineSpacing(0f, 1.2f)
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+            }
+            form.addView(button, LinearLayout.LayoutParams(-1, dp(64)).apply {
+                bottomMargin = dp(10)
+            })
+        }
+        option(
+            "TV Mirror — شاشة التلفزيون كاملة على الجوال",
+            "عرض مباشر بصور متتابعة؛ إيقاف فوري بزر واضح"
+        ) { startTvMirror(null) }
+        option(
+            "TV Mirror — تطبيق محدد من التلفزيون",
+            "يفتح التطبيق على الشاشة ثم يعرضه على الجوال"
+        ) { chooseMirrorApp() }
+        option(
+            "Share Screen — شاشة الجوال كاملة على التلفزيون",
+            "بموافقة النظام على الجوال؛ إيقاف فوري بزر واضح"
+        ) { requestShareScreen(singleApp = false) }
+        option(
+            "Share Screen — تطبيق محدد من الجوال",
+            "اختر تطبيقاً واحداً من نافذة النظام لمشاركته فقط"
+        ) { requestShareScreen(singleApp = true) }
+        val close = makeButton("إغلاق") { dialog.dismiss() }.apply {
+            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
+            includeFontPadding = true
+        }
+        form.addView(close, LinearLayout.LayoutParams(-1, dp(46)))
+        dialog = themedBuilder()
+            .setTitle("Share Screen / TV Mirror")
+            .setView(ScrollView(this).apply { addView(form) })
+            .create()
+        dialog.show()
+    }
+
+    private fun chooseMirrorApp() {
+        val apps = listOf(
+            "Netflix" to "com.netflix.ninja",
+            "MBC Shahid" to "net.mbc.shahidTV",
+            "YouTube" to "com.google.android.youtube.tv"
+        )
+        themedBuilder()
+            .setTitle("TV Mirror — اختر تطبيقاً من التلفزيون")
+            .setItems(apps.map { it.first }.toTypedArray()) { _, which ->
+                startTvMirror(apps[which].second)
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    /** TV -> phone: sequential frames from the companion screenshot. */
+    private fun startTvMirror(pkg: String?) {
+        val target = companionTarget() ?: run {
+            show("ثبّت المرافق على الشاشة وفعّله أولاً من الإعدادات")
+            return
+        }
+        mirrorActive = true
+        val image = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setBackgroundColor(Color.BLACK)
+            layoutParams = LinearLayout.LayoutParams(-1, dp(420))
+        }
+        val status = makeText("جارٍ الاتصال بالشاشة…", 13f, mutedColor, true)
+            .apply { includeFontPadding = true }
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(12))
+            addView(status, LinearLayout.LayoutParams(-1, -2).apply {
+                bottomMargin = dp(8)
+            })
+            addView(image)
+        }
+        val dialog = themedBuilder()
+            .setTitle("TV Mirror")
+            .setView(form)
+            .setNegativeButton("⏹ إيقاف العرض") { _, _ ->
+                mirrorActive = false
+            }
+            .setOnDismissListener { mirrorActive = false }
+            .create()
+        dialog.show()
+        activityScope.launch {
+            if (pkg != null) {
+                companionCommandSuspend(
+                    CompanionClient.buildCommand("launch", pkg = pkg)
+                )
+                delay(1_500)
+            }
+            while (mirrorActive) {
+                try {
+                    val response = withContext(Dispatchers.IO) {
+                        CompanionClient.commandWithRetry(
+                            target.first, target.second,
+                            CompanionClient.buildCommand("screenshot"),
+                            attempts = 1
+                        )
+                    }
+                    val frame = CompanionClient.stringField(response, "image")
+                    if (CompanionClient.isOk(response) && frame != null) {
+                        val bytes = android.util.Base64.decode(
+                            frame, android.util.Base64.DEFAULT
+                        )
+                        val bitmap = BitmapFactory.decodeByteArray(
+                            bytes, 0, bytes.size
+                        )
+                        if (bitmap != null) {
+                            image.setImageBitmap(bitmap)
+                            status.text = "متصل ✅ يعرض شاشة التلفزيون " +
+                                "(صور متتابعة، ليست فيديو سلساً)"
+                        }
+                    } else {
+                        status.text = CompanionClient.errorOf(response)
+                            ?: "تعذر التقاط شاشة التلفزيون"
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    status.text = "انقطع الاتصال بالشاشة: ${error.message} " +
+                        "— جارٍ إعادة المحاولة…"
+                }
+                delay(700)
+            }
+        }
+    }
+
+    /** Phone -> TV: system consent, then frames to the companion. */
+    private fun requestShareScreen(singleApp: Boolean) {
+        if (companionTarget() == null) {
+            show("ثبّت المرافق على الشاشة وفعّله أولاً من الإعدادات")
+            return
+        }
+        val manager = getSystemService(
+            android.media.projection.MediaProjectionManager::class.java
+        ) ?: run {
+            show("مشاركة الشاشة غير مدعومة على هذا الجوال"); return
+        }
+        val intent = if (singleApp &&
+            android.os.Build.VERSION.SDK_INT >= 34
+        ) {
+            manager.createScreenCaptureIntent(
+                android.media.projection.MediaProjectionConfig
+                    .createConfigForUserChoice()
+            )
+        } else {
+            manager.createScreenCaptureIntent()
+        }
+        @Suppress("DEPRECATION")
+        startActivityForResult(intent, if (singleApp) 7002 else 7001)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(
+        requestCode: Int, resultCode: Int, data: Intent?
+    ) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != 7001 && requestCode != 7002) return
+        if (resultCode != RESULT_OK || data == null) {
+            show("أُلغيت مشاركة الشاشة؛ لم يُشارك شيء")
+            return
+        }
+        startShareScreen(resultCode, data)
+    }
+
+    private fun startShareScreen(resultCode: Int, data: Intent) {
+        val target = companionTarget() ?: return
+        startForegroundService(Intent(this, CaptureService::class.java))
+        val manager = getSystemService(
+            android.media.projection.MediaProjectionManager::class.java
+        ) ?: return
+        val projection = manager.getMediaProjection(resultCode, data)
+            ?: run {
+                show("تعذر بدء مشاركة الشاشة")
+                stopService(Intent(this, CaptureService::class.java))
+                return
+            }
+        mediaProjection = projection
+        shareActive = true
+        val metrics = resources.displayMetrics
+        val width = 720
+        val height = (metrics.heightPixels * width / metrics.widthPixels)
+            .coerceAtLeast(1)
+        val reader = android.media.ImageReader.newInstance(
+            width, height, android.graphics.PixelFormat.RGBA_8888, 2
+        )
+        virtualDisplay = projection.createVirtualDisplay(
+            "ShareScreen", width, height, metrics.densityDpi,
+            android.hardware.display.DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+            reader.surface, null, null
+        )
+        val status = makeText(
+            "متصل ✅ جارٍ عرض شاشة الجوال على التلفزيون " +
+                "(صور متتابعة، ليست فيديو سلساً)",
+            13f, mutedColor, true
+        ).apply { includeFontPadding = true }
+        val dialog = themedBuilder()
+            .setTitle("Share Screen")
+            .setView(LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(20), dp(12), dp(20), dp(12))
+                addView(status)
+            })
+            .setNegativeButton("⏹ إيقاف المشاركة فوراً") { _, _ ->
+                stopShareScreen()
+            }
+            .setOnDismissListener { stopShareScreen() }
+            .create()
+        dialog.show()
+        activityScope.launch {
+            while (shareActive) {
+                try {
+                    val image = reader.acquireLatestImage()
+                    if (image != null) {
+                        val plane = image.planes[0]
+                        val buffer = plane.buffer
+                        val pixelStride = plane.pixelStride
+                        val rowStride = plane.rowStride
+                        val rowPadding = rowStride - pixelStride * width
+                        val bitmap = Bitmap.createBitmap(
+                            width + rowPadding / pixelStride, height,
+                            Bitmap.Config.ARGB_8888
+                        )
+                        bitmap.copyPixelsFromBuffer(buffer)
+                        image.close()
+                        val cropped = Bitmap.createBitmap(
+                            bitmap, 0, 0, width, height
+                        )
+                        val out = java.io.ByteArrayOutputStream()
+                        cropped.compress(Bitmap.CompressFormat.JPEG, 55, out)
+                        val frame = android.util.Base64.encodeToString(
+                            out.toByteArray(), android.util.Base64.NO_WRAP
+                        )
+                        withContext(Dispatchers.IO) {
+                            CompanionClient.postFrame(
+                                target.first, target.second, frame
+                            )
+                        }
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    status.text = "انقطع الاتصال بالشاشة: ${error.message} " +
+                        "— جارٍ إعادة المحاولة…"
+                }
+                delay(500)
+            }
+            runCatching { reader.close() }
+        }
+    }
+
+    private fun stopShareScreen() {
+        if (!shareActive && mediaProjection == null) return
+        shareActive = false
+        runCatching { virtualDisplay?.release() }
+        virtualDisplay = null
+        runCatching { mediaProjection?.stop() }
+        mediaProjection = null
+        stopService(Intent(this, CaptureService::class.java))
+        companionCommand(
+            CompanionClient.buildCommand("frame_stop")
+        ) { _, _ -> }
+        show("أُوقفت مشاركة الشاشة")
+    }
 
     private suspend fun companionCommandSuspend(
         body: String
