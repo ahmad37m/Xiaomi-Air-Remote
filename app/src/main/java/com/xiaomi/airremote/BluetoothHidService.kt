@@ -469,13 +469,13 @@ class BluetoothHidService : Service() {
 
         try {
             val settings = BluetoothHidDeviceAppSdpSettings(
-                "Xiaomi Air Remote",
+                "Mi Remote",
                 if (mouseEnabled) {
-                    "Wireless Remote, Mouse and Keyboard"
+                    "Mi Remote - Wireless Remote, Mouse and Keyboard"
                 } else {
                     "Wireless Remote and Keyboard"
                 },
-                "Xiaomi Air Remote",
+                "Mi Remote",
                 subclass,
                 reportDescriptor
             )
@@ -599,7 +599,7 @@ class BluetoothHidService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Xiaomi Air Remote",
+                "Mi Remote",
                 NotificationManager.IMPORTANCE_LOW
             )
             getSystemService(NotificationManager::class.java)
@@ -610,7 +610,7 @@ class BluetoothHidService : Service() {
     private fun startForegroundNotification() {
         val notification = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, CHANNEL_ID)
-                .setContentTitle("Xiaomi Air Remote")
+                .setContentTitle("Mi Remote")
                 .setContentText("خدمة Bluetooth HID نشطة")
                 .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
                 .setOngoing(true)
@@ -618,7 +618,7 @@ class BluetoothHidService : Service() {
         } else {
             @Suppress("DEPRECATION")
             Notification.Builder(this)
-                .setContentTitle("Xiaomi Air Remote")
+                .setContentTitle("Mi Remote")
                 .setContentText("خدمة Bluetooth HID نشطة")
                 .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
                 .setOngoing(true)

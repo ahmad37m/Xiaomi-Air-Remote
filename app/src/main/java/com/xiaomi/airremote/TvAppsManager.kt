@@ -25,7 +25,7 @@ class TvAppsManager(context: Context) {
     private val discovery = AdbMdnsDiscovery(appContext)
     private val keyProvider = FileKeyProvider(
         File(File(appContext.filesDir, "wireless_adb").apply { mkdirs() }, "adbkey"),
-        identityComment = "Xiaomi Air Remote"
+        identityComment = "Mi Remote"
     )
 
     private suspend fun connect(host: String) =

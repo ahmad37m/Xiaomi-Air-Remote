@@ -16,7 +16,7 @@ class WirelessAdbManager(context: Context) {
     private val appContext = context.applicationContext
     private val keyProvider = FileKeyProvider(
         File(File(appContext.filesDir, "wireless_adb").apply { mkdirs() }, "adbkey"),
-        identityComment = "Xiaomi Air Remote"
+        identityComment = "Mi Remote"
     )
     private val discovery = AdbMdnsDiscovery(appContext)
 
