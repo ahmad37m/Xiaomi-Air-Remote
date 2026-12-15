@@ -1,10 +1,12 @@
 package com.xiaomi.airremote
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothHidDevice
 import android.bluetooth.BluetoothProfile
 import android.content.ComponentName
 import android.content.Context
@@ -57,12 +59,15 @@ class MainActivity : Activity() {
 
     private var airMouseEnabled = false
     private var touchMode = true
+    private var shahidMode = false
+    private var switchingHidMode = false
 
     private lateinit var sensorManager: SensorManager
 
     private lateinit var status: TextView
     private lateinit var connectButton: TextView
     private lateinit var wifiButton: TextView
+    private lateinit var shahidButton: TextView
     private lateinit var airButton: TextView
     private lateinit var touchModeButton: TextView
     private lateinit var navModeButton: TextView
@@ -88,7 +93,7 @@ class MainActivity : Activity() {
     private lateinit var volumeBar: SeekBar
     private lateinit var airState: TextView
 
-    private var airSensitivity = 650f
+    private var airSensitivity = AirMouseSensitivity.DEFAULT
 
         private val airMouse by lazy {
         AirMouse(sensorManager) { dx, dy ->
@@ -121,37 +126,19 @@ class MainActivity : Activity() {
     private val mutedColor = Color.rgb(160, 174, 194)
     private val greenColor = Color.rgb(105, 210, 150)
 
-    private val descriptor = byteArrayOf(
-        0x05,0x01,0x09,0x02,0xA1.toByte(),0x01,
-        0x85.toByte(),0x01,0x09,0x01,0xA1.toByte(),0x00,
-        0x05,0x09,0x19,0x01,0x29,0x03,
-        0x15,0x00,0x25,0x01,0x95.toByte(),0x03,
-        0x75,0x01,0x81.toByte(),0x02,
-        0x95.toByte(),0x01,0x75,0x05,0x81.toByte(),0x01,
-        0x05,0x01,0x09,0x30,0x09,0x31,0x09,0x38,
-        0x15,0x81.toByte(),0x25,0x7F,0x75,0x08,
-        0x95.toByte(),0x03,0x81.toByte(),0x06,
-        0x05,0x0C,0x0A,0x38,0x02,
-        0x15,0x81.toByte(),0x25,0x7F,0x75,0x08,
-        0x95.toByte(),0x01,0x81.toByte(),0x06,
-        0xC0.toByte(),0xC0.toByte(),
+    private fun currentDescriptor(): ByteArray =
+        if (shahidMode) {
+            HidDescriptors.keyboardConsumerDescriptor()
+        } else {
+            HidDescriptors.fullDescriptor()
+        }
 
-        0x05,0x01,0x09,0x06,0xA1.toByte(),0x01,
-        0x85.toByte(),0x02,0x05,0x07,
-        0x19,0xE0.toByte(),0x29,0xE7.toByte(),
-        0x15,0x00,0x25,0x01,0x75,0x01,
-        0x95.toByte(),0x08,0x81.toByte(),0x02,
-        0x95.toByte(),0x01,0x75,0x08,0x81.toByte(),0x01,
-        0x95.toByte(),0x06,0x75,0x08,0x15,0x00,
-        0x25,0x65,0x05,0x07,0x19,0x00,0x29,0x65,
-        0x81.toByte(),0x00,0xC0.toByte(),
-
-        0x05,0x0C,0x09,0x01,0xA1.toByte(),0x01,
-        0x85.toByte(),0x03,0x15,0x00,0x26,
-        0xFF.toByte(),0x03,0x19,0x00,0x2A,
-        0xFF.toByte(),0x03,0x75,0x10,
-        0x95.toByte(),0x01,0x81.toByte(),0x00,0xC0.toByte(),
-    )
+    private fun currentSubclass(): Byte =
+        if (shahidMode) {
+            BluetoothHidDevice.SUBCLASS1_KEYBOARD
+        } else {
+            BluetoothHidDevice.SUBCLASS1_COMBO
+        }
 
     private val serviceConnection = object : ServiceConnection {
 
@@ -171,7 +158,13 @@ class MainActivity : Activity() {
                             status.text = "HID جاهز"
                             status.setTextColor(greenColor)
                             connectButton.text = "اختيار التلفزيون"
-                            if (hidService?.getConnectedDevice() == null) showBondedDevices()
+                            if (!switchingHidMode &&
+                                hidService?.getConnectedDevice() == null
+                            ) showBondedDevices()
+                        } else if (switchingHidMode) {
+                            status.text = "جارٍ تبديل الوضع وإعادة الاتصال..."
+                            status.setTextColor(accentColor)
+                            connectButton.text = "جارٍ الاتصال"
                         } else {
                             if (airMouseEnabled) toggleAirMouse()
                             host = null
@@ -190,6 +183,7 @@ class MainActivity : Activity() {
                     runOnUiThread {
                         when (state) {
                             BluetoothProfile.STATE_CONNECTED -> {
+                                switchingHidMode = false
                                 host = device
                                 status.text = "متصل بالتلفزيون"
                                 status.setTextColor(greenColor)
@@ -204,6 +198,11 @@ class MainActivity : Activity() {
                             }
 
                             BluetoothProfile.STATE_DISCONNECTED -> {
+                                if (switchingHidMode) {
+                                    // Expected while re-registering HID
+                                    // with the other descriptor.
+                                    return@runOnUiThread
+                                }
                                 if (host?.address == device.address) {
                                     releaseAllControls()
                                     host = null
@@ -219,6 +218,7 @@ class MainActivity : Activity() {
 
                 override fun onError(message: String) {
                     runOnUiThread {
+                        switchingHidMode = false
                         status.text = message
                         status.setTextColor(accentColor)
                         deviceChooserShown = false
@@ -243,10 +243,18 @@ class MainActivity : Activity() {
             }
 
             if (!registered) {
-                hidService?.startRegistration(descriptor)
+                hidService?.startRegistration(
+                    currentDescriptor(), currentSubclass(), !shahidMode
+                )
+            } else if (hidService?.isMouseEnabled() == shahidMode) {
+                // Service survived with the other mode's descriptor.
+                switchingHidMode = connected != null
+                hidService?.switchRegistration(
+                    currentDescriptor(), currentSubclass(), !shahidMode, connected
+                )
             } else {
                 status.text = "HID جاهز"
-                showBondedDevices()
+                if (connected == null) showBondedDevices()
             }
         }
 
@@ -265,6 +273,11 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         sensorManager =
             getSystemService(Context.SENSOR_SERVICE) as SensorManager
+        val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
+        shahidMode = prefs.getBoolean("shahid_mode", false)
+        airSensitivity = AirMouseSensitivity.clamp(
+            prefs.getFloat("air_sensitivity", AirMouseSensitivity.DEFAULT)
+        )
         loadSavedShortcuts()
         buildInterface()
         requestBluetoothPermissions()
@@ -394,6 +407,11 @@ class MainActivity : Activity() {
         }
         root.addView(wifiButton, LinearLayout.LayoutParams(-1, dp(40)).apply {
             topMargin = dp(3)
+            bottomMargin = dp(5)
+        })
+
+        shahidButton = makeButton("") { toggleShahidMode() }
+        root.addView(shahidButton, LinearLayout.LayoutParams(-1, dp(38)).apply {
             bottomMargin = dp(5)
         })
 
@@ -529,18 +547,24 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        sensitivityLabel = makeText("حساسية الحركة 650", 10f, mutedColor, true).apply {
+        sensitivityLabel = makeText("حساسية الحركة ${airSensitivity.toInt()}", 10f, mutedColor, true).apply {
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
         }
         sensitivityColumn.addView(sensitivityLabel)
         val sensitivity = SeekBar(this).apply {
-            max = 1000
-            progress = 500
+            max = AirMouseSensitivity.SLIDER_MAX
+            progress = AirMouseSensitivity.sensitivityToProgress(airSensitivity)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    airSensitivity = 150f + progress * 1.0f
+                    airSensitivity =
+                        AirMouseSensitivity.progressToSensitivity(progress)
                     airMouse.pixelsPerRadian = airSensitivity
                     sensitivityLabel.text = "حساسية الحركة ${airSensitivity.toInt()}"
+                    if (fromUser) {
+                        getSharedPreferences(
+                            "xiaomi_air_remote", Context.MODE_PRIVATE
+                        ).edit().putFloat("air_sensitivity", airSensitivity).apply()
+                    }
                 }
                 override fun onStartTrackingTouch(seekBar: SeekBar?) {}
                 override fun onStopTrackingTouch(seekBar: SeekBar?) {}
@@ -650,7 +674,59 @@ class MainActivity : Activity() {
             insets
         }
         root.requestApplyInsets()
-        setControlMode(true)
+        applyShahidModeUi()
+        setControlMode(!shahidMode)
+    }
+
+    private fun applyShahidModeUi() {
+        shahidButton.text = if (shahidMode) {
+            "وضع شاهد (بدون فأرة): مفعّل — اضغط للإيقاف"
+        } else {
+            "وضع شاهد (بدون فأرة): متوقف — اضغط للتفعيل"
+        }
+        shahidButton.background = shape(
+            if (shahidMode) Color.rgb(24, 84, 62) else Color.rgb(54, 44, 76),
+            14,
+            if (shahidMode) greenColor else Color.rgb(122, 102, 168)
+        )
+        shahidButton.setTextColor(whiteColor)
+        airButton.isEnabled = !shahidMode
+        airButton.alpha = if (shahidMode) 0.4f else 1f
+        touchModeButton.isEnabled = !shahidMode
+        touchModeButton.alpha = if (shahidMode) 0.4f else 1f
+        if (shahidMode) {
+            airState.text = "وضع شاهد: لوحة اللمس وAir Mouse معطّلة"
+            airState.setTextColor(accentColor)
+        } else if (!airMouseEnabled) {
+            airState.text = "Air Mouse متوقف"
+            airState.setTextColor(mutedColor)
+        }
+    }
+
+    private fun toggleShahidMode() {
+        shahidMode = !shahidMode
+        getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
+            .edit().putBoolean("shahid_mode", shahidMode).apply()
+        if (shahidMode && airMouseEnabled) toggleAirMouse()
+        applyShahidModeUi()
+        setControlMode(!shahidMode)
+        val device = host
+        switchingHidMode = device != null &&
+            hidService?.isConnected(device) == true
+        if (hidService != null) {
+            status.text = "جارٍ تبديل الوضع وإعادة الاتصال..."
+            status.setTextColor(accentColor)
+        }
+        hidService?.switchRegistration(
+            currentDescriptor(), currentSubclass(), !shahidMode, device
+        )
+        show(
+            if (shahidMode) {
+                "وضع شاهد مفعّل: أعد فتح شاهد بعد إعادة الاتصال"
+            } else {
+                "الوضع العادي: عادت الفأرة ولوحة اللمس"
+            }
+        )
     }
 
 
@@ -969,11 +1045,60 @@ class MainActivity : Activity() {
             return
         }
         val component = prefs.getString("tv_component_$packageName", null)
+        if (isShahidPackage(packageName)) {
+            AlertDialog.Builder(this)
+                .setTitle("تشغيل شاهد")
+                .setMessage(
+                    "قد تتحول شاشة شاهد إلى الأسود بسبب بقاء تصحيح Wi-Fi " +
+                        "(Wireless debugging) مفعّلاً على التلفزيون، وهو لازم " +
+                        "لاختصارات التطبيقات.\n\n" +
+                        "خيار «تشغيل ثم إيقاف تصحيح Wi-Fi» يشغّل شاهد ثم " +
+                        "يوقف تصحيح Wi-Fi وADB دون إيقاف خيارات المطوّر كلها. " +
+                        "بعدها لن تعمل الاختصارات حتى تعيد تفعيل تصحيح Wi-Fi " +
+                        "يدوياً من إعدادات التلفزيون.\n\n" +
+                        "فعّل أيضاً «وضع شاهد (بدون فأرة)» قبل فتح شاهد إن " +
+                        "استمر السواد."
+                )
+                .setPositiveButton("تشغيل ثم إيقاف تصحيح Wi-Fi") { _, _ ->
+                    launchTvAppInternal(
+                        hostAddress, packageName, component,
+                        disableWirelessDebuggingAfter = true
+                    )
+                }
+                .setNeutralButton("تشغيل عادي") { _, _ ->
+                    launchTvAppInternal(
+                        hostAddress, packageName, component,
+                        disableWirelessDebuggingAfter = false
+                    )
+                }
+                .setNegativeButton("إلغاء", null)
+                .show()
+            return
+        }
+        launchTvAppInternal(
+            hostAddress, packageName, component,
+            disableWirelessDebuggingAfter = false
+        )
+    }
+
+    private fun launchTvAppInternal(
+        hostAddress: String,
+        packageName: String,
+        component: String?,
+        disableWirelessDebuggingAfter: Boolean
+    ) {
         activityScope.launch {
             try {
                 withContext(Dispatchers.IO) {
                     TvAppsManager(this@MainActivity).launchApp(
-                        hostAddress, packageName, component
+                        hostAddress, packageName, component,
+                        disableWirelessDebuggingAfter
+                    )
+                }
+                if (disableWirelessDebuggingAfter) {
+                    show(
+                        "تم تشغيل شاهد وإيقاف تصحيح Wi-Fi. أعد تفعيله يدوياً " +
+                            "من التلفزيون لاستخدام الاختصارات لاحقاً"
                     )
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -984,7 +1109,8 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun setControlMode(useTouch: Boolean) {
+    private fun setControlMode(useTouchRequested: Boolean) {
+        val useTouch = useTouchRequested && !shahidMode
         touchMode = useTouch
 
         touchControlLayout.visibility =
@@ -1242,6 +1368,10 @@ class MainActivity : Activity() {
     }
 
     private fun toggleAirMouse() {
+        if (shahidMode && !airMouseEnabled) {
+            show("Air Mouse معطّل في وضع شاهد")
+            return
+        }
         if (!airMouseEnabled) {
             val device = host
             if (device == null || hidService?.isConnected(device) != true) {
@@ -1358,6 +1488,7 @@ class MainActivity : Activity() {
         }
     }
 
+    @SuppressLint("MissingPermission") // checked via hasBluetoothPermissions()
     private fun registerHid() {
         if (Build.VERSION.SDK_INT < 28) {
             show("يتطلب Android 9 أو أحدث")
@@ -1413,8 +1544,13 @@ class MainActivity : Activity() {
             show("تعذر بدء Bluetooth: ${e.message}")
         }
     }
+        @SuppressLint("MissingPermission") // checked below
         private fun showBondedDevices() {
         if (!registered || deviceChooserShown) return
+        if (!hasBluetoothPermissions()) {
+            requestBluetoothPermissions()
+            return
+        }
 
         try {
             val adapter = BluetoothAdapter.getDefaultAdapter()
@@ -1481,6 +1617,7 @@ class MainActivity : Activity() {
         wheel: Int,
         pan: Int = 0
     ) {
+        if (shahidMode) return
         val device = host ?: return
         if (hidService?.isConnected(device) != true) return
 
@@ -1584,6 +1721,7 @@ class MainActivity : Activity() {
         }
     }
 
+    @SuppressLint("MissingPermission") // name read is best-effort, guarded by try/catch
     private fun deviceName(device: BluetoothDevice): String {
         return try {
             device.name ?: "Bluetooth device"
@@ -1780,7 +1918,9 @@ class MainActivity : Activity() {
     private fun releaseAllControls() {
         val device = host ?: return
         if (hidService?.isConnected(device) != true) return
-        hidService?.sendReport(device, 1, byteArrayOf(0, 0, 0, 0, 0))
+        if (!shahidMode) {
+            hidService?.sendReport(device, 1, byteArrayOf(0, 0, 0, 0, 0))
+        }
         hidService?.sendReport(device, 2, ByteArray(8))
         hidService?.sendReport(device, 3, byteArrayOf(0, 0))
     }
