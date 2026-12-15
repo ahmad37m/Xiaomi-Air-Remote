@@ -9,20 +9,35 @@ object AdbCommands {
     fun needsUnicodePath(value: String): Boolean =
         value.any { it.code > 127 }
 
+    /** Broadcast the companion app listens to for clipboard text. */
+    const val COMPANION_CLIPBOARD_ACTION =
+        "com.xiaomi.airremote.companion.SET_CLIPBOARD"
+
+    const val PASTE_OK_MARKER = "MI_REMOTE_PASTED"
+    const val PASTE_FAILED_MARKER = "MI_REMOTE_CLIPBOARD_FAILED"
+
     /**
      * Arabic/Unicode cannot go through HID key usages or `input text`
-     * (ASCII only). Put the text on the TV clipboard, then paste.
-     * Tries, in order: ROM clipboard shell command, Clipper broadcast
-     * (if installed), then reports failure so the caller can fall back.
-     * The text travels base64-free but shell-quoted, so Arabic, spaces
-     * and quotes survive.
+     * (ASCII only), and modern Android has no shell clipboard command at
+     * all (`cmd clipboard` has no shell implementation), so the old
+     * clipboard command failed silently. The companion app on the TV is
+     * the clipboard bridge: this asks it (base64, so Arabic/spaces/quotes
+     * survive the shell) to set the clipboard, and only pastes
+     * (KEYCODE_PASTE 279) when the companion confirms with result=1.
+     * The output marker lets the caller verify instead of assuming.
      */
     fun unicodeTextCommand(value: String): String {
-        val quoted = shellQuote(value)
-        return "cmd clipboard set-primary-clip --text $quoted 2>/dev/null" +
-            " || am broadcast -a clipper.set -e text $quoted >/dev/null 2>&1" +
-            "; input keyevent 279"
+        val encoded = java.util.Base64.getEncoder()
+            .encodeToString(value.toByteArray(Charsets.UTF_8))
+        return "out=\$(am broadcast -a $COMPANION_CLIPBOARD_ACTION " +
+            "--es text_b64 $encoded 2>/dev/null); echo \"\$out\"; " +
+            "case \"\$out\" in *'result=1'*) input keyevent 279; " +
+            "echo $PASTE_OK_MARKER;; *) echo $PASTE_FAILED_MARKER;; esac"
     }
+
+    /** True only when the TV confirmed clipboard set + paste was sent. */
+    fun unicodePasteConfirmed(output: String): Boolean =
+        output.contains(PASTE_OK_MARKER)
 
     /** ASCII fallback through `input text` (%s encodes spaces). */
     fun asciiTextCommand(value: String): String {

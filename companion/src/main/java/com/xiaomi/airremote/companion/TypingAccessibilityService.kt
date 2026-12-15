@@ -70,6 +70,22 @@ class TypingAccessibilityService : AccessibilityService() {
         return focused.performAction(AccessibilityNodeInfo.ACTION_PASTE)
     }
 
+    /** Deletes [count] characters before the cursor, chat-style. */
+    fun deleteLastChars(count: Int): Boolean = runCatching {
+        val root = rootInActiveWindow ?: return@runCatching false
+        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            ?: findEditable(root) ?: return@runCatching false
+        val existing = focused.text?.toString().orEmpty()
+        if (existing.isEmpty()) return@runCatching true
+        val args = Bundle().apply {
+            putCharSequence(
+                AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                existing.dropLast(count.coerceAtLeast(1)),
+            )
+        }
+        focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+    }.getOrDefault(false)
+
     /** Navigation/media keys so the phone works without Bluetooth HID. */
     fun pressKey(name: String): Boolean = runCatching { pressKeyInternal(name) }.getOrDefault(false)
 

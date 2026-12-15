@@ -41,11 +41,15 @@ import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.widget.*
 
+import android.text.Editable
+import android.text.TextWatcher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
@@ -2143,35 +2147,255 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * Live typing, chat-style: every character typed on the phone is
+     * mirrored to the TV field immediately, backspace deletes one
+     * character at once (long-press repeats with acceleration, like a
+     * chat keyboard), and space/enter are instant. Diffs are queued and
+     * applied strictly in order; consecutive backspaces are coalesced
+     * so fast deletion never lags or desyncs.
+     */
     private fun showKeyboardDialog() {
         val input = EditText(this).apply {
-            hint = "اكتب بالعربية أو الإنجليزية"
-            setSingleLine(true)
+            hint = "اكتب هنا وسيظهر فوراً على الشاشة"
             textSize = 17f
+            maxLines = 3
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
         }
-
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("إرسال نص إلى التلفزيون")
-            .setView(input)
-            .setPositiveButton("إرسال", null)
-            .setNeutralButton("⌫ حذف حرف", null)
-            .setNegativeButton("إلغاء", null)
-            .create()
-
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-                .setOnClickListener {
-                    val value = input.text.toString()
-                    if (value.isNotEmpty()) {
-                        sendTextSmart(value)
-                        dialog.dismiss()
+        val queue = Channel<LiveTextDiff.Ops>(Channel.UNLIMITED)
+        var lastErrorAt = 0L
+        val worker = activityScope.launch {
+            for (first in queue) {
+                val batch = mutableListOf(first)
+                while (true) {
+                    val next = queue.tryReceive().getOrNull() ?: break
+                    batch += next
+                }
+                // Coalesce consecutive backspace-only ops (fast repeat).
+                val merged = mutableListOf<LiveTextDiff.Ops>()
+                for (ops in batch) {
+                    val last = merged.lastOrNull()
+                    if (last != null && last.insert.isEmpty() &&
+                        ops.insert.isEmpty()
+                    ) {
+                        merged[merged.lastIndex] = LiveTextDiff.Ops(
+                            last.backspaces + ops.backspaces, ""
+                        )
+                    } else {
+                        merged += ops
                     }
                 }
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
-                .setOnClickListener { sendKey(0x2A) }
+                for (ops in merged) {
+                    val error = sendLiveOps(ops)
+                    if (error != null &&
+                        System.currentTimeMillis() - lastErrorAt > 5_000
+                    ) {
+                        lastErrorAt = System.currentTimeMillis()
+                        show(error)
+                    }
+                }
+            }
         }
+        var lastText = ""
+        input.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(
+                s: CharSequence?, start: Int, count: Int, after: Int
+            ) = Unit
 
+            override fun onTextChanged(
+                s: CharSequence?, start: Int, before: Int, count: Int
+            ) = Unit
+
+            override fun afterTextChanged(s: Editable?) {
+                val current = s?.toString().orEmpty()
+                val ops = LiveTextDiff.diff(lastText, current)
+                lastText = current
+                if (!ops.isEmpty) queue.trySend(ops)
+            }
+        })
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("كتابة حية على التلفزيون")
+            .setMessage(
+                "كل حرف تكتبه يظهر فوراً على الشاشة، والحذف يمسح " +
+                    "حرفاً فوراً (اضغط مطوّلاً للتكرار السريع)."
+            )
+            .setView(input)
+            .setPositiveButton("تم", null)
+            .setNeutralButton("⌫ حذف", null)
+            .setNegativeButton("إغلاق", null)
+            .create()
+        dialog.setOnDismissListener {
+            queue.close()
+            worker.cancel()
+        }
+        dialog.setOnShowListener {
+            input.requestFocus()
+            val deleteButton =
+                dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
+            val handler = Handler(Looper.getMainLooper())
+            var repeatDelay = 400L
+            lateinit var repeater: Runnable
+            fun deleteOnce() {
+                val text = input.text.toString()
+                if (text.isNotEmpty()) {
+                    // Editing the phone field triggers the watcher, so
+                    // phone and TV stay in sync character by character.
+                    input.setText(text.dropLast(1))
+                    input.setSelection(input.text.length)
+                } else {
+                    queue.trySend(LiveTextDiff.Ops(1, ""))
+                }
+            }
+            repeater = Runnable {
+                deleteOnce()
+                repeatDelay = (repeatDelay * 0.75).toLong().coerceAtLeast(50)
+                handler.postDelayed(repeater, repeatDelay)
+            }
+            deleteButton.setOnTouchListener { _, event ->
+                when (event.action) {
+                    MotionEvent.ACTION_DOWN -> {
+                        repeatDelay = 400L
+                        deleteOnce()
+                        handler.postDelayed(repeater, 450)
+                        true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        handler.removeCallbacks(repeater)
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
         dialog.show()
+    }
+
+    /** Applies one live-typing op; returns an Arabic error or null. */
+    private suspend fun sendLiveOps(ops: LiveTextDiff.Ops): String? {
+        if (ops.backspaces > 0) {
+            when {
+                hidConnected() -> repeat(ops.backspaces) {
+                    sendKey(0x2A)
+                    delay(25)
+                }
+                companionTarget() != null -> {
+                    val (ok, msg) = companionCommandSuspend(
+                        CompanionClient.buildCommand(
+                            "key", text = "backspace",
+                            percent = ops.backspaces
+                        )
+                    )
+                    if (!ok) return "تعذر الحذف عبر المرافق: $msg"
+                }
+                adbHost() != null -> {
+                    val command = (1..ops.backspaces)
+                        .joinToString(";") { "input keyevent 67" }
+                    runCatching { adbShellSuspend(command) }
+                        .onFailure {
+                            return "تعذر الحذف عبر Wi-Fi: ${it.message}"
+                        }
+                }
+                else -> return "الحذف يحتاج اتصال بلوتوث أو مرافق أو Wi-Fi"
+            }
+        }
+        if (ops.insert.isEmpty()) return null
+        // Send runs of ASCII and Unicode separately, in order.
+        var index = 0
+        while (index < ops.insert.length) {
+            val unicode =
+                AdbCommands.needsUnicodePath(ops.insert[index].toString())
+            var end = index + 1
+            while (end < ops.insert.length &&
+                AdbCommands.needsUnicodePath(
+                    ops.insert[end].toString()
+                ) == unicode
+            ) end++
+            val chunk = ops.insert.substring(index, end)
+            val error = if (unicode) {
+                sendUnicodeText(chunk)
+            } else if (hidConnected()) {
+                sendText(chunk)
+                null
+            } else if (companionTarget() != null) {
+                val (ok, msg) = companionCommandSuspend(
+                    CompanionClient.buildCommand("type", text = chunk)
+                )
+                if (ok) null else "تعذر الإرسال عبر المرافق: $msg"
+            } else if (adbHost() != null) {
+                runCatching {
+                    adbShellSuspend(AdbCommands.asciiTextCommand(chunk))
+                }.exceptionOrNull()?.let { "تعذر الإرسال: ${it.message}" }
+            } else {
+                "الكتابة تحتاج اتصال بلوتوث أو مرافق أو Wi-Fi"
+            }
+            if (error != null) return error
+            index = end
+        }
+        return null
+    }
+
+    /**
+     * Arabic/Unicode insert with verification: companion accessibility
+     * first, then the ADB clipboard bridge through the companion app.
+     * Never claims success without confirmation; explains activation
+     * when the companion is missing or its accessibility is off.
+     */
+    private suspend fun sendUnicodeText(value: String): String? {
+        if (companionTarget() != null) {
+            val (ok, msg) = companionCommandSuspend(
+                CompanionClient.buildCommand("type", text = value)
+            )
+            if (ok) return null
+            // Fall through to the ADB bridge; keep the reason.
+            if (adbHost() == null) {
+                return "تعذر كتابة العربية عبر المرافق: $msg. فعّل خدمة " +
+                    "إمكانية الوصول «Mi Remote Companion» من إعدادات " +
+                    "الشاشة، وتأكد أن حقل الكتابة مركّز على الشاشة."
+            }
+        }
+        if (adbHost() != null) {
+            val output = runCatching {
+                adbShellSuspend(AdbCommands.unicodeTextCommand(value))
+            }.getOrElse {
+                return "تعذر كتابة العربية عبر Wi-Fi: ${it.message}"
+            }
+            if (AdbCommands.unicodePasteConfirmed(output)) return null
+            return "لم يؤكد التلفزيون لصق النص العربي. كتابة العربية " +
+                "تحتاج تطبيق Mi Remote Companion مثبّتاً على الشاشة " +
+                "وخدمة إمكانية الوصول مفعّلة فيه؛ افتح المرافق على " +
+                "الشاشة وفعّلها ثم أعد المحاولة، وتأكد أن حقل البحث " +
+                "مركّز قبل الكتابة."
+        }
+        return "كتابة العربية تحتاج التطبيق المرافق مفعّلاً على الشاشة " +
+            "أو إقران Wi-Fi؛ لوحة مفاتيح البلوتوث لا تدعم الحروف العربية."
+    }
+
+    private suspend fun companionCommandSuspend(
+        body: String
+    ): Pair<Boolean, String> {
+        val target = companionTarget()
+            ?: return false to "المرافق غير مضبوط"
+        return try {
+            val response = withContext(Dispatchers.IO) {
+                CompanionClient.command(target.first, target.second, body)
+            }
+            CompanionClient.isOk(response) to
+                (CompanionClient.errorOf(response) ?: response)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            false to (error.message ?: "تعذر الاتصال بالمرافق")
+        }
+    }
+
+    private suspend fun adbShellSuspend(command: String): String {
+        val host = adbHost()
+            ?: throw IllegalStateException("ADB غير مقترن")
+        return withContext(Dispatchers.IO) {
+            TvAppsManager(this@MainActivity).shellCommand(host, command)
+        }
     }
 
         private fun hasBluetoothPermissions(): Boolean {
@@ -2656,33 +2880,11 @@ class MainActivity : Activity() {
             sendText(value)
             return
         }
-        if (companionTarget() != null) {
-            show("جارٍ إرسال النص العربي عبر المرافق...")
-            companionCommand(
-                CompanionClient.buildCommand("type", text = value)
-            ) { ok, msg ->
-                show(if (ok) "تم إرسال النص إلى التلفزيون" else "تعذر: $msg")
-            }
-            return
-        }
-        if (adbHost() == null) {
-            showWifiSetupNeededDialog(
-                "كتابة العربية تحتاج التطبيق المرافق على الشاشة أو إقران " +
-                    "Wi-Fi (ADB)؛ لوحة مفاتيح HID لا تدعم الحروف العربية."
-            )
-            return
-        }
         show("جارٍ إرسال النص العربي إلى التلفزيون...")
-        adbShell(
-            AdbCommands.unicodeTextCommand(value),
-            onDone = { show("تم إرسال النص إلى التلفزيون") },
-            onError = { error ->
-                show(
-                    "تعذر إرسال النص العربي: " +
-                        (error.message ?: "خطأ غير معروف")
-                )
-            }
-        )
+        activityScope.launch {
+            val error = sendUnicodeText(value)
+            show(error ?: "تم إرسال النص إلى التلفزيون")
+        }
     }
 
     private fun sendText(value: String) {

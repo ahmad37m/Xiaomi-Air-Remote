@@ -128,6 +128,16 @@ class AtvRemoteProtocolTest {
     }
 
     @Test
+    fun friendlyPairingErrorHidesSslAddressAndNamesStage() {
+        val message = AtvRemoteProtocol.friendlyPairingError(
+            "طلب الإقران", "Read error ssl=0xb4000074fa0f3898"
+        )
+        assertTrue(message.contains("طلب الإقران"))
+        assertTrue(!message.contains("ssl="))
+        assertTrue(!message.contains("0xb400"))
+    }
+
+    @Test
     fun requestedFeaturesIncludeVoice() {
         assertTrue(
             AtvRemoteProtocol.REQUESTED_FEATURES and
