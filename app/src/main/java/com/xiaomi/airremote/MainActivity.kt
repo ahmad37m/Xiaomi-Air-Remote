@@ -868,23 +868,53 @@ class MainActivity : Activity() {
             setPadding(dp(6), dp(6), dp(6), dp(6))
             elevation = dp(5).toFloat()
         }
-        holdConsumerButton(bottomBar, "⌂\nالرئيسية", 0x0223)
-        val backItem = makeButton("‹\nرجوع") { sendConsumer(0x0224) }.apply { textSize = 11f }
-        bottomBar.addView(backItem, LinearLayout.LayoutParams(0, -1, 1f).apply {
-            setMargins(dp(2), 0, dp(2), 0)
-        })
-        val appsItem = makeButton("▦\nAPPS") { openTvAppsDrawer() }.apply { textSize = 11f }
-        bottomBar.addView(appsItem, LinearLayout.LayoutParams(0, -1, 1f).apply {
-            setMargins(dp(2), 0, dp(2), 0)
-        })
-        val menuItem = makeButton("☰\nالقائمة") { sendConsumer(0x0040) }.apply { textSize = 11f }
-        bottomBar.addView(menuItem, LinearLayout.LayoutParams(0, -1, 1f).apply {
-            setMargins(dp(2), 0, dp(2), 0)
-        })
-        val keyboardItem = makeButton("⌨\nكتابة") { showKeyboardDialog() }.apply { textSize = 11f }
-        bottomBar.addView(keyboardItem, LinearLayout.LayoutParams(0, -1, 1f).apply {
-            setMargins(dp(2), 0, dp(2), 0)
-        })
+        // Four equal actions (Menu removed by Ahmad's choice), reorderable
+        // by long-press + clear drag; order persists across restarts.
+        val bottomItems = linkedMapOf<String, TextView>()
+        val homeHolder = LinearLayout(this)
+        val homeItem = holdConsumerButton(homeHolder, "⌂\nالرئيسية", 0x0223)
+        bottomItems["home"] = homeItem
+        bottomItems["back"] = makeButton("‹\nرجوع") {
+            sendConsumer(0x0224)
+        }.apply { textSize = 11f }
+        bottomItems["apps"] = makeButton("▦\nAPPS") {
+            openTvAppsDrawer()
+        }.apply { textSize = 11f }
+        bottomItems["keyboard"] = makeButton("⌨\nكتابة") {
+            showKeyboardDialog()
+        }.apply { textSize = 11f }
+        val bottomPrefs = getSharedPreferences(
+            "xiaomi_air_remote", Context.MODE_PRIVATE
+        )
+        val savedOrder = bottomPrefs.getString("bottom_bar_order", null)
+            ?.split(",")?.filter { it in bottomItems }
+            ?.takeIf { it.size == bottomItems.size }
+            ?: bottomItems.keys.toList()
+        val bottomOrder = savedOrder.toMutableList()
+        fun renderBottomBar() {
+            bottomBar.removeAllViews()
+            for (id in bottomOrder) {
+                val item = bottomItems.getValue(id)
+                (item.parent as? android.view.ViewGroup)?.removeView(item)
+                item.includeFontPadding = true
+                item.gravity = Gravity.CENTER
+                bottomBar.addView(
+                    item,
+                    LinearLayout.LayoutParams(0, -1, 1f).apply {
+                        setMargins(dp(2), 0, dp(2), 0)
+                    }
+                )
+            }
+        }
+        renderBottomBar()
+        for ((id, item) in bottomItems) {
+            attachBottomDrag(bottomBar, item, id, bottomOrder) {
+                bottomPrefs.edit()
+                    .putString("bottom_bar_order", bottomOrder.joinToString(","))
+                    .apply()
+                renderBottomBar()
+            }
+        }
         root.addView(bottomBar, LinearLayout.LayoutParams(-1, dp(66)))
 
         val frame = android.widget.FrameLayout(this).apply {
@@ -2422,7 +2452,7 @@ class MainActivity : Activity() {
         button.isLongClickable = false
         val handler = Handler(Looper.getMainLooper())
         var longPressFeedback: Runnable? = null
-        button.setOnTouchListener { view, event ->
+        val holdTouch = View.OnTouchListener { view, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     sendConsumerDown(usage)
@@ -2451,8 +2481,92 @@ class MainActivity : Activity() {
             }
             true
         }
+        button.tag = holdTouch
+        button.setOnTouchListener(holdTouch)
 
         return button
+    }
+
+    /**
+     * Long-press + clear horizontal drag reorders a bottom-bar item.
+     * Home is protected: a stationary long-press stays sent to the TV
+     * as a long-press; dragging only starts after the long-press
+     * timeout AND a clear movement, with haptic + visual signal, and
+     * the consumer press is released before reordering begins.
+     */
+    private fun attachBottomDrag(
+        bar: LinearLayout,
+        item: TextView,
+        id: String,
+        order: MutableList<String>,
+        onReordered: () -> Unit
+    ) {
+        val previousTouch = item.tag as? View.OnTouchListener
+        var downX = 0f
+        var downTime = 0L
+        var dragging = false
+        item.setOnTouchListener { view, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.rawX
+                    downTime = event.eventTime
+                    dragging = false
+                    previousTouch?.onTouch(view, event)
+                    false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val heldLongEnough =
+                        event.eventTime - downTime >=
+                            ViewConfiguration.getLongPressTimeout()
+                    val movedClearly =
+                        kotlin.math.abs(event.rawX - downX) > dp(28)
+                    if (!dragging && heldLongEnough && movedClearly) {
+                        dragging = true
+                        if (id == "home") sendConsumerUp()
+                        view.performHapticFeedback(
+                            HapticFeedbackConstants.LONG_PRESS
+                        )
+                        item.background =
+                            shape(accentColor, 18, accentColor)
+                        item.setTextColor(Color.rgb(24, 20, 10))
+                        show("اسحب لترتيب الزر ثم اتركه")
+                    }
+                    if (dragging) {
+                        val slotWidth = bar.width / order.size.coerceAtLeast(1)
+                        if (slotWidth > 0) {
+                            val target = ((event.rawX - bar.left) / slotWidth)
+                                .toInt().coerceIn(0, order.lastIndex)
+                            val current = order.indexOf(id)
+                            if (target != current) {
+                                order.removeAt(current)
+                                order.add(target, id)
+                                onReordered()
+                            }
+                        }
+                        true
+                    } else {
+                        previousTouch?.onTouch(view, event)
+                        false
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (dragging) {
+                        dragging = false
+                        item.background = shape(buttonColor, 18, goldStroke())
+                        item.setTextColor(whiteColor)
+                        onReordered()
+                        true
+                    } else {
+                        previousTouch?.onTouch(view, event)
+                        false
+                    }
+                }
+                else -> {
+                    previousTouch?.onTouch(view, event)
+                    false
+                }
+            }
+        }
     }
 
     private fun sendKeyDown(code: Int) {
