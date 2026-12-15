@@ -401,8 +401,9 @@ class MainActivity : Activity() {
         titleColumn.addView(status)
         header.addView(titleColumn, LinearLayout.LayoutParams(0, dp(40), 1f))
 
-        val powerButton = makeButton("⏻") { sendConsumer(0x0030) }.apply {
-            textSize = 17f
+        val powerButton = makeButton("") { sendConsumer(0x0030) }.apply {
+            setCompoundDrawablesWithIntrinsicBounds(powerIconDrawable(), null, null, null)
+            contentDescription = "طاقة"
             background = shape(Color.rgb(30, 30, 34), 16, goldStroke())
             setTextColor(accentColor)
             setOnLongClickListener {
@@ -413,8 +414,9 @@ class MainActivity : Activity() {
         header.addView(powerButton, LinearLayout.LayoutParams(dp(42), dp(38)).apply {
             setMargins(0, 0, dp(6), 0)
         })
-        val assistantButton = makeButton("🎙") {}.apply {
-            textSize = 15f
+        val assistantButton = makeButton("") {}.apply {
+            setCompoundDrawablesWithIntrinsicBounds(assistantIconDrawable(), null, null, null)
+            contentDescription = "مساعد Google"
             background = shape(Color.rgb(30, 30, 34), 16, goldStroke())
             setTextColor(accentColor)
             // Tap opens the assistant UI; press-and-hold is push-to-talk:
@@ -2117,6 +2119,85 @@ class MainActivity : Activity() {
                 refreshModeSwitch()
             }
         }
+    }
+
+
+    /** Power symbol drawn like the original remote: broken circle + stem. */
+    private fun powerIconDrawable(): BitmapDrawable {
+        val size = dp(26)
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = accentColor
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = dp(3).toFloat()
+            strokeCap = android.graphics.Paint.Cap.ROUND
+        }
+        val inset = dp(4).toFloat()
+        canvas.drawArc(
+            android.graphics.RectF(inset, inset, size - inset, size - inset),
+            -55f, 290f, false, paint
+        )
+        canvas.drawLine(
+            size / 2f, dp(2).toFloat(), size / 2f, size * 0.45f, paint
+        )
+        return BitmapDrawable(resources, bitmap)
+    }
+
+    /**
+     * Google Assistant microphone in Google's four colors, close to the
+     * original Xiaomi remote button: colored mic capsule, arc and stand.
+     */
+    private fun assistantIconDrawable(): BitmapDrawable {
+        val size = dp(26)
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val cx = size / 2f
+        fun paint(color: Int, style: android.graphics.Paint.Style) =
+            android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                this.color = color
+                this.style = style
+                strokeWidth = dp(2).toFloat()
+                strokeCap = android.graphics.Paint.Cap.ROUND
+            }
+        // Mic capsule split into Google-colored segments.
+        val micW = dp(8).toFloat()
+        val micTop = dp(2).toFloat()
+        val micBottom = size * 0.58f
+        val segment = (micBottom - micTop) / 4f
+        val colors = listOf(
+            Color.rgb(66, 133, 244),   // blue
+            Color.rgb(234, 67, 53),    // red
+            Color.rgb(251, 188, 5),    // yellow
+            Color.rgb(52, 168, 83)     // green
+        )
+        colors.forEachIndexed { i, color ->
+            canvas.drawRoundRect(
+                android.graphics.RectF(
+                    cx - micW / 2, micTop + i * segment,
+                    cx + micW / 2, micTop + (i + 1) * segment
+                ),
+                micW / 2, micW / 2,
+                paint(color, android.graphics.Paint.Style.FILL)
+            )
+        }
+        // Cradle arc + stand in white/gold like the physical button.
+        canvas.drawArc(
+            android.graphics.RectF(
+                cx - dp(8), size * 0.28f, cx + dp(8), size * 0.78f
+            ),
+            15f, 150f, false,
+            paint(whiteColor, android.graphics.Paint.Style.STROKE)
+        )
+        canvas.drawLine(
+            cx, size * 0.78f, cx, size * 0.92f,
+            paint(whiteColor, android.graphics.Paint.Style.STROKE)
+        )
+        canvas.drawLine(
+            cx - dp(5), size * 0.92f, cx + dp(5), size * 0.92f,
+            paint(whiteColor, android.graphics.Paint.Style.STROKE)
+        )
+        return BitmapDrawable(resources, bitmap)
     }
 
     /**
