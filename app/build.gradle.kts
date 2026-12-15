@@ -55,6 +55,8 @@ dependencies {
 // The Muse GitHub App cannot update .github/workflows/build.yml (no
 // workflows permission), so gate the CI assembleDebug step on unit tests
 // and lint until the workflow gains explicit test/lint steps.
-tasks.named("assembleDebug") {
-    dependsOn("testDebugUnitTest")
+tasks.configureEach {
+    if (name == "assembleDebug") {
+        dependsOn("testDebugUnitTest", "lintDebug")
+    }
 }
