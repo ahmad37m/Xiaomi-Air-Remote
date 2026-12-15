@@ -1061,6 +1061,18 @@ class MainActivity : Activity() {
             bottomMargin = dp(12)
         })
 
+        val maintenanceButton = makeButton("صيانة الشاشة: تطبيقات الخلفية وتنظيف الكاش") {
+            dialog.dismiss()
+            showMaintenanceDialog()
+        }.apply {
+            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
+            setTextColor(accentColor)
+            includeFontPadding = true
+        }
+        form.addView(maintenanceButton, LinearLayout.LayoutParams(-1, dp(52)).apply {
+            bottomMargin = dp(12)
+        })
+
         val sensitivityLabel = makeText(
             "حساسية Air Mouse: ${airSensitivity.toInt()}", 13f, mutedColor, true
         ).apply { gravity = Gravity.CENTER_VERTICAL or Gravity.START }
@@ -2993,6 +3005,172 @@ class MainActivity : Activity() {
                 .show()
         }
     }
+
+    /**
+     * TV maintenance over ADB: background apps with per-app force-stop
+     * (Arabic confirmation first; system apps, the companion itself and
+     * the foreground app are excluded) and cache trim only -- never app
+     * data deletion -- with free space before/after.
+     */
+    private fun showMaintenanceDialog() {
+        val host = adbHost()
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(12))
+        }
+        val status = makeText(
+            if (host == null) {
+                "اقترن Wi-Fi بالشاشة أولاً من الإعدادات لصيانة الشاشة."
+            } else {
+                "جارٍ قراءة التطبيقات العاملة في الخلفية…"
+            },
+            13f, mutedColor, true
+        ).apply {
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            includeFontPadding = true
+        }
+        form.addView(status, LinearLayout.LayoutParams(-1, -2).apply {
+            bottomMargin = dp(10)
+        })
+        val appsColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        form.addView(appsColumn)
+        lateinit var dialog: AlertDialog
+        val trimButton = makeButton("🧹  تنظيف الذاكرة المؤقتة (كاش فقط)") {
+            if (host == null) return@makeButton
+            trimButton.isEnabled = false
+            status.text = "جارٍ تنظيف الكاش…"
+            activityScope.launch {
+                try {
+                    val before = freeSpaceMb()
+                    adbShellSuspend("pm trim-caches 999999999999")
+                    val after = freeSpaceMb()
+                    status.text = if (before != null && after != null) {
+                        "نُظّف الكاش ✅ المساحة المتاحة: " +
+                            "${before / 1024}GB ← ${after / 1024}GB " +
+                            "(دون حذف أي بيانات تطبيقات)"
+                    } else {
+                        "نُظّف الكاش ✅ دون حذف أي بيانات تطبيقات"
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    status.text = "تعذر تنظيف الكاش: ${error.message}"
+                } finally {
+                    trimButton.isEnabled = true
+                }
+            }
+        }.apply {
+            background = shape(accentColor, 16, Color.rgb(240, 214, 130))
+            setTextColor(Color.rgb(24, 20, 8))
+            includeFontPadding = true
+        }
+        form.addView(trimButton, LinearLayout.LayoutParams(-1, dp(52)).apply {
+            topMargin = dp(10)
+        })
+        val closeButton = makeButton("إغلاق") { dialog.dismiss() }.apply {
+            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
+            includeFontPadding = true
+        }
+        form.addView(closeButton, LinearLayout.LayoutParams(-1, dp(46)).apply {
+            topMargin = dp(10)
+        })
+        val scroll = ScrollView(this).apply { addView(form) }
+        dialog = themedBuilder()
+            .setTitle("صيانة الشاشة")
+            .setView(scroll)
+            .create()
+        dialog.show()
+        if (host == null) return
+        activityScope.launch {
+            try {
+                val foreground = CompanionClient.stringField(
+                    lastSystemState, "foreground"
+                )
+                val thirdParty = adbShellSuspend(
+                    "cmd package list packages -3"
+                ).lines().mapNotNull {
+                    it.trim().removePrefix("package:").ifBlank { null }
+                }.toSet()
+                val running = adbShellSuspend("ps -A -o NAME")
+                    .lines().map { it.trim().substringBefore(':') }
+                    .filter { it in thirdParty }
+                    .distinct()
+                    .filter {
+                        it != TvAppsManager.COMPANION_PACKAGE &&
+                            it != foreground
+                    }
+                    .sorted()
+                if (running.isEmpty()) {
+                    status.text = "لا تطبيقات تعمل في الخلفية الآن ✅"
+                } else {
+                    status.text = "تطبيقات تعمل في الخلفية (${running.size}) — " +
+                        "اضغط أي تطبيق لإيقافه بعد التأكيد:"
+                    for (pkg in running) {
+                        val label = knownAppLabel(pkg)
+                        val row = makeButton("⏹  $label") {
+                            themedBuilder()
+                                .setTitle("إيقاف $label؟")
+                                .setMessage(
+                                    "سيُوقف التطبيق العامل في الخلفية " +
+                                        "($pkg) دون حذف بياناته."
+                                )
+                                .setPositiveButton("إيقاف") { _, _ ->
+                                    activityScope.launch {
+                                        runCatching {
+                                            adbShellSuspend(
+                                                "am force-stop $pkg"
+                                            )
+                                        }.onSuccess {
+                                            row.visibility = View.GONE
+                                            show("أُوقف $label ✅")
+                                        }.onFailure {
+                                            show("تعذر إيقاف $label: ${it.message}")
+                                        }
+                                    }
+                                }
+                                .setNegativeButton("إلغاء", null)
+                                .show()
+                        }.apply {
+                            background = shape(
+                                Color.rgb(42, 42, 48), 16, goldStroke()
+                            )
+                            setTextColor(whiteColor)
+                            includeFontPadding = true
+                            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                            setPadding(dp(14), dp(6), dp(14), dp(6))
+                        }
+                        appsColumn.addView(
+                            row,
+                            LinearLayout.LayoutParams(-1, dp(50)).apply {
+                                bottomMargin = dp(8)
+                            }
+                        )
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                status.text = "تعذر قراءة تطبيقات الخلفية: ${error.message}"
+            }
+        }
+    }
+
+    private fun knownAppLabel(pkg: String): String = when {
+        pkg.contains("netflix", true) -> "Netflix"
+        pkg.contains("shahid", true) -> "MBC Shahid"
+        pkg.contains("youtube", true) -> "YouTube"
+        pkg.contains("stc", true) -> "STC TV"
+        else -> pkg
+    }
+
+    private suspend fun freeSpaceMb(): Long? = runCatching {
+        val out = adbShellSuspend("df -k /data | tail -1")
+        val cols = out.trim().split(Regex("\\s+"))
+        cols.getOrNull(3)?.toLongOrNull()?.div(1024)
+    }.getOrNull()
 
     private suspend fun companionCommandSuspend(
         body: String
