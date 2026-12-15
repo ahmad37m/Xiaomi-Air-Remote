@@ -13,6 +13,15 @@ object AdbCommands {
     const val COMPANION_CLIPBOARD_ACTION =
         "com.xiaomi.airremote.companion.SET_CLIPBOARD"
 
+    /**
+     * Explicit receiver component. An implicit broadcast with a custom
+     * action is never delivered to a manifest receiver on Android 8+
+     * (implicit-broadcast ban), which is why the clipboard bridge
+     * silently never confirmed on the TV.
+     */
+    const val COMPANION_CLIPBOARD_COMPONENT =
+        "com.xiaomi.airremote.companion/.ClipboardReceiver"
+
     const val PASTE_OK_MARKER = "MI_REMOTE_PASTED"
     const val PASTE_FAILED_MARKER = "MI_REMOTE_CLIPBOARD_FAILED"
 
@@ -29,7 +38,8 @@ object AdbCommands {
     fun unicodeTextCommand(value: String): String {
         val encoded = java.util.Base64.getEncoder()
             .encodeToString(value.toByteArray(Charsets.UTF_8))
-        return "out=\$(am broadcast -a $COMPANION_CLIPBOARD_ACTION " +
+        return "out=\$(am broadcast -n $COMPANION_CLIPBOARD_COMPONENT " +
+            "-a $COMPANION_CLIPBOARD_ACTION " +
             "--es text_b64 $encoded 2>/dev/null); echo \"\$out\"; " +
             "case \"\$out\" in *'result=1'*) input keyevent 279; " +
             "echo $PASTE_OK_MARKER;; *) echo $PASTE_FAILED_MARKER;; esac"

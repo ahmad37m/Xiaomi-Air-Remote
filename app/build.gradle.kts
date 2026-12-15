@@ -60,3 +60,21 @@ tasks.configureEach {
         dependsOn("testDebugUnitTest", "lintDebug")
     }
 }
+
+// Embed the companion APK inside the phone app so Ahmad can install it
+// on the TV with one tap over the existing Wireless ADB connection,
+// instead of transferring a file to the TV and fighting Play Protect.
+val companionApkDir = layout.buildDirectory.dir("generated/companionApk")
+val copyCompanionApk = tasks.register<Copy>("copyCompanionApk") {
+    dependsOn(":companion:assembleDebug")
+    from(
+        project(":companion").layout.buildDirectory
+            .file("outputs/apk/debug/companion-debug.apk")
+    )
+    into(companionApkDir)
+    rename { "companion.apk" }
+}
+android.sourceSets.getByName("main").assets.srcDir(companionApkDir)
+tasks.configureEach {
+    if (name == "preBuild") dependsOn(copyCompanionApk)
+}

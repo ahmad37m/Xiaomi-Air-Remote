@@ -23,6 +23,9 @@ class AdbCommandsTest {
         // clipboard command exists), base64-encoded, and paste only
         // happens on confirmed result=1.
         assertTrue(command.contains(AdbCommands.COMPANION_CLIPBOARD_ACTION))
+        // Explicit component: implicit broadcasts never reach manifest
+        // receivers on Android 8+.
+        assertTrue(command.contains("-n " + AdbCommands.COMPANION_CLIPBOARD_COMPONENT))
         assertTrue(command.contains("result=1"))
         assertTrue(!command.contains("cmd clipboard"))
         val encoded = java.util.Base64.getEncoder()

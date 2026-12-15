@@ -184,6 +184,89 @@ class TvAppsManager(context: Context) {
             }
         }
 
+    enum class CompanionState { NOT_INSTALLED, INSTALLED_DISABLED, ENABLED, UNKNOWN }
+
+    /**
+     * Companion state on the TV: installed? accessibility service on?
+     * Read over ADB so the phone can show the real state instead of
+     * failing vaguely when Arabic/scroll/click need the companion.
+     */
+    suspend fun companionState(host: String): CompanionState =
+        withContext(Dispatchers.IO) {
+            connect(host).use { client ->
+                val path = runCatching {
+                    client.shell("pm path $COMPANION_PACKAGE")
+                }.getOrNull()
+                val installed = path?.stdoutText?.lineSequence()
+                    ?.any { it.trim().startsWith("package:") } == true
+                if (!installed) return@use CompanionState.NOT_INSTALLED
+                val services = runCatching {
+                    client.shell(
+                        "settings get secure enabled_accessibility_services"
+                    ).stdoutText
+                }.getOrDefault("")
+                if (services.contains(COMPANION_PACKAGE)) {
+                    CompanionState.ENABLED
+                } else {
+                    CompanionState.INSTALLED_DISABLED
+                }
+            }
+        }
+
+    /**
+     * Installs the companion APK embedded in this app onto the TV over
+     * the existing Wireless ADB connection (push + pm install). ADB
+     * installs bypass the Play Protect sideload block Ahmad hit when
+     * installing manually on the TV. Returns the pm output.
+     */
+    suspend fun installCompanion(
+        host: String,
+        apk: java.io.InputStream
+    ): String = withContext(Dispatchers.IO) {
+        connect(host).use { client ->
+            val remote = "/data/local/tmp/mi-remote-companion.apk"
+            apk.use { input -> client.sync.push(input, remote) }
+            val result = client.shell(
+                "pm install -r -g $remote; echo EXIT:\$?; rm -f $remote"
+            )
+            val out = (result.stdoutText + "\n" + result.stderrText).trim()
+            if (!out.contains("Success")) {
+                throw IllegalStateException(
+                    "رفضت الشاشة تثبيت المرافق: " +
+                        out.lineSequence().lastOrNull { it.isNotBlank() }
+                            .orEmpty()
+                )
+            }
+            // Open it once so Ahmad sees the address/token and the
+            // accessibility activation button on the TV.
+            runCatching {
+                client.shell(
+                    "am start -n $COMPANION_PACKAGE/.MainActivity"
+                )
+            }
+            out
+        }
+    }
+
+    /**
+     * Reads the companion pairing token over ADB (debug build, so
+     * run-as works) so the phone can configure itself after install
+     * instead of Ahmad copying address + code by hand.
+     */
+    suspend fun companionToken(host: String): String? =
+        withContext(Dispatchers.IO) {
+            connect(host).use { client ->
+                val out = runCatching {
+                    client.shell(
+                        "run-as $COMPANION_PACKAGE " +
+                            "cat shared_prefs/companion.xml"
+                    ).stdoutText
+                }.getOrDefault("")
+                Regex("name=\"token\">([^<]+)<").find(out)
+                    ?.groupValues?.get(1)?.trim()?.ifBlank { null }
+            }
+        }
+
     /** Runs one shell command over the paired Wireless ADB connection. */
     suspend fun shellCommand(host: String, command: String): String =
         withContext(Dispatchers.IO) {
@@ -220,5 +303,9 @@ class TvAppsManager(context: Context) {
             }
         }
         return false
+    }
+
+    companion object {
+        const val COMPANION_PACKAGE = "com.xiaomi.airremote.companion"
     }
 }
