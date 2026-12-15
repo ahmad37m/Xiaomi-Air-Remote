@@ -1126,19 +1126,27 @@ class MainActivity : Activity() {
 
     private fun showAddTvAppsDialog() {
         val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
-        if (!prefs.getBoolean("wifi_adb_paired", false) ||
-            prefs.getString("wifi_host", null).isNullOrBlank()
+        // Deleted defaults can always be re-added, even before an ADB
+        // sync discovers the TV's apps.
+        val missingDefaults = KnownTvApps.defaults
+            .filter { FavoritesLogic.add(shortcutPackages, it.packageName) != null }
+            .map { TvAppEntry(it.packageName, it.label, shortcutIconFile(it.packageName)) }
+        if (missingDefaults.isEmpty() && availableTvApps.isEmpty() &&
+            (!prefs.getBoolean("wifi_adb_paired", false) ||
+                prefs.getString("wifi_host", null).isNullOrBlank())
         ) {
             showWifiSetupNeededDialog(
                 "إضافة تطبيقات الشاشة للمفضلة تحتاج اكتشافها عبر Wireless ADB أولاً."
             )
             return
         }
-        if (availableTvApps.isEmpty()) {
+        if (availableTvApps.isEmpty() && missingDefaults.isEmpty()) {
             loadAvailableTvApps { showAddTvAppsDialog() }
             return
         }
-        val remaining = availableTvApps.filterNot {
+        val remaining = (missingDefaults + availableTvApps).distinctBy {
+            KnownTvApps.byPackage(it.packageName)?.packageName ?: it.packageName
+        }.filterNot {
             FavoritesLogic.add(shortcutPackages, it.packageName) == null
         }
         if (remaining.isEmpty()) {
