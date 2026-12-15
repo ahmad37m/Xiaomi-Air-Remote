@@ -74,6 +74,8 @@ class MainActivity : Activity() {
     private lateinit var modeAirButton: TextView
     private lateinit var airSensitivityRow: LinearLayout
     private lateinit var airSensitivityLabel: TextView
+    private lateinit var airControlsRow: LinearLayout
+    private var mouseButtonsHeld = 0
 
     private lateinit var controlArea: FrameLayout
     private lateinit var touchPad: TextView
@@ -98,7 +100,7 @@ class MainActivity : Activity() {
 
         private val airMouse by lazy {
         AirMouse(sensorManager) { dx, dy ->
-            sendMouse(dx, dy, 0, 0)
+            sendMouse(dx, dy, mouseButtonsHeld, 0)
         }.also {
             it.pixelsPerRadian = airSensitivity
         }
@@ -380,17 +382,35 @@ class MainActivity : Activity() {
         titleColumn.addView(makeText("Mi Remote", 17f, whiteColor, true).apply {
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
         })
-        titleColumn.addView(makeText("ريموت التلفزيون", 9f, mutedColor, true).apply {
+        status = makeText("غير متصل", 9f, mutedColor, true).apply {
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
-        })
+        }
+        titleColumn.addView(status)
         header.addView(titleColumn, LinearLayout.LayoutParams(0, dp(40), 1f))
 
-        status = makeText("غير متصل", 10f, mutedColor, true).apply {
-            background = shape(Color.rgb(30, 30, 34), 18, goldStroke())
-            setPadding(dp(10), 0, dp(10), 0)
+        val powerButton = makeButton("⏻") { sendConsumer(0x0030) }.apply {
+            textSize = 17f
+            background = shape(Color.rgb(30, 30, 34), 16, goldStroke())
+            setTextColor(accentColor)
+            setOnLongClickListener {
+                sendAdbKeyEvent(26, "الطاقة")
+                true
+            }
         }
-        header.addView(status, LinearLayout.LayoutParams(-2, dp(32)).apply {
-            setMargins(dp(4), 0, dp(7), 0)
+        header.addView(powerButton, LinearLayout.LayoutParams(dp(42), dp(38)).apply {
+            setMargins(0, 0, dp(6), 0)
+        })
+        val assistantButton = makeButton("🎙") { sendConsumer(0x00CF) }.apply {
+            textSize = 15f
+            background = shape(Color.rgb(30, 30, 34), 16, goldStroke())
+            setTextColor(accentColor)
+            setOnLongClickListener {
+                sendConsumer(0x0221)
+                true
+            }
+        }
+        header.addView(assistantButton, LinearLayout.LayoutParams(dp(42), dp(38)).apply {
+            setMargins(0, 0, dp(6), 0)
         })
         connectButton = makeButton("اتصال") { handleConnectionButton() }.apply {
             background = shape(Color.rgb(58, 48, 24), 16, accentColor)
@@ -485,6 +505,46 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(-1, dp(28)))
         }
         touchControlLayout.addView(airSensitivityRow, LinearLayout.LayoutParams(-1, -2))
+
+        // Air mode controls: big click/hold button + calibrate.
+        airControlsRow = horizontalRow().apply {
+            visibility = View.GONE
+            setPadding(dp(2), dp(8), dp(2), 0)
+        }
+        val clickButton = makeText("نقر / OK", 16f, Color.rgb(24, 20, 10), true).apply {
+            background = shape(accentColor, 22, Color.rgb(240, 214, 130))
+            elevation = dp(5).toFloat()
+            isClickable = true
+            isFocusable = true
+            setOnTouchListener { view, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        mouseButtonsHeld = 1
+                        sendMouse(0, 0, 1, 0)
+                        view.performHapticFeedback(
+                            android.view.HapticFeedbackConstants.KEYBOARD_TAP
+                        )
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        mouseButtonsHeld = 0
+                        sendMouse(0, 0, 0, 0)
+                    }
+                }
+                true
+            }
+        }
+        airControlsRow.addView(clickButton, LinearLayout.LayoutParams(0, dp(56), 2f).apply {
+            setMargins(dp(2), 0, dp(6), 0)
+        })
+        val calibrateButton = makeButton("◎ معايرة") {
+            airMouse.calibrate()
+            show("تمت المعايرة: وجّه الهاتف نحو الشاشة")
+        }.apply {
+            background = shape(Color.rgb(42, 42, 48), 22, goldStroke())
+            setTextColor(accentColor)
+        }
+        airControlsRow.addView(calibrateButton, LinearLayout.LayoutParams(0, dp(56), 1f))
+        touchControlLayout.addView(airControlsRow, LinearLayout.LayoutParams(-1, -2))
         controlArea.addView(touchControlLayout, FrameLayout.LayoutParams(-1, -1).apply {
             setMargins(dp(5), dp(5), dp(5), dp(5))
         })
@@ -547,12 +607,17 @@ class MainActivity : Activity() {
             bottomMargin = dp(8)
         })
 
-        // Media + volume in a single panel.
+        // Media + volume in a single panel, with a vertical volume
+        // rocker like the physical Xiaomi remote.
         val mediaPanel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             background = shape(Color.rgb(24, 24, 28), 22, goldStroke())
             setPadding(dp(8), dp(6), dp(8), dp(6))
             elevation = dp(3).toFloat()
+        }
+        val mediaColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
         }
         val mediaRow = horizontalRow()
         fun mediaButton(symbol: String, usage: Int): TextView {
@@ -583,7 +648,7 @@ class MainActivity : Activity() {
             setTextColor(accentColor)
         }
         mediaRow.addView(mute, LinearLayout.LayoutParams(dp(56), dp(42)))
-        mediaPanel.addView(mediaRow, LinearLayout.LayoutParams(-1, dp(52)))
+        mediaColumn.addView(mediaRow, LinearLayout.LayoutParams(-1, dp(52)))
 
         val volumeRow = horizontalRow()
         weightedButton(volumeRow, "−", 0.6f) { sendConsumer(0x00EA) }
@@ -612,7 +677,39 @@ class MainActivity : Activity() {
             setMargins(dp(4), 0, dp(4), 0)
         })
         weightedButton(volumeRow, "+", 0.6f) { sendConsumer(0x00E9) }
-        mediaPanel.addView(volumeRow, LinearLayout.LayoutParams(-1, dp(42)))
+        mediaColumn.addView(volumeRow, LinearLayout.LayoutParams(-1, dp(42)))
+        mediaPanel.addView(mediaColumn, LinearLayout.LayoutParams(0, -2, 1f))
+
+        val rocker = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            background = shape(Color.rgb(34, 33, 30), 26, goldStroke())
+            setPadding(dp(3), dp(5), dp(3), dp(5))
+        }
+        fun rockerButton(symbol: String, usage: Int): TextView {
+            return makeText(symbol, 20f, accentColor, true).apply {
+                background = shape(Color.rgb(42, 42, 48), 20, goldStroke())
+                isClickable = true
+                isFocusable = true
+                setOnTouchListener { _, event ->
+                    when (event.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> sendConsumerDown(usage)
+                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                            sendConsumerUp()
+                    }
+                    true
+                }
+            }
+        }
+        rocker.addView(rockerButton("+", 0x00E9),
+            LinearLayout.LayoutParams(dp(46), dp(40)))
+        rocker.addView(makeText("VOL", 8f, mutedColor, true),
+            LinearLayout.LayoutParams(dp(46), dp(16)))
+        rocker.addView(rockerButton("−", 0x00EA),
+            LinearLayout.LayoutParams(dp(46), dp(40)))
+        mediaPanel.addView(rocker, LinearLayout.LayoutParams(dp(54), -2).apply {
+            setMargins(dp(8), 0, 0, 0)
+        })
         root.addView(mediaPanel, LinearLayout.LayoutParams(-1, -2).apply {
             bottomMargin = dp(8)
         })
@@ -626,6 +723,10 @@ class MainActivity : Activity() {
         holdConsumerButton(bottomBar, "⌂\nالرئيسية", 0x0223)
         val backItem = makeButton("‹\nرجوع") { sendConsumer(0x0224) }
         bottomBar.addView(backItem, LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+            setMargins(dp(2), 0, dp(2), 0)
+        })
+        val appsItem = makeButton("▦\nAPPS") { openTvAppsDrawer() }
+        bottomBar.addView(appsItem, LinearLayout.LayoutParams(0, dp(48), 1f).apply {
             setMargins(dp(2), 0, dp(2), 0)
         })
         val menuItem = makeButton("☰\nالقائمة") { sendConsumer(0x0040) }
@@ -872,13 +973,13 @@ class MainActivity : Activity() {
         val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
         val saved = prefs.getString("tv_shortcut_packages", "")
             .orEmpty().split("\n").filter { it.matches(Regex("[A-Za-z0-9_.]+")) }
-        val alreadySeeded = prefs.getBoolean("favorites_seeded", false)
+        val alreadySeeded = prefs.getBoolean("favorites_seeded_v2", false)
         val seeded = FavoritesLogic.seedDefaults(saved, alreadySeeded)
         shortcutPackages.clear()
         shortcutPackages.addAll(seeded)
         if (seeded != saved || !alreadySeeded) {
             val editor = prefs.edit()
-                .putBoolean("favorites_seeded", true)
+                .putBoolean("favorites_seeded_v2", true)
                 .putString("tv_shortcut_packages", seeded.joinToString("\n"))
             for (app in KnownTvApps.defaults) {
                 if (!prefs.contains("tv_label_${app.packageName}")) {
@@ -1192,6 +1293,46 @@ class MainActivity : Activity() {
         manageDialog.show()
     }
 
+    /**
+     * ADB fallback for keys HID may not deliver on every TV (power via
+     * long-press, apps drawer). Needs Wireless debugging paired.
+     */
+    private fun sendAdbKeyEvent(keyCode: Int, label: String) {
+        val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
+        val hostAddress = prefs.getString("wifi_host", null)
+        if (!prefs.getBoolean("wifi_adb_paired", false) ||
+            hostAddress.isNullOrBlank()
+        ) {
+            showWifiSetupNeededDialog(
+                "بديل $label عبر ADB يحتاج إقران الشاشة عبر Wi-Fi أولاً."
+            )
+            return
+        }
+        show("جارٍ إرسال $label عبر ADB...")
+        activityScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    TvAppsManager(this@MainActivity).shellCommand(
+                        hostAddress, "input keyevent $keyCode"
+                    )
+                }
+                show("تم إرسال $label عبر ADB")
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                show(
+                    "تعذر إرسال $label عبر ADB: " +
+                        (error.message ?: "خطأ غير معروف")
+                )
+            }
+        }
+    }
+
+    private fun openTvAppsDrawer() {
+        // KEYCODE_ALL_APPS (284) opens the TV apps drawer where supported.
+        sendAdbKeyEvent(284, "درج التطبيقات APPS")
+    }
+
     private fun showWifiSetupNeededDialog(reason: String) {
         AlertDialog.Builder(this)
             .setTitle("يلزم إعداد Wi-Fi بالشاشة")
@@ -1308,8 +1449,16 @@ class MainActivity : Activity() {
             airSensitivityRow.visibility =
                 if (mode == ControlMode.AIR) View.VISIBLE else View.GONE
         }
+        if (::airControlsRow.isInitialized) {
+            airControlsRow.visibility =
+                if (mode == ControlMode.AIR) View.VISIBLE else View.GONE
+        }
+        if (mode != ControlMode.AIR && mouseButtonsHeld != 0) {
+            mouseButtonsHeld = 0
+            sendMouse(0, 0, 0, 0)
+        }
         touchPad.text = if (mode == ControlMode.AIR) {
-            "✣\nحرّك الهاتف، وانقر هنا للاختيار"
+            "✣\nوجّه أعلى الهاتف نحو الشاشة وحرّكه لتحريك المؤشر"
         } else {
             "◉\nلوحة اللمس"
         }
@@ -1575,10 +1724,17 @@ class MainActivity : Activity() {
             airMouse.stop()
             window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
+            if (mouseButtonsHeld != 0) {
+                mouseButtonsHeld = 0
+                sendMouse(0, 0, 0, 0)
+            }
             if (controlMode == ControlMode.AIR) {
                 controlMode = ControlMode.TOUCH
                 if (::airSensitivityRow.isInitialized) {
                     airSensitivityRow.visibility = View.GONE
+                }
+                if (::airControlsRow.isInitialized) {
+                    airControlsRow.visibility = View.GONE
                 }
                 touchPad.text = "◉\nلوحة اللمس"
                 refreshModeSwitch()
