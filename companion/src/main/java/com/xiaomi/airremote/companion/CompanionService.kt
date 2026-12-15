@@ -1,14 +1,9 @@
 package com.xiaomi.airremote.companion
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ServiceInfo
 import android.media.AudioManager
-import android.os.Build
 import android.os.IBinder
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -26,19 +21,13 @@ class CompanionService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        // If startForeground fails after startForegroundService(), Android
-        // kills the whole app. Catch it, record it for the TV screen, and
-        // stop cleanly so the UI stays open and can retry.
-        val foregroundOk = runCatching { startForegroundWithNotification() }
-            .onFailure {
-                state = "تعذر بدء خدمة المرافق"
-                CompanionPrefs.recordError(this, "بدء خدمة المرافق", it)
-            }
-            .isSuccess
-        if (!foregroundOk) {
-            stopSelf()
-            return
-        }
+        // Do NOT call startForeground() here. This service is also started
+        // from the accessibility service and from BOOT_COMPLETED, where a
+        // dataSync foreground service is forbidden on recent Android TV:
+        // startForeground() then throws, and because startForegroundService()
+        // was used the system kills the whole process -- which also unbinds
+        // the accessibility service, so its toggle flips straight back off.
+        // The bound accessibility service keeps this process alive anyway.
         running = true
         state = "جارٍ بدء خادم المرافق…"
         thread(name = "companion-http", isDaemon = true) { serve() }
@@ -51,30 +40,6 @@ class CompanionService : Service() {
         running = false
         runCatching { serverSocket?.close() }
         super.onDestroy()
-    }
-
-    private fun startForegroundWithNotification() {
-        val manager = getSystemService(NotificationManager::class.java)
-        manager?.createNotificationChannel(
-            NotificationChannel(
-                CHANNEL_ID, "Mi Remote Companion",
-                NotificationManager.IMPORTANCE_LOW,
-            )
-        )
-        val notification: Notification =
-            Notification.Builder(this, CHANNEL_ID)
-                .setContentTitle("Mi Remote Companion")
-                .setContentText("جاهز لاستقبال أوامر الريموت عبر الشبكة")
-                .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
-                .build()
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(
-                NOTIFICATION_ID, notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
-        }
     }
 
     private fun serve() {
@@ -266,21 +231,19 @@ class CompanionService : Service() {
     }
 
     companion object {
-        private const val CHANNEL_ID = "companion"
-        private const val NOTIFICATION_ID = 42
-
         /** Human-readable service state for the TV screen. */
         @Volatile var state: String = "الخدمة لم تبدأ بعد"
 
-        /** Returns false (and records why) instead of crashing the caller. */
+        /**
+         * Plain started service only -- never startForegroundService(), so
+         * starting it from the accessibility service or at boot can never
+         * get the process (and the accessibility binding) killed.
+         * Returns false (and records why) instead of crashing the caller.
+         */
         fun start(context: Context): Boolean {
             val intent = Intent(context, CompanionService::class.java)
             return runCatching {
-                if (Build.VERSION.SDK_INT >= 26) {
-                    context.startForegroundService(intent)
-                } else {
-                    context.startService(intent)
-                }
+                context.startService(intent)
             }.onFailure {
                 state = "تعذر بدء خدمة المرافق"
                 CompanionPrefs.recordError(context, "طلب بدء خدمة المرافق", it)

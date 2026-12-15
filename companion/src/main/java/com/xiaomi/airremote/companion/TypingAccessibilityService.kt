@@ -17,10 +17,18 @@ import android.view.accessibility.AccessibilityNodeInfo
 class TypingAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
-        // Never let enabling the service crash the companion app.
+        // Keep this minimal and never let it throw: if binding fails the
+        // system flips the accessibility toggle straight back off.
+        instance = this
+        // Start the command server slightly later, fully guarded, so a
+        // failure there can never break the accessibility binding itself.
         runCatching {
-            instance = this
-            CompanionService.start(this)
+            android.os.Handler(mainLooper).postDelayed({
+                runCatching { CompanionService.start(this) }
+                    .onFailure {
+                        CompanionPrefs.recordError(this, "بدء خادم المرافق", it)
+                    }
+            }, 500)
         }.onFailure {
             CompanionPrefs.recordError(this, "تفعيل خدمة إمكانية الوصول", it)
         }
