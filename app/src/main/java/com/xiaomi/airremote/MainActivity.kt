@@ -2220,14 +2220,10 @@ class MainActivity : Activity() {
                 // Natural scrolling: content follows the finger, like a
                 // phone. Dragging down scrolls content down.
                 val delta = event.y - verticalScrollLastY
-                val raw =
-                    delta / dp(30).toFloat() + verticalScrollRemainder
-
-                val steps = raw.toInt()
-                verticalScrollRemainder = raw - steps
-
-                if (steps != 0) {
-                    sendVerticalScroll(steps)
+                if (delta != 0f && view.height > 0) {
+                    // Real page scroll: the page follows the finger by
+                    // the same fraction of the screen, continuously.
+                    sendVerticalScroll(delta / view.height * 0.9f)
                 }
 
                 verticalScrollLastY = event.y
@@ -2256,14 +2252,8 @@ class MainActivity : Activity() {
 
             MotionEvent.ACTION_MOVE -> {
                 val delta = event.x - horizontalScrollLastX
-                val raw =
-                    delta / dp(26).toFloat() + horizontalScrollRemainder
-
-                val steps = raw.toInt()
-                horizontalScrollRemainder = raw - steps
-
-                if (steps != 0) {
-                    sendHorizontalScroll(steps)
+                if (delta != 0f && view.width > 0) {
+                    sendHorizontalScroll(delta / view.width * 0.9f)
                 }
 
                 horizontalScrollLastX = event.x
@@ -2278,8 +2268,8 @@ class MainActivity : Activity() {
         return true
     }
 
-    private var pendingScrollX = 0
-    private var pendingScrollY = 0
+    private var pendingScrollX = 0f
+    private var pendingScrollY = 0f
     private var scrollFlushScheduled = false
     private var scrollGuidanceShown = false
     private val scrollHandler = Handler(Looper.getMainLooper())
@@ -2291,19 +2281,17 @@ class MainActivity : Activity() {
      * move focus through app lists. Natural direction throughout:
      * content follows the finger.
      */
-    private fun sendVerticalScroll(steps: Int) {
-        // One list step per threshold crossing: the old dp(8) step with
-        // up to 5 key repeats per move event jumped whole screens.
-        val capped = steps.coerceIn(-1, 1)
-        if (capped == 0) return
+    private fun sendVerticalScroll(fraction: Float) {
+        if (fraction == 0f) return
         if (companionTarget() != null) {
-            pendingScrollY += capped
+            pendingScrollY += fraction
             scheduleScrollFlush()
             return
         }
-        // Drag down (steps > 0) = content down = focus up.
-        scrollByKeys(vertical = true, steps = capped)
-        showCompanionNeededOnce("التمرير")
+        // Last-resort fallback only, with guidance: direction keys move
+        // focus, they are not real page scrolling.
+        scrollByKeys(vertical = true, steps = if (fraction > 0) 1 else -1)
+        showCompanionNeededOnce("التمرير الحقيقي للصفحة")
     }
 
     private fun scheduleScrollFlush() {
@@ -2313,34 +2301,41 @@ class MainActivity : Activity() {
             scrollFlushScheduled = false
             val dx = pendingScrollX
             val dy = pendingScrollY
-            pendingScrollX = 0
-            pendingScrollY = 0
-            if (dx != 0) {
+            pendingScrollX = 0f
+            pendingScrollY = 0f
+            if (dx != 0f) {
                 companionCommand(
                     CompanionClient.buildCommand(
-                        "swipe", percent = (dx * 6).coerceIn(-24, 24)
+                        "swipe",
+                        percent = (dx * 100).toInt().coerceIn(-60, 60)
                     )
                 ) { ok, _ ->
                     if (!ok) {
-                        scrollByKeys(vertical = false, steps = dx.coerceIn(-2, 2))
-                        showCompanionNeededOnce("التمرير")
+                        scrollByKeys(
+                            vertical = false,
+                            steps = if (dx > 0) 1 else -1
+                        )
+                        showCompanionNeededOnce("التمرير الحقيقي للصفحة")
                     }
                 }
             }
-            if (dy != 0) {
+            if (dy != 0f) {
                 companionCommand(
                     CompanionClient.buildCommand(
                         "swipe", text = "v",
-                        percent = (dy * 5).coerceIn(-20, 20)
+                        percent = (dy * 100).toInt().coerceIn(-60, 60)
                     )
                 ) { ok, _ ->
                     if (!ok) {
-                        scrollByKeys(vertical = true, steps = dy.coerceIn(-2, 2))
-                        showCompanionNeededOnce("التمرير")
+                        scrollByKeys(
+                            vertical = true,
+                            steps = if (dy > 0) 1 else -1
+                        )
+                        showCompanionNeededOnce("التمرير الحقيقي للصفحة")
                     }
                 }
             }
-        }, 160)
+        }, 50)
     }
 
     /**
@@ -2370,20 +2365,17 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun sendHorizontalScroll(amount: Int) {
-        val capped = amount.coerceIn(-1, 1)
-        if (capped == 0) return
+    private fun sendHorizontalScroll(fraction: Float) {
+        if (fraction == 0f) return
         if (companionTarget() != null) {
-            pendingScrollX += capped
+            pendingScrollX += fraction
             scheduleScrollFlush()
             return
         }
-        // Previously this sent HID AC Pan whenever Bluetooth was
-        // connected -- exactly the path TV apps ignore -- so
-        // horizontal scrolling never worked inside apps. Direction
-        // keys move focus through horizontal lists for real.
-        scrollByKeys(vertical = false, steps = capped)
-        showCompanionNeededOnce("التمرير")
+        scrollByKeys(
+            vertical = false, steps = if (fraction > 0) 1 else -1
+        )
+        showCompanionNeededOnce("التمرير الحقيقي للصفحة")
     }
 
     private fun holdKeyButton(

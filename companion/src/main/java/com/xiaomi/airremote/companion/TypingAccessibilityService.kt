@@ -243,10 +243,37 @@ class TypingAccessibilityService : AccessibilityService() {
             moveTo(w / 2, h / 2)
             lineTo(w / 2 + dx * w, h / 2 + dy * h)
         }
+        // Real page-scroll drag following the finger, confirmed by the
+        // gesture callback so success is never assumed.
+        val distance = maxOf(kotlin.math.abs(dx), kotlin.math.abs(dy))
+        val duration = (distance * 400).toLong().coerceIn(90, 320)
         val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 220))
+            .addStroke(
+                GestureDescription.StrokeDescription(path, 0, duration)
+            )
             .build()
-        return dispatchGesture(gesture, null, null)
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var completed = false
+        val queued = dispatchGesture(
+            gesture,
+            object : GestureResultCallback() {
+                override fun onCompleted(
+                    gestureDescription: GestureDescription?
+                ) {
+                    completed = true
+                    latch.countDown()
+                }
+                override fun onCancelled(
+                    gestureDescription: GestureDescription?
+                ) {
+                    latch.countDown()
+                }
+            },
+            null
+        )
+        if (!queued) return false
+        latch.await(2, java.util.concurrent.TimeUnit.SECONDS)
+        return completed
     }
 
     private fun tapCenter(): Boolean {
