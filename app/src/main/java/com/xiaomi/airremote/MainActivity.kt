@@ -214,6 +214,12 @@ class MainActivity : Activity() {
                                 status.text = "متصل بالتلفزيون"
                                 status.setTextColor(greenColor)
                                 connectButton.text = "فصل"
+                                // Sync the estimated cursor with the real
+                                // one from the start, so a companion tap
+                                // lands where the visible cursor is.
+                                if (!shahidMode) {
+                                    calibrateAndCenterCursor(silent = true)
+                                }
                             }
 
                             BluetoothProfile.STATE_CONNECTING -> {
@@ -3914,12 +3920,12 @@ class MainActivity : Activity() {
      * phone pointing at screen center. Air motion is paused during
      * the move so there is no jump afterwards.
      */
-    private fun calibrateAndCenterCursor() {
+    private fun calibrateAndCenterCursor(silent: Boolean = false) {
         if (shahidMode) {
             show("المعايرة غير متاحة في وضع شاهد")
             return
         }
-        show("جارٍ نقل المؤشر إلى منتصف الشاشة…")
+        if (!silent) show("جارٍ نقل المؤشر إلى منتصف الشاشة…")
         activityScope.launch {
             var width = 1920
             var height = 1080
@@ -3958,7 +3964,7 @@ class MainActivity : Activity() {
             airMouse.calibrate()
             cursorTracker.onCalibratedCenter()
             airMouse.active = wasActive
-            show("تمت المعايرة: المؤشر في المنتصف")
+            if (!silent) show("تمت المعايرة: المؤشر في المنتصف")
         }
     }
 
