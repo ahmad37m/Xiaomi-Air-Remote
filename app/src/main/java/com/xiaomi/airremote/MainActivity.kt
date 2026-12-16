@@ -3247,7 +3247,8 @@ class MainActivity : Activity() {
                         "اضغط أي تطبيق لإيقافه بعد التأكيد:"
                     for (pkg in running) {
                         val label = knownAppLabel(pkg)
-                        val row = makeButton("⏹  $label") {
+                        lateinit var row: TextView
+                        row = makeButton("⏹  $label") {
                             themedBuilder()
                                 .setTitle("إيقاف $label؟")
                                 .setMessage(
