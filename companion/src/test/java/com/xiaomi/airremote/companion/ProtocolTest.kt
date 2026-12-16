@@ -28,4 +28,14 @@ class ProtocolTest {
         val original = "عربي \"x\" \\ سطر\nجديد"
         assertEquals(original, Protocol.unescape(Protocol.escape(original)))
     }
+    @Test fun sanitizesUploadedFileNames() {
+        assertEquals("movie.mp4", Protocol.sanitizeFileName("movie.mp4"))
+        assertEquals(
+            "passwd", Protocol.sanitizeFileName("../../etc/passwd")
+        )
+        assertEquals(
+            "a b.txt", Protocol.sanitizeFileName("C:\\tmp\\a b.txt")
+        )
+        assertEquals("file", Protocol.sanitizeFileName("..."))
+    }
 }

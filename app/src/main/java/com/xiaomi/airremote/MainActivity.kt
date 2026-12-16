@@ -52,6 +52,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
 import kotlin.math.abs
 
 class MainActivity : Activity() {
@@ -3293,6 +3294,10 @@ class MainActivity : Activity() {
             "من الجوال للشاشة",
             "Share Screen — عرض شاشة جوالك على التلفزيون"
         ) { requestShareScreen() }
+        option(
+            "نقل ملفات إلى الشاشة",
+            "نسخ ملفات من جوالك إلى تخزين الشاشة Download/Mi Remote"
+        ) { requestSendFiles() }
         val close = makeButton("إغلاق") { dialog.dismiss() }.apply {
             background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
             includeFontPadding = true
@@ -3306,6 +3311,183 @@ class MainActivity : Activity() {
         dialog.window?.setBackgroundDrawable(
             shape(Color.rgb(23, 23, 27), 20, goldStroke())
         )
+    }
+
+
+    /** Pick files on the phone to copy to the TV internal storage. */
+    private fun requestSendFiles() {
+        if (companionTarget() == null) {
+            show("اتصل بالتلفزيون أولاً بزر الاتصال الواحد")
+            return
+        }
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        }
+        runCatching { startActivityForResult(intent, 7002) }
+            .onFailure { show("تعذر فتح متصفح الملفات على الجوال") }
+    }
+
+    private fun fileNameAndSize(uri: android.net.Uri): Pair<String, Long> {
+        var name = "file"
+        var size = -1L
+        contentResolver.query(
+            uri,
+            arrayOf(
+                android.provider.OpenableColumns.DISPLAY_NAME,
+                android.provider.OpenableColumns.SIZE
+            ),
+            null, null, null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                name = cursor.getString(0) ?: name
+                if (!cursor.isNull(1)) size = cursor.getLong(1)
+            }
+        }
+        return name to size
+    }
+
+    private fun sendFilesToTv(uris: List<android.net.Uri>) {
+        val target = companionTarget() ?: run {
+            show("اتصل بالتلفزيون أولاً بزر الاتصال الواحد"); return
+        }
+        val status = makeText("جارٍ تجهيز النقل…", 14f, whiteColor, true)
+            .apply { includeFontPadding = true }
+        val bar = ProgressBar(
+            this, null, android.R.attr.progressBarStyleHorizontal
+        ).apply {
+            max = 100
+            progress = 0
+            progressTintList = android.content.res.ColorStateList
+                .valueOf(accentColor)
+        }
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(12))
+            addView(status, LinearLayout.LayoutParams(-1, -2).apply {
+                bottomMargin = dp(10)
+            })
+            addView(bar, LinearLayout.LayoutParams(-1, dp(10)))
+        }
+        val dialog = themedBuilder()
+            .setTitle("نقل ملفات إلى الشاشة")
+            .setView(form)
+            .setCancelable(false)
+            .create()
+        dialog.show()
+        dialog.window?.setBackgroundDrawable(
+            shape(Color.rgb(23, 23, 27), 20, goldStroke())
+        )
+        activityScope.launch {
+            var done = 0
+            val failures = mutableListOf<String>()
+            for (uri in uris) {
+                val (name, size) = fileNameAndSize(uri)
+                if (size <= 0) {
+                    failures += "$name: تعذر معرفة حجم الملف"
+                    continue
+                }
+                // Never overwrite a TV file without explicit confirmation.
+                var overwrite = false
+                val exists = runCatching {
+                    val response = withContext(Dispatchers.IO) {
+                        CompanionClient.commandWithRetry(
+                            target.first, target.second,
+                            CompanionClient.buildCommand(
+                                "file_exists", text = name
+                            ),
+                            attempts = 1
+                        )
+                    }
+                    CompanionClient.boolField(response, "exists")
+                }.getOrDefault(false)
+                if (exists) {
+                    overwrite = kotlinx.coroutines.suspendCancellableCoroutine {
+                        cont ->
+                        themedBuilder()
+                            .setTitle("ملف موجود على الشاشة")
+                            .setMessage(
+                                "يوجد ملف بنفس الاسم على الشاشة:\n$name\n" +
+                                    "هل تستبدله بالملف الجديد؟"
+                            )
+                            .setPositiveButton("استبدال") { _, _ ->
+                                cont.resume(true)
+                            }
+                            .setNegativeButton("تخطي") { _, _ ->
+                                cont.resume(false)
+                            }
+                            .setOnCancelListener { cont.resume(false) }
+                            .show()
+                    }
+                    if (!overwrite) continue
+                }
+                status.text = "جارٍ نقل $name " +
+                    "(${CompanionClient.formatBytes(size)}) إلى " +
+                    "Download/Mi Remote على الشاشة…"
+                bar.progress = 0
+                try {
+                    val mime = contentResolver.getType(uri)
+                        ?: "application/octet-stream"
+                    val response = withContext(Dispatchers.IO) {
+                        CompanionClient.uploadFile(
+                            target.first, target.second, name, mime, size,
+                            overwrite,
+                            openStream = {
+                                contentResolver.openInputStream(uri)
+                                    ?: throw IllegalStateException(
+                                        "تعذر قراءة الملف من الجوال"
+                                    )
+                            },
+                            onProgress = { sent ->
+                                val percent =
+                                    (sent * 100 / size).toInt()
+                                runOnUiThread {
+                                    bar.progress = percent
+                                    status.text = "جارٍ نقل $name: " +
+                                        "${CompanionClient.formatBytes(sent)}" +
+                                        " من " +
+                                        CompanionClient.formatBytes(size) +
+                                        " ($percent٪)"
+                                }
+                            }
+                        )
+                    }
+                    if (CompanionClient.isOk(response)) {
+                        done++
+                        bar.progress = 100
+                    } else {
+                        failures += "$name: " +
+                            (CompanionClient.errorOf(response)
+                                ?: "رفضت الشاشة الملف")
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    failures += "$name: تعذر النقل، تأكد أن الشاشة " +
+                        "متصلة وعلى نفس Wi-Fi ثم أعد المحاولة"
+                }
+            }
+            dialog.dismiss()
+            val summary = buildString {
+                if (done > 0) {
+                    append(
+                        "تم نقل $done ملف إلى الشاشة في " +
+                            "Download/Mi Remote ✅"
+                    )
+                }
+                if (failures.isNotEmpty()) {
+                    if (isNotEmpty()) append("\n")
+                    append("لم يُنقل:\n" + failures.joinToString("\n"))
+                }
+                if (isEmpty()) append("لم يُنقل أي ملف")
+            }
+            themedBuilder()
+                .setTitle("نقل ملفات إلى الشاشة")
+                .setMessage(summary)
+                .setPositiveButton("حسناً", null)
+                .show()
+        }
     }
 
     /** TV -> phone: sequential frames from the companion screenshot. */
@@ -3403,6 +3585,18 @@ class MainActivity : Activity() {
         requestCode: Int, resultCode: Int, data: Intent?
     ) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 7002) {
+            if (resultCode != RESULT_OK || data == null) return
+            val uris = mutableListOf<android.net.Uri>()
+            data.clipData?.let { clip ->
+                for (i in 0 until clip.itemCount) {
+                    clip.getItemAt(i).uri?.let { uris += it }
+                }
+            }
+            if (uris.isEmpty()) data.data?.let { uris += it }
+            if (uris.isNotEmpty()) sendFilesToTv(uris)
+            return
+        }
         if (requestCode != 7001) return
         if (resultCode != RESULT_OK || data == null) {
             show("أُلغيت مشاركة الشاشة؛ لم يُشارك شيء")

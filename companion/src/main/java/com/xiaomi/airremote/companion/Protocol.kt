@@ -89,4 +89,12 @@ object Protocol {
 
     fun percentToIndex(percent: Int, max: Int): Int =
         (percent.coerceIn(0, 100) * max + 50) / 100
+
+    /** Keep only a plain file name: no folders, no traversal, no controls. */
+    fun sanitizeFileName(raw: String): String {
+        val base = raw.substringAfterLast('/').substringAfterLast('\\')
+            .filter { it.code >= 0x20 && it !in "<>:\"/\\|?*" }
+            .trim().trim('.')
+        return base.ifEmpty { "file" }.take(180)
+    }
 }
