@@ -3964,44 +3964,59 @@ class MainActivity : Activity() {
 
 
     /**
-     * Click that works inside TV apps (Shahid ignores HID mouse
-     * clicks): a real companion tap at the estimated cursor position,
-     * or OK/Enter selecting the focused item. Exactly one path fires,
-     * so nothing is clicked twice.
+     * Click that actually selects inside TV apps, where the HID mouse
+     * cursor may be ignored entirely ("as if the mouse does not exist"):
+     * one confirmed path only -- companion gesture tap at the synced
+     * cursor position, else companion click of the focused item, else
+     * OK key. Success requires the companion ACK; failure is shown in
+     * Arabic with the setup route, never silence.
      */
     private fun clickInApp() {
-        if (companionTarget() != null) {
-            // Refresh the real screen size from the companion first so
-            // the tracked fraction maps to the true cursor position.
-            activityScope.launch {
-                val (pingOk, ping) = companionCommandSuspend(
-                    CompanionClient.buildCommand("ping")
-                )
-                if (pingOk) {
-                    val w = CompanionClient.longField(ping, "width")
-                    val h = CompanionClient.longField(ping, "height")
-                    if (w != null && h != null) {
-                        cursorTracker.onScreenSize(w.toInt(), h.toInt())
-                    }
-                }
-                companionCommand(
-                    CompanionClient.buildCommand(
-                        "tap", text = cursorTracker.tapText()
-                    )
-                ) { ok, _ ->
-                if (!ok) {
-                    // Companion unreachable or accessibility off (e.g.
-                    // not installed yet): select the focused item so
-                    // the tap still does something, and offer setup.
-                    clickFocusedItem()
-                    showCompanionNeededOnce("النقر على المحتوى")
-                }
-                }
-            }
+        if (companionTarget() == null) {
+            clickFocusedItem()
+            showCompanionSetupDialog("النقر على المحتوى")
             return
         }
-        clickFocusedItem()
-        showCompanionNeededOnce("النقر على المحتوى")
+        activityScope.launch {
+            val (pingOk, ping) = companionCommandSuspend(
+                CompanionClient.buildCommand("ping")
+            )
+            if (!pingOk) {
+                clickFocusedItem()
+                show(
+                    "تعذر الوصول للمرافق على الشاشة؛ أرسلت OK للعنصر " +
+                        "المركّز. تأكد من الاتصال الواحد ثم أعد المحاولة"
+                )
+                return@launch
+            }
+            val w = CompanionClient.longField(ping, "width")
+            val h = CompanionClient.longField(ping, "height")
+            if (w != null && h != null) {
+                cursorTracker.onScreenSize(w.toInt(), h.toInt())
+            }
+            if (!CompanionClient.accessibilityOf(ping)) {
+                clickFocusedItem()
+                showCompanionSetupDialog("النقر على المحتوى")
+                return@launch
+            }
+            val (tapOk, tapResult) = companionCommandSuspend(
+                CompanionClient.buildCommand(
+                    "tap", text = cursorTracker.tapText()
+                )
+            )
+            if (tapOk) return@launch
+            // Gesture not confirmed: select the focused item via the
+            // companion, and only then fall back to the OK key.
+            val (focusedOk, _) = companionCommandSuspend(
+                CompanionClient.buildCommand("click_focused")
+            )
+            if (focusedOk) return@launch
+            clickFocusedItem()
+            show(
+                "لم يؤكد المرافق تنفيذ النقر؛ أرسلت OK " +
+                    "للعنصر المركّز"
+            )
+        }
     }
 
     private fun clickFocusedItem() {
