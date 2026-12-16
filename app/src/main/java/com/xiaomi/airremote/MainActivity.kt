@@ -91,10 +91,7 @@ class MainActivity : Activity() {
     // Estimated cursor position (fraction of screen), tracked from
     // relative HID movement and reset by calibration, so the companion
     // can tap where the cursor is inside apps that ignore mouse clicks.
-    private var estimatedCursorX = 0.5f
-    private var estimatedCursorY = 0.5f
-    private var tvScreenWidth = 1920
-    private var tvScreenHeight = 1080
+    private val cursorTracker = CursorTracker()
     private var clickGuidanceShown = false
 
     private lateinit var controlArea: FrameLayout
@@ -3939,8 +3936,7 @@ class MainActivity : Activity() {
                         ?.let { if (it > 0) height = it }
                 }
             }
-            tvScreenWidth = width
-            tvScreenHeight = height
+            cursorTracker.onScreenSize(width, height)
             val wasActive = airMouse.active
             airMouse.active = false
             airMouse.calibrate()
@@ -3960,8 +3956,7 @@ class MainActivity : Activity() {
             // Zero the reference at the centered position; the cursor
             // then stays put while the hand is still.
             airMouse.calibrate()
-            estimatedCursorX = 0.5f
-            estimatedCursorY = 0.5f
+            cursorTracker.onCalibratedCenter()
             airMouse.active = wasActive
             show("تمت المعايرة: المؤشر في المنتصف")
         }
@@ -3976,19 +3971,31 @@ class MainActivity : Activity() {
      */
     private fun clickInApp() {
         if (companionTarget() != null) {
-            companionCommand(
-                CompanionClient.buildCommand(
-                    "tap",
-                    text = (estimatedCursorY * 100).toInt().toString(),
-                    percent = (estimatedCursorX * 100).toInt()
+            // Refresh the real screen size from the companion first so
+            // the tracked fraction maps to the true cursor position.
+            activityScope.launch {
+                val (pingOk, ping) = companionCommandSuspend(
+                    CompanionClient.buildCommand("ping")
                 )
-            ) { ok, _ ->
+                if (pingOk) {
+                    val w = CompanionClient.longField(ping, "width")
+                    val h = CompanionClient.longField(ping, "height")
+                    if (w != null && h != null) {
+                        cursorTracker.onScreenSize(w.toInt(), h.toInt())
+                    }
+                }
+                companionCommand(
+                    CompanionClient.buildCommand(
+                        "tap", text = cursorTracker.tapText()
+                    )
+                ) { ok, _ ->
                 if (!ok) {
                     // Companion unreachable or accessibility off (e.g.
                     // not installed yet): select the focused item so
                     // the tap still does something, and offer setup.
                     clickFocusedItem()
                     showCompanionNeededOnce("النقر على المحتوى")
+                }
                 }
             }
             return
@@ -4013,10 +4020,11 @@ class MainActivity : Activity() {
         pan: Int = 0
     ) {
         if (shahidMode) return
-        estimatedCursorX = (estimatedCursorX + dx / tvScreenWidth.toFloat()).coerceIn(0f, 1f)
-        estimatedCursorY = (estimatedCursorY + dy / tvScreenHeight.toFloat()).coerceIn(0f, 1f)
         val device = host ?: return
         if (hidService?.isConnected(device) != true) return
+        // Track only movement actually sent, or the estimate drifts
+        // away from the visible cursor and taps land elsewhere.
+        cursorTracker.onMovementSent(dx, dy)
 
         var remainingX = dx
         var remainingY = dy
