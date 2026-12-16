@@ -61,7 +61,7 @@ object HidDescriptors {
 object AirMouseSensitivity {
     const val MIN = 200f
     const val MAX = 1600f
-    const val DEFAULT = 850f
+    const val DEFAULT = 1000f
     const val SLIDER_MAX = 1400
 
     fun clamp(value: Float): Float = value.coerceIn(MIN, MAX)
