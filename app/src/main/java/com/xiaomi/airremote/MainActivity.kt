@@ -626,7 +626,7 @@ class MainActivity : Activity() {
         touchTopRow.addView(touchPad, LinearLayout.LayoutParams(0, -1, 1f).apply {
             setMargins(0, 0, dp(8), dp(8))
         })
-        verticalScrollStrip = makeText("↕\nتمرير", 12f, accentColor, true).apply {
+        verticalScrollStrip = makeText("━━\n━━\n━━\n━━\n━━\n━━\n━━\n━━", 11f, accentColor, true).apply {
             background = shape(Color.rgb(34, 33, 30), 20, goldStroke())
             setLineSpacing(0f, 1.25f)
             setOnTouchListener { view, event -> handleVerticalScroll(view, event) }
@@ -635,7 +635,7 @@ class MainActivity : Activity() {
             setMargins(0, 0, 0, dp(8))
         })
         touchControlLayout.addView(touchTopRow, LinearLayout.LayoutParams(-1, 0, 1f))
-        horizontalScrollStrip = makeText("↔  تمرير أفقي  ↔", 11.5f, accentColor, true).apply {
+        horizontalScrollStrip = makeText("┃┃┃┃┃┃┃┃┃┃┃┃┃┃┃┃┃┃┃┃┃┃┃┃┃┃┃┃┃┃┃", 13f, accentColor, true).apply {
             background = shape(Color.rgb(34, 33, 30), 20, goldStroke())
             setOnTouchListener { view, event -> handleHorizontalScroll(view, event) }
         }
