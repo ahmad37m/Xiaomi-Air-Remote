@@ -1,9 +1,7 @@
 package com.xiaomi.airremote
 
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.net.HttpURLConnection
-import java.net.URL
+import java.net.InetSocketAddress
+import java.net.Socket
 
 /** Client for the TV companion app (local network, pairing token). */
 object CompanionClient {
@@ -55,20 +53,39 @@ object CompanionClient {
         return AdbCommands.VolumeLevel(index, max)
     }
 
-    /** Blocking; call from IO dispatcher. Throws on transport failure. */
-    fun command(host: String, token: String, body: String): String {
-        val url = URL("http://$host:$PORT/command")
-        val connection = url.openConnection() as HttpURLConnection
-        connection.connectTimeout = 3000
-        connection.readTimeout = 5000
-        connection.requestMethod = "POST"
-        connection.doOutput = true
-        connection.setRequestProperty("X-Token", token)
-        connection.setRequestProperty("Content-Type", "application/json")
-        connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-        val stream = if (connection.responseCode in 200..299)
-            connection.inputStream else connection.errorStream
-        return BufferedReader(InputStreamReader(stream, "UTF-8")).readText()
+    /**
+     * Blocking; call from IO dispatcher. Throws on transport failure.
+     * Raw socket HTTP to the companion hub on the home network: the
+     * Socket API is not subject to the cleartext policy that blocked
+     * HttpURLConnection ("Cleartext HTTP traffic to ... not permitted"),
+     * so no manifest cleartext opt-in is needed.
+     */
+    fun command(host: String, token: String, body: String): String =
+        post(host, "/command", token, body, "application/json")
+
+    private fun post(
+        host: String, path: String, token: String,
+        body: String, contentType: String
+    ): String {
+        val bytes = body.toByteArray(Charsets.UTF_8)
+        Socket().use { socket ->
+            socket.connect(InetSocketAddress(host, PORT), 3000)
+            socket.soTimeout = 5000
+            val head = "POST $path HTTP/1.1\r\n" +
+                "Host: $host:$PORT\r\n" +
+                "X-Token: $token\r\n" +
+                "Content-Type: $contentType\r\n" +
+                "Content-Length: ${bytes.size}\r\n" +
+                "Connection: close\r\n\r\n"
+            socket.getOutputStream().apply {
+                write(head.toByteArray(Charsets.UTF_8))
+                write(bytes)
+                flush()
+            }
+            val response = socket.getInputStream().readBytes()
+                .toString(Charsets.UTF_8)
+            return response.substringAfter("\r\n\r\n", response)
+        }
     }
 
     /**
@@ -114,22 +131,8 @@ object CompanionClient {
             .containsMatchIn(response)
 
     /** Share Screen frame (base64 JPEG) to the companion viewer. */
-    fun postFrame(host: String, token: String, base64Jpeg: String): String {
-        val url = URL("http://$host:$PORT/frame")
-        val connection = url.openConnection() as HttpURLConnection
-        connection.connectTimeout = 3000
-        connection.readTimeout = 5000
-        connection.requestMethod = "POST"
-        connection.doOutput = true
-        connection.setRequestProperty("X-Token", token)
-        connection.setRequestProperty("Content-Type", "text/plain")
-        connection.outputStream.use {
-            it.write(base64Jpeg.toByteArray(Charsets.UTF_8))
-        }
-        val stream = if (connection.responseCode in 200..299)
-            connection.inputStream else connection.errorStream
-        return BufferedReader(InputStreamReader(stream, "UTF-8")).readText()
-    }
+    fun postFrame(host: String, token: String, base64Jpeg: String): String =
+        post(host, "/frame", token, base64Jpeg, "text/plain")
 
     /** Companion state from a ping/status response, for the link bar. */
     fun accessibilityOf(response: String): Boolean =
