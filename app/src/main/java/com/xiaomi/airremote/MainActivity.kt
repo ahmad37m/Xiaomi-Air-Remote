@@ -1610,61 +1610,136 @@ class MainActivity : Activity() {
             show("لا توجد اختصارات لترتيبها")
             return
         }
+        // Charcoal/gold like every dialog: explicit charcoal content
+        // background, not the system gray panel.
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(8), dp(4), dp(8), dp(4))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setBackgroundColor(Color.rgb(23, 23, 27))
         }
+        content.addView(
+            makeText(
+                "اسحب مقبض ☰ لترتيب الاختصارات، ويُحفظ الترتيب فوراً",
+                12f, mutedColor, true
+            ).apply { setPadding(0, dp(4), 0, dp(8)) },
+            LinearLayout.LayoutParams(-1, -2)
+        )
+        val rowsContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        content.addView(rowsContainer, LinearLayout.LayoutParams(-1, -2))
         lateinit var manageDialog: AlertDialog
-        shortcutPackages.toList().forEachIndexed { index, packageName ->
-            val label = shortcutLabel(packageName)
-            val row = horizontalRow().apply { gravity = Gravity.CENTER_VERTICAL }
-            row.addView(appIconView(packageName, 34), LinearLayout.LayoutParams(dp(40), dp(44)))
-            row.addView(makeText(label, 11f, whiteColor, true).apply {
-                gravity = Gravity.CENTER_VERTICAL or Gravity.START
-                maxLines = 1
-            }, LinearLayout.LayoutParams(0, dp(44), 1f).apply {
-                setMargins(dp(6), 0, dp(3), 0)
-            })
-            fun actionButton(text: String, enabled: Boolean, action: () -> Unit) {
-                val button = makeButton(text, action).apply {
-                    textSize = 13f
-                    alpha = if (enabled) 1f else 0.35f
-                    isEnabled = enabled
+
+        fun renderRows() {
+            rowsContainer.removeAllViews()
+            val rowHeight = dp(56)
+            shortcutPackages.toList().forEachIndexed { index, packageName ->
+                val row = horizontalRow().apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = shape(Color.rgb(34, 33, 30), 16, goldStroke())
+                    setPadding(dp(8), 0, dp(8), 0)
                 }
-                row.addView(button, LinearLayout.LayoutParams(dp(34), dp(36)).apply {
-                    setMargins(dp(2), 0, dp(2), 0)
-                })
+                // Drag handle: press and drag vertically to reorder.
+                val handle = makeText("☰", 20f, accentColor, true)
+                var dragStartY = 0f
+                var dragFromIndex = index
+                handle.setOnTouchListener { view, event ->
+                    when (event.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                            dragStartY = event.rawY
+                            dragFromIndex =
+                                shortcutPackages.indexOf(packageName)
+                            row.elevation = dp(8).toFloat()
+                            row.alpha = 0.92f
+                            view.parent.requestDisallowInterceptTouchEvent(true)
+                            true
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            val dy = event.rawY - dragStartY
+                            row.translationY = dy
+                            val target = (dragFromIndex +
+                                (dy / rowHeight).toInt())
+                                .coerceIn(0, shortcutPackages.lastIndex)
+                            val current =
+                                shortcutPackages.indexOf(packageName)
+                            if (target != current) {
+                                shortcutPackages.removeAt(current)
+                                shortcutPackages.add(target, packageName)
+                                saveShortcutOrder()
+                                dragFromIndex = target
+                                dragStartY = event.rawY
+                                row.translationY = 0f
+                                renderRows()
+                            }
+                            true
+                        }
+                        MotionEvent.ACTION_UP,
+                        MotionEvent.ACTION_CANCEL -> {
+                            row.translationY = 0f
+                            row.elevation = 0f
+                            row.alpha = 1f
+                            saveShortcutOrder()
+                            renderRows()
+                            true
+                        }
+                        else -> false
+                    }
+                }
+                row.addView(handle, LinearLayout.LayoutParams(dp(44), dp(52)))
+                row.addView(
+                    appIconView(packageName, 34),
+                    LinearLayout.LayoutParams(dp(42), dp(52))
+                )
+                row.addView(
+                    makeText(shortcutLabel(packageName), 13f, whiteColor, true)
+                        .apply {
+                            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                            maxLines = 1
+                        },
+                    LinearLayout.LayoutParams(0, dp(52), 1f).apply {
+                        setMargins(dp(8), 0, dp(6), 0)
+                    }
+                )
+                val deleteButton = makeButton("×") {
+                    shortcutPackages.remove(packageName)
+                    saveShortcutOrder()
+                    if (shortcutPackages.isEmpty()) {
+                        manageDialog.dismiss()
+                        show("تم حذف جميع الاختصارات")
+                    } else {
+                        renderRows()
+                    }
+                }.apply {
+                    textSize = 18f
+                    background = shape(Color.rgb(42, 42, 48), 14, goldStroke())
+                    setTextColor(accentColor)
+                }
+                row.addView(
+                    deleteButton,
+                    LinearLayout.LayoutParams(dp(44), dp(44))
+                )
+                rowsContainer.addView(
+                    row,
+                    LinearLayout.LayoutParams(-1, rowHeight).apply {
+                        setMargins(0, dp(3), 0, dp(3))
+                    }
+                )
             }
-            actionButton("↑", index > 0) {
-                shortcutPackages.removeAt(index)
-                shortcutPackages.add(index - 1, packageName)
-                saveShortcutOrder()
-                manageDialog.dismiss()
-                showManageShortcutsDialog()
-            }
-            actionButton("↓", index < shortcutPackages.lastIndex) {
-                shortcutPackages.removeAt(index)
-                shortcutPackages.add(index + 1, packageName)
-                saveShortcutOrder()
-                manageDialog.dismiss()
-                showManageShortcutsDialog()
-            }
-            actionButton("×", true) {
-                shortcutPackages.remove(packageName)
-                saveShortcutOrder()
-                manageDialog.dismiss()
-                if (shortcutPackages.isNotEmpty()) showManageShortcutsDialog()
-                else show("تم حذف جميع الاختصارات")
-            }
-            content.addView(row, LinearLayout.LayoutParams(-1, dp(48)))
         }
-        val scroll = ScrollView(this).apply { addView(content) }
+        renderRows()
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(Color.rgb(23, 23, 27))
+            addView(content)
+        }
         manageDialog = themedBuilder()
             .setTitle("ترتيب وحذف الاختصارات")
             .setView(scroll)
             .setNegativeButton("تم", null)
             .create()
         manageDialog.show()
+        manageDialog.window?.setBackgroundDrawable(
+            shape(Color.rgb(23, 23, 27), 20, goldStroke())
+        )
     }
 
     /**
