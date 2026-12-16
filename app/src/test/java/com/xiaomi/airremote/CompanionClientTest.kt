@@ -22,4 +22,12 @@ class CompanionClientTest {
         assertEquals(48, level?.percent)
         assertTrue(CompanionClient.isOk("{\"ok\":true}"))
     }
+    @Test fun formatsFileSizesInArabic() {
+        assertEquals("512 بايت", CompanionClient.formatBytes(512))
+        assertTrue(CompanionClient.formatBytes(1536).contains("كيلوبايت"))
+        assertTrue(
+            CompanionClient.formatBytes(5L * 1024 * 1024)
+                .contains("ميغابايت")
+        )
+    }
 }

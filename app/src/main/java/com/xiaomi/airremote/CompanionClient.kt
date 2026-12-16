@@ -118,7 +118,7 @@ object CompanionClient {
         throw lastError ?: IllegalStateException("تعذر الاتصال بالمرافق")
     }
 
-    const val EXPECTED_COMPANION_VERSION = "1.0.4"
+    const val EXPECTED_COMPANION_VERSION = "1.0.5"
 
     fun stringField(response: String, key: String): String? =
         Regex("\"" + Regex.escape(key) + "\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")
@@ -133,6 +133,58 @@ object CompanionClient {
     /** Share Screen frame (base64 JPEG) to the companion viewer. */
     fun postFrame(host: String, token: String, base64Jpeg: String): String =
         post(host, "/frame", token, base64Jpeg, "text/plain")
+
+    /** Human-readable Arabic file size, e.g. "١٫٥ ميغابايت" style digits. */
+    fun formatBytes(bytes: Long): String = when {
+        bytes < 1024 -> "$bytes بايت"
+        bytes < 1024 * 1024 -> "%.1f كيلوبايت".format(bytes / 1024.0)
+        bytes < 1024L * 1024 * 1024 ->
+            "%.1f ميغابايت".format(bytes / (1024.0 * 1024))
+        else -> "%.2f غيغابايت".format(bytes / (1024.0 * 1024 * 1024))
+    }
+
+    /**
+     * Stream one file to the companion hub, which saves it under
+     * Download/Mi Remote on the TV internal storage. Reports progress
+     * bytes; throws on transport failure. Blocking; call from IO.
+     */
+    fun uploadFile(
+        host: String, token: String, name: String, mimeType: String,
+        size: Long, overwrite: Boolean,
+        openStream: () -> java.io.InputStream,
+        onProgress: (Long) -> Unit
+    ): String {
+        Socket().use { socket ->
+            socket.connect(InetSocketAddress(host, PORT), 5000)
+            socket.soTimeout = 120_000
+            val encodedName = java.net.URLEncoder.encode(name, "UTF-8")
+            val head = "POST /upload HTTP/1.1\r\n" +
+                "Host: $host:$PORT\r\n" +
+                "X-Token: $token\r\n" +
+                "X-File-Name: $encodedName\r\n" +
+                "X-Overwrite: ${if (overwrite) 1 else 0}\r\n" +
+                "Content-Type: $mimeType\r\n" +
+                "Content-Length: $size\r\n" +
+                "Connection: close\r\n\r\n"
+            val out = socket.getOutputStream()
+            out.write(head.toByteArray(Charsets.UTF_8))
+            var sent = 0L
+            openStream().use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    out.write(buffer, 0, n)
+                    sent += n
+                    onProgress(sent)
+                }
+            }
+            out.flush()
+            val response = socket.getInputStream().readBytes()
+                .toString(Charsets.UTF_8)
+            return response.substringAfter("\r\n\r\n", response)
+        }
+    }
 
     /** Companion state from a ping/status response, for the link bar. */
     fun accessibilityOf(response: String): Boolean =
