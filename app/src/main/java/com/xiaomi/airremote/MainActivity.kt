@@ -984,26 +984,32 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(10), dp(20), dp(4))
         }
-        val wifiText = makeText(
-            wifiStatus ?: if (prefs.getBoolean("wifi_adb_paired", false)) {
-                "Wi-Fi مقترن • ${prefs.getString("wifi_host", "")}"
-            } else {
-                "Wi-Fi غير مقترن بعد"
-            },
+        val connectionText = makeText(
+            "اتصال واحد يربط كل الخدمات: الريموت والمرافق والمفضلة " +
+                "والعربية والمساعد والمشاركة. لا بيانات تُدخل يدوياً؛ " +
+                "يُضبط المرافق تلقائياً بعد اتصال تصحيح الأخطاء اللاسلكي.",
             13f, mutedColor, true
-        ).apply { gravity = Gravity.CENTER_VERTICAL or Gravity.START }
-        form.addView(wifiText, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
-        val wifiButton = makeButton("إعداد اتصال Wi-Fi بالتلفزيون") {
-            showWirelessAdbDialog()
-        }.apply {
-            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
-            setTextColor(accentColor)
+        ).apply {
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            includeFontPadding = true
+            setLineSpacing(0f, 1.2f)
         }
-        form.addView(wifiButton, LinearLayout.LayoutParams(-1, dp(56)).apply {
+        form.addView(connectionText, LinearLayout.LayoutParams(-1, -2).apply {
+            bottomMargin = dp(8)
+        })
+        lateinit var dialog: AlertDialog
+        val connectAllButton = makeButton("اتصال واحد لجميع الخدمات") {
+            dialog.dismiss()
+            connectEverything()
+        }.apply {
+            background = shape(accentColor, 16, Color.rgb(240, 214, 130))
+            setTextColor(Color.rgb(24, 20, 8))
+            textSize = 15f
+            includeFontPadding = true
+        }
+        form.addView(connectAllButton, LinearLayout.LayoutParams(-1, dp(56)).apply {
             bottomMargin = dp(12)
         })
-
-        lateinit var dialog: AlertDialog
         val shahidToggle = makeButton(
             if (shahidMode) {
                 "وضع شاهد (بدون فأرة): مفعّل — اضغط للإيقاف"
@@ -1022,49 +1028,6 @@ class MainActivity : Activity() {
             setTextColor(if (shahidMode) accentColor else whiteColor)
         }
         form.addView(shahidToggle, LinearLayout.LayoutParams(-1, dp(60)).apply {
-            bottomMargin = dp(12)
-        })
-
-        val voiceText = makeText(
-            if (atvRemote.isPaired) {
-                "مساعد Google الصوتي: مقترن • ${atvRemote.pairedHost}"
-            } else {
-                "مساعد Google الصوتي: غير مقترن — اضغط مطوّلاً على 🎙 للتحدث بعد الإقران"
-            },
-            13f, mutedColor, true
-        ).apply { gravity = Gravity.CENTER_VERTICAL or Gravity.START }
-        form.addView(voiceText, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
-        val voiceButton = makeButton(
-            if (atvRemote.isPaired) {
-                "إلغاء إقران مساعد Google الصوتي"
-            } else {
-                "إقران مساعد Google الصوتي برمز الشاشة"
-            }
-        ) {
-            dialog.dismiss()
-            if (atvRemote.isPaired) {
-                activityScope.launch(Dispatchers.IO) { atvRemote.unpair() }
-                show("أُلغي إقران مساعد Google الصوتي")
-            } else {
-                showAtvPairingDialog()
-            }
-        }.apply {
-            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
-            setTextColor(accentColor)
-        }
-        form.addView(voiceButton, LinearLayout.LayoutParams(-1, dp(56)).apply {
-            bottomMargin = dp(12)
-        })
-
-        val companionButton = makeButton("⬇  ثبّت المرافق على الشاشة") {
-            dialog.dismiss()
-            showCompanionSetupDialog()
-        }.apply {
-            background = shape(accentColor, 16, Color.rgb(240, 214, 130))
-            setTextColor(Color.rgb(24, 20, 8))
-            textSize = 15f
-        }
-        form.addView(companionButton, LinearLayout.LayoutParams(-1, dp(52)).apply {
             bottomMargin = dp(12)
         })
 
@@ -1131,14 +1094,12 @@ class MainActivity : Activity() {
             sensitivityLabel.text = "حساسية Air Mouse: ${value.toInt()}"
         }, LinearLayout.LayoutParams(-1, dp(36)))
 
-        for (button in listOf(wifiButton, shahidToggle, voiceButton)) {
+        for (button in listOf(connectAllButton, shahidToggle)) {
             button.includeFontPadding = true
             button.setLineSpacing(0f, 1.15f)
             button.setPadding(dp(12), dp(6), dp(12), dp(6))
             if (button.textSize > 13.5f) button.textSize = 13.5f
         }
-        wifiText.includeFontPadding = true
-        voiceText.includeFontPadding = true
         sensitivityLabel.includeFontPadding = true
         val scroll = ScrollView(this).apply { addView(form) }
         dialog = themedBuilder()
@@ -1881,37 +1842,29 @@ class MainActivity : Activity() {
         voiceTalking = false
     }
 
-    /** Pairing dialog for the voice assistant (code shown on the TV). */
+    /** Assistant pairing behind the one connection: host is automatic. */
     private fun showAtvPairingDialog() {
         val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
-        val form = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(10), dp(20), dp(4))
+        val host = atvRemote.pairedHost ?: prefs.getString("wifi_host", null)
+        if (host.isNullOrBlank()) {
+            themedBuilder()
+                .setTitle("اتصال واحد أولاً")
+                .setMessage(
+                    "اضغط زر الاتصال الواحد وسيتم ربط كل الخدمات، " +
+                        "ومنها مساعد Google، دون إدخال أي بيانات يدوياً."
+                )
+                .setPositiveButton("اتصال واحد") { _, _ -> connectEverything() }
+                .setNegativeButton("إلغاء", null)
+                .show()
+            return
         }
-        form.addView(makeText(
-            "للتحدث من ميكروفون الهاتف إلى مساعد Google على الشاشة، " +
-                "اقترن مرة واحدة: تأكد أن الهاتف والشاشة على نفس شبكة " +
-                "Wi-Fi، ثم ابدأ الإقران وسيظهر رمز من 6 خانات على " +
-                "الشاشة أدخله هنا. لا يحتاج هذا تصحيح أخطاء ولا ADB.",
-            13f, mutedColor, true
-        ).apply { gravity = Gravity.START })
-        val hostInput = EditText(this).styleGold().apply {
-            hint = "عنوان الشاشة IP (مثال 192.168.1.50)"
-            setText(atvRemote.pairedHost ?: prefs.getString("wifi_host", "") ?: "")
-            setSingleLine(true)
-        }
-        form.addView(hostInput, LinearLayout.LayoutParams(-1, dp(48)))
         themedBuilder()
-            .setTitle("إقران مساعد Google الصوتي")
-            .setView(form)
-            .setPositiveButton("بدء الإقران") { _, _ ->
-                val host = hostInput.text.toString().trim()
-                if (host.isBlank()) {
-                    show("أدخل عنوان IP الشاشة أولاً")
-                } else {
-                    startAtvPairing(host)
-                }
-            }
+            .setTitle("مساعد Google الصوتي")
+            .setMessage(
+                "سيظهر رمز من 6 خانات على الشاشة، أدخله هنا مرة " +
+                    "واحدة وسيُحفظ الإقران بعدها."
+            )
+            .setPositiveButton("بدء الإقران") { _, _ -> startAtvPairing(host) }
             .setNegativeButton("إلغاء", null)
             .show()
     }
@@ -2021,10 +1974,10 @@ class MainActivity : Activity() {
             .setMessage(
                 reason + "\n\nفتح التطبيقات من المفضلة يعمل عبر Wireless ADB، " +
                     "فيحتاج تفعيل «تصحيح الأخطاء اللاسلكي» على الشاشة مرة " +
-                    "واحدة وإقرانها من إعدادات Mi Remote على نفس شبكة Wi-Fi. " +
+                    واحدة ثم الضغط على زر الاتصال الواحد على نفس شبكة Wi-Fi. " +
                     "تصحيح USB غير لازم لهذا المسار."
             )
-            .setPositiveButton("إعداد Wi-Fi") { _, _ -> showWirelessAdbDialog() }
+            .setPositiveButton("اتصال واحد") { _, _ -> connectEverything() }
             .setNegativeButton("إلغاء", null)
             .show()
     }
@@ -3926,10 +3879,10 @@ class MainActivity : Activity() {
                     "جوالك لا يدعم دور جهاز Bluetooth HID، لكن الريموت " +
                         "يعمل كاملاً عبر التطبيق المرافق على الشاشة " +
                         "(تنقّل، OK، رجوع، رئيسية، صوت، كتابة عربية). " +
-                        "ثبّت المرافق على الشاشة ثم اضبطه من الإعدادات."
+                        "اضغط زر الاتصال الواحد وسيُثبّت المرافق ويُضبط تلقائياً."
                 )
-                .setPositiveButton("ضبط المرافق") { _, _ ->
-                    showCompanionDialog()
+                .setPositiveButton("اتصال واحد") { _, _ ->
+                    connectEverything()
                 }
                 .setNegativeButton("لاحقاً", null)
                 .show()
@@ -4154,16 +4107,12 @@ class MainActivity : Activity() {
                 }
                 TvAppsManager.CompanionState.ENABLED -> {
                     status.text = "المرافق مثبّت وخدمة إمكانية الوصول " +
-                        "مفعّلة ✅\nإن لم يتصل الريموت به، افتح المرافق " +
-                        "على الشاشة وأدخل عنوانه ورمزه في إعدادات " +
-                        "المرافق هنا."
+                        "مفعّلة ✅ ويُضبط عنوانه ورمزه تلقائياً عبر " +
+                        "تصحيح الأخطاء اللاسلكي، دون إدخال أي بيانات."
                     installButton.text = "⬇  إعادة تثبيت/تحديث المرافق"
-                    secondaryButton.text = "إعدادات المرافق"
+                    secondaryButton.text = "فتح المرافق على الشاشة"
                     secondaryButton.visibility = View.VISIBLE
-                    secondaryButton.setOnClickListener {
-                        dialog.dismiss()
-                        showCompanionDialog()
-                    }
+                    secondaryButton.setOnClickListener { openCompanionOnTv() }
                 }
             }
         }
@@ -4176,8 +4125,8 @@ class MainActivity : Activity() {
             "3) في شاشة النظام فعّل «Mi Remote Companion» وأكّد.\n" +
             "4) إن ظهرت «إعدادات مقيدة»: الإعدادات ← التطبيقات ← " +
             "Mi Remote Companion ← السماح بالإعدادات المقيدة، ثم كرر.\n" +
-            "5) ارجع للمرافق وتأكد أن الحالة «مفعّلة ✅»، وأدخل عنوانه " +
-            "ورمزه في إعدادات المرافق على الجوال إن طُلب."
+            "5) ارجع للمرافق وتأكد أن الحالة «مفعّلة ✅». لا تُدخل " +
+            "أي عنوان أو رمز يدوياً؛ يُضبطان تلقائياً."
 
     private fun openCompanionOnTv() {
         adbShell(
@@ -4283,46 +4232,6 @@ class MainActivity : Activity() {
                 onResult(false, error.message ?: "تعذر الاتصال بالمرافق")
             }
         }
-    }
-
-    private fun showCompanionDialog() {
-        val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
-        val form = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(10), dp(20), dp(4))
-        }
-        val hostInput = EditText(this).styleGold().apply {
-            hint = "عنوان الشاشة (مثال 192.168.1.50)"
-            setText(prefs.getString("companion_host", ""))
-            setSingleLine(true)
-        }
-        val tokenInput = EditText(this).styleGold().apply {
-            hint = "رمز الإقران الظاهر على الشاشة"
-            setText(prefs.getString("companion_token", ""))
-            setSingleLine(true)
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER
-        }
-        form.addView(makeText(
-            "ثبّت تطبيق Mi Remote Companion على الشاشة مرة واحدة، " +
-                "وافتحه لعرض العنوان والرمز، ثم أدخلهما هنا.",
-            13f, mutedColor, true))
-        form.addView(hostInput)
-        form.addView(tokenInput)
-        themedBuilder()
-            .setTitle("التطبيق المرافق على الشاشة")
-            .setView(form)
-            .setPositiveButton("حفظ واختبار") { _, _ ->
-                prefs.edit()
-                    .putString("companion_host", hostInput.text.toString().trim())
-                    .putString("companion_token", tokenInput.text.toString().trim())
-                    .apply()
-                companionCommand(CompanionClient.buildCommand("ping")) { ok, msg ->
-                    show(if (ok) "متصل بالمرافق ✓" else "تعذر الاتصال: $msg")
-                    if (ok) refreshTvVolume()
-                }
-            }
-            .setNegativeButton("إلغاء", null)
-            .show()
     }
 
     private fun adbShell(
@@ -4599,7 +4508,7 @@ class MainActivity : Activity() {
         }
 
         val dialog = themedBuilder()
-            .setTitle(if (alreadyPaired) "إعادة الاتصال بالتلفزيون" else "إقران التلفزيون عبر Wi-Fi")
+            .setTitle("اتصال واحد بالتلفزيون")
             .setMessage(
                 if (alreadyPaired)
                     "تم حفظ الاقتران سابقاً. يمكنك الاتصال أو إعادة الإقران إذا ألغيت التفويض من التلفزيون."
@@ -4669,7 +4578,10 @@ class MainActivity : Activity() {
                     .apply()
                 runOnUiThread {
                     wifiStatus = "Wi-Fi متصل • $hostAddress"
-                    show("تم الاتصال بالتلفزيون: $model")
+                    status.text = "متصل بالتلفزيون"
+                    status.setTextColor(greenColor)
+                    ensureCompanionReady()
+                    if (!atvRemote.isPaired) showAtvPairingDialog()
                 }
             } catch (error: Exception) {
                 runOnUiThread {
@@ -4703,7 +4615,10 @@ class MainActivity : Activity() {
 
                 runOnUiThread {
                     wifiStatus = "Wi-Fi متصل • $hostAddress"
-                    show("تم إقران التلفزيون بنجاح: " + model)
+                    status.text = "متصل بالتلفزيون"
+                    status.setTextColor(greenColor)
+                    ensureCompanionReady()
+                    if (!atvRemote.isPaired) showAtvPairingDialog()
                 }
             } catch (error: Exception) {
                 runOnUiThread {
@@ -4770,6 +4685,102 @@ class MainActivity : Activity() {
         hidService?.sendReport(device, 3, byteArrayOf(0, 0))
     }
 
+    /**
+     * One connection for every service. The companion on the TV is the
+     * single hub between the Xiaomi Box and this remote: after the one
+     * Wireless Debugging connection it is installed and configured
+     * automatically over ADB (host + token, never typed by hand), and
+     * commands, state and sharing all pass through it. Bluetooth HID
+     * connects alongside for the physical-remote feel.
+     */
+    private fun connectEverything() {
+        status.text = "جارٍ الاتصال..."
+        status.setTextColor(accentColor)
+        connectButton.text = "جارٍ الاتصال"
+        if (!hidConnected()) {
+            if (registered) {
+                deviceChooserShown = false
+                showBondedDevices()
+            } else {
+                registerHid()
+            }
+        }
+        val host = adbHost()
+        if (host == null) {
+            // The only pairing the user ever sees: Wireless Debugging.
+            showWirelessAdbDialog()
+            return
+        }
+        ensureCompanionReady()
+        if (!atvRemote.isPaired) showAtvPairingDialog()
+    }
+
+    /** Install/configure/verify the companion hub automatically via ADB. */
+    private fun ensureCompanionReady() {
+        val host = adbHost() ?: return
+        activityScope.launch {
+            try {
+                val state = runCatching {
+                    TvAppsManager(this@MainActivity).companionState(host)
+                }.getOrElse { TvAppsManager.CompanionState.UNKNOWN }
+                if (state == TvAppsManager.CompanionState.NOT_INSTALLED ||
+                    state == TvAppsManager.CompanionState.UNKNOWN
+                ) {
+                    val apk = withContext(Dispatchers.IO) {
+                        assets.open("companion.apk")
+                    }
+                    TvAppsManager(this@MainActivity).installCompanion(host, apk)
+                }
+                if (!autoConfigureCompanion(host)) {
+                    throw IllegalStateException("لم يرد المرافق بعد التثبيت")
+                }
+                val target = companionTarget()
+                    ?: throw IllegalStateException("لم يُضبط المرافق")
+                val response = withContext(Dispatchers.IO) {
+                    CompanionClient.commandWithRetry(
+                        target.first, target.second,
+                        CompanionClient.buildCommand("ping"),
+                        attempts = 2
+                    )
+                }
+                if (!CompanionClient.isOk(response)) {
+                    throw IllegalStateException("المرافق لا يرد")
+                }
+                linkStateText = "المرافق: متصل"
+                status.text = "متصل بالتلفزيون"
+                status.setTextColor(greenColor)
+                connectButton.text = if (hidConnected()) "فصل" else "اتصال"
+                if (!CompanionClient.accessibilityOf(response)) {
+                    themedBuilder()
+                        .setTitle("خطوة واحدة على الشاشة")
+                        .setMessage(companionActivationSteps())
+                        .setPositiveButton("فتح المرافق على الشاشة") { _, _ ->
+                            openCompanionOnTv()
+                        }
+                        .setNegativeButton("لاحقاً", null)
+                        .show()
+                }
+                refreshTvVolume()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                linkStateText = "المرافق: غير متصل"
+                themedBuilder()
+                    .setTitle("تعذر ربط المرافق")
+                    .setMessage(
+                        "تأكد أن «تصحيح الأخطاء اللاسلكي» مفعّل على " +
+                            "الشاشة وأن الجوال والشاشة على نفس Wi-Fi، " +
+                            "ثم أعد المحاولة. لا تُدخل أي بيانات يدوياً."
+                    )
+                    .setPositiveButton("إعادة المحاولة") { _, _ ->
+                        ensureCompanionReady()
+                    }
+                    .setNegativeButton("إغلاق", null)
+                    .show()
+            }
+        }
+    }
+
     private fun handleConnectionButton() {
         val device = host
         if (device != null && hidService?.isConnected(device) == true) {
@@ -4781,11 +4792,8 @@ class MainActivity : Activity() {
             status.setTextColor(mutedColor)
             connectButton.text = "اتصال"
             if (airMouseEnabled) toggleAirMouse()
-        } else if (registered) {
-            deviceChooserShown = false
-            showBondedDevices()
         } else {
-            registerHid()
+            connectEverything()
         }
     }
 
