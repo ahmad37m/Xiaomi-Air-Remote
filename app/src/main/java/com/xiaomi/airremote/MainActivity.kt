@@ -114,12 +114,12 @@ class MainActivity : Activity() {
 
     private lateinit var navPad: FrameLayout
     private lateinit var volumeLabel: TextView
-    private lateinit var linkLabel: TextView
+    private var linkStateText: String = "المرافق: غير مضبوط بعد"
     @Volatile private var linkFailures = 0
     @Volatile private var lastSystemState: String = "لم تُقرأ حالة الشاشة بعد"
     @Volatile private var updateNoticeShownFor: String? = null
     private var volumeDialogBar: SeekBar? = null
-    private var predictedVolumePercent: Int? = null
+    private var predictedVolumeIndex: Int? = null
     private val volumeBubbleHandler = Handler(Looper.getMainLooper())
     private var tvVolume: AdbCommands.VolumeLevel? = null
 
@@ -190,15 +190,15 @@ class MainActivity : Activity() {
                                 hidService?.getConnectedDevice() == null
                             ) showBondedDevices()
                         } else if (switchingHidMode) {
-                            status.text = "جارٍ تبديل الوضع وإعادة الاتصال..."
+                            status.text = "جارٍ الاتصال..."
                             status.setTextColor(accentColor)
                             connectButton.text = "جارٍ الاتصال"
                         } else {
                             if (airMouseEnabled) toggleAirMouse()
                             host = null
                             deviceChooserShown = false
-                            connectButton.text = "إعادة الاتصال"
-                            status.text = "تسجيل HID غير مكتمل"
+                            connectButton.text = "اتصال"
+                            status.text = "غير متصل"
                             status.setTextColor(accentColor)
                         }
                     }
@@ -215,8 +215,7 @@ class MainActivity : Activity() {
                                 host = device
                                 status.text = "متصل بالتلفزيون"
                                 status.setTextColor(greenColor)
-                                connectButton.text = "فصل الاتصال"
-                                show("تم اتصال Bluetooth")
+                                connectButton.text = "فصل"
                             }
 
                             BluetoothProfile.STATE_CONNECTING -> {
@@ -238,7 +237,7 @@ class MainActivity : Activity() {
                                 deviceChooserShown = false
                                 status.text = "غير متصل"
                                 status.setTextColor(mutedColor)
-                                connectButton.text = "إعادة الاتصال"
+                                connectButton.text = "اتصال"
                             }
                         }
                     }
@@ -254,7 +253,7 @@ class MainActivity : Activity() {
                         if (currentHost != null &&
                             hidService?.isConnected(currentHost) != true
                         ) {
-                            connectButton.text = "إعادة الاتصال"
+                            connectButton.text = "اتصال"
                         }
                         show(message)
                     }
@@ -267,7 +266,7 @@ class MainActivity : Activity() {
                 host = connected
                 status.text = "متصل بالتلفزيون"
                 status.setTextColor(greenColor)
-                connectButton.text = "فصل الاتصال"
+                connectButton.text = "فصل"
             }
 
             if (!registered) {
@@ -293,7 +292,7 @@ class MainActivity : Activity() {
             releaseAllControls()
             host = null
             connectButton.text = "اتصال"
-            status.text = "انقطع اتصال الخدمة"
+            status.text = "غير متصل"
         }
     }
 
@@ -416,34 +415,40 @@ class MainActivity : Activity() {
             )
         }
 
-        // Compact header: brand, connection status, connect, settings.
-        val header = horizontalRow().apply {
+        // Header in two rows so the name and the single connection
+        // status are never squeezed by the icon buttons.
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val headerTop = horizontalRow().apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(2), 0, dp(2))
+        }
+        val headerActions = horizontalRow().apply {
+            gravity = Gravity.CENTER_VERTICAL
         }
         val brandMark = makeText("◉", 20f, accentColor, true).apply {
             background = shape(Color.rgb(34, 32, 28), 14, goldStroke())
             elevation = dp(4).toFloat()
         }
-        header.addView(brandMark, LinearLayout.LayoutParams(dp(46), dp(46)).apply {
-            setMargins(0, 0, dp(10), 0)
+        headerTop.addView(brandMark, LinearLayout.LayoutParams(dp(44), dp(44)).apply {
+            setMargins(0, 0, dp(8), 0)
         })
         val titleColumn = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        titleColumn.addView(makeText("Mi Remote", 16f, whiteColor, true).apply {
+        titleColumn.addView(makeText("Mi Remote", 17f, whiteColor, true).apply {
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
             textAlignment = View.TEXT_ALIGNMENT_VIEW_START
             maxLines = 1
         }, LinearLayout.LayoutParams(-1, dp(26)))
-        status = makeText("غير متصل", 9.5f, mutedColor, true).apply {
+        status = makeText("غير متصل", 11f, mutedColor, true).apply {
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
             textAlignment = View.TEXT_ALIGNMENT_VIEW_START
             maxLines = 1
         }
         titleColumn.addView(status, LinearLayout.LayoutParams(-1, dp(18)))
-        header.addView(titleColumn, LinearLayout.LayoutParams(0, dp(46), 1f).apply {
+        headerTop.addView(titleColumn, LinearLayout.LayoutParams(0, dp(44), 1f).apply {
             setMargins(0, 0, dp(8), 0)
         })
 
@@ -460,7 +465,7 @@ class MainActivity : Activity() {
                 true
             }
         }
-        header.addView(powerButton, LinearLayout.LayoutParams(dp(46), dp(46)).apply {
+        headerActions.addView(powerButton, LinearLayout.LayoutParams(0, dp(44), 1f).apply {
             setMargins(0, 0, dp(6), 0)
         })
         val assistantButton = makeButton("") {}.apply {
@@ -503,19 +508,17 @@ class MainActivity : Activity() {
             }
         }
         assistantButtonRef = assistantButton
-        header.addView(assistantButton, LinearLayout.LayoutParams(dp(46), dp(46)).apply {
+        headerActions.addView(assistantButton, LinearLayout.LayoutParams(0, dp(44), 1f).apply {
             setMargins(0, 0, dp(6), 0)
         })
         connectButton = makeButton("اتصال") { handleConnectionButton() }.apply {
-            textSize = 12.5f
+            textSize = 13.5f
             maxLines = 1
             setPadding(dp(2), 0, dp(2), 0)
             background = shape(Color.rgb(58, 48, 24), 16, accentColor)
             setTextColor(accentColor)
         }
-        header.addView(connectButton, LinearLayout.LayoutParams(dp(84), dp(46)).apply {
-            setMargins(0, 0, dp(6), 0)
-        })
+        headerTop.addView(connectButton, LinearLayout.LayoutParams(dp(96), dp(44)))
         val shareHeaderButton = makeButton("⧉") { showShareScreenDialog() }.apply {
             textSize = 18f
             setPadding(0, 0, 0, 0)
@@ -523,7 +526,7 @@ class MainActivity : Activity() {
             background = shape(Color.rgb(30, 30, 34), 16, goldStroke())
             setTextColor(accentColor)
         }
-        header.addView(shareHeaderButton, LinearLayout.LayoutParams(dp(46), dp(46)).apply {
+        headerActions.addView(shareHeaderButton, LinearLayout.LayoutParams(0, dp(44), 1f).apply {
             setMargins(0, 0, dp(6), 0)
         })
         val settingsButton = makeButton("⚙") { showSettingsDialog() }.apply {
@@ -532,25 +535,17 @@ class MainActivity : Activity() {
             background = shape(Color.rgb(30, 30, 34), 16, goldStroke())
             setTextColor(accentColor)
         }
-        header.addView(settingsButton, LinearLayout.LayoutParams(dp(46), dp(46)))
-        root.addView(header)
-
-        // Companion link state: always visible, never a silent failure.
-        linkLabel = makeText(
-            "الربط بالمرافق: غير مضبوط بعد", 11f, mutedColor, true
-        ).apply {
-            gravity = Gravity.CENTER
-            background = shape(Color.rgb(24, 24, 28), 14, goldStroke())
-            includeFontPadding = true
-        }
-        root.addView(linkLabel, LinearLayout.LayoutParams(-1, dp(24)).apply {
-            topMargin = dp(4)
+        headerActions.addView(settingsButton, LinearLayout.LayoutParams(0, dp(44), 1f))
+        header.addView(headerTop, LinearLayout.LayoutParams(-1, dp(44)))
+        header.addView(headerActions, LinearLayout.LayoutParams(-1, dp(44)).apply {
+            topMargin = dp(6)
         })
+        root.addView(header)
 
         // TV apps row: always visible, above the mode switch.
         root.addView(buildShortcutsSection(), LinearLayout.LayoutParams(-1, dp(130)).apply {
             topMargin = dp(6)
-            bottomMargin = dp(8)
+            bottomMargin = dp(6)
         })
 
         // Segmented mode switch: touch / navigation / air.
@@ -564,17 +559,20 @@ class MainActivity : Activity() {
         modeAirButton = makeButton("✣  هوائي") { setControlMode(ControlMode.AIR) }
         for (button in listOf(modeTouchButton, modeNavButton, modeAirButton)) {
             button.textSize = 13f
+            button.gravity = Gravity.CENTER
+            button.includeFontPadding = true
+            button.setPadding(0, 0, 0, 0)
             modeSwitch.addView(button, LinearLayout.LayoutParams(0, dp(42), 1f).apply {
                 setMargins(dp(2), 0, dp(2), 0)
             })
         }
         root.addView(modeSwitch, LinearLayout.LayoutParams(-1, dp(50)).apply {
-            bottomMargin = dp(8)
+            bottomMargin = dp(6)
         })
 
         // Main interactive surface, as large as possible.
         controlArea = FrameLayout(this).apply {
-            background = shape(Color.rgb(24, 24, 28), 24, goldStroke())
+            background = shape(Color.rgb(24, 24, 28), 20, goldStroke())
             elevation = dp(3).toFloat()
         }
         touchControlLayout = LinearLayout(this).apply {
@@ -587,7 +585,7 @@ class MainActivity : Activity() {
                 GradientDrawable.Orientation.TL_BR,
                 intArrayOf(Color.rgb(40, 39, 36), Color.rgb(28, 28, 32))
             ).apply {
-                cornerRadius = dp(22).toFloat()
+                cornerRadius = dp(16).toFloat()
                 setStroke(dp(1), goldStroke())
             }
             setPadding(dp(10), dp(10), dp(10), dp(10))
@@ -597,7 +595,7 @@ class MainActivity : Activity() {
             setMargins(0, 0, dp(8), dp(8))
         })
         verticalScrollStrip = makeText("↕\nتمرير", 12f, accentColor, true).apply {
-            background = shape(Color.rgb(34, 33, 30), 18, goldStroke())
+            background = shape(Color.rgb(34, 33, 30), 16, goldStroke())
             setOnTouchListener { view, event -> handleVerticalScroll(view, event) }
         }
         touchTopRow.addView(verticalScrollStrip, LinearLayout.LayoutParams(dp(54), -1).apply {
@@ -605,7 +603,7 @@ class MainActivity : Activity() {
         })
         touchControlLayout.addView(touchTopRow, LinearLayout.LayoutParams(-1, 0, 1f))
         horizontalScrollStrip = makeText("↔  تمرير أفقي  ↔", 11.5f, accentColor, true).apply {
-            background = shape(Color.rgb(34, 33, 30), 18, goldStroke())
+            background = shape(Color.rgb(34, 33, 30), 16, goldStroke())
             setOnTouchListener { view, event -> handleHorizontalScroll(view, event) }
         }
         touchControlLayout.addView(
@@ -757,7 +755,7 @@ class MainActivity : Activity() {
         navPad.addView(dial, FrameLayout.LayoutParams(dp(250), dp(250), Gravity.CENTER))
         controlArea.addView(navPad, FrameLayout.LayoutParams(-1, -1))
         root.addView(controlArea, LinearLayout.LayoutParams(-1, 0, 1f).apply {
-            bottomMargin = dp(8)
+            bottomMargin = dp(6)
         })
 
         // Media + volume in a single panel, with a vertical volume
@@ -765,7 +763,7 @@ class MainActivity : Activity() {
         val mediaPanel = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = shape(Color.rgb(24, 24, 28), 22, goldStroke())
+            background = shape(Color.rgb(24, 24, 28), 20, goldStroke())
             setPadding(dp(8), dp(8), dp(8), dp(8))
             elevation = dp(3).toFloat()
         }
@@ -859,7 +857,7 @@ class MainActivity : Activity() {
         mediaPanel.addView(mediaColumn, LinearLayout.LayoutParams(0, -2, 1f))
 
         root.addView(mediaPanel, LinearLayout.LayoutParams(-1, -2).apply {
-            bottomMargin = dp(8)
+            bottomMargin = dp(6)
         })
 
         // Bottom capsule bar: actions only.
@@ -1088,7 +1086,7 @@ class MainActivity : Activity() {
                 android.content.ClipData.newPlainText(
                     "Mi Remote diagnostics",
                     "حالة نظام الشاشة:\n$lastSystemState\n" +
-                        "حالة الربط: ${if (::linkLabel.isInitialized) linkLabel.text else "—"}"
+                        "حالة الربط: $linkStateText"
                 )
             )
             show("نُسخ سجل التشخيص، الصقه لنا عند أي عطل")
@@ -1192,7 +1190,7 @@ class MainActivity : Activity() {
         switchingHidMode = device != null &&
             hidService?.isConnected(device) == true
         if (hidService != null) {
-            status.text = "جارٍ تبديل الوضع وإعادة الاتصال..."
+            status.text = "جارٍ الاتصال..."
             status.setTextColor(accentColor)
         }
         hidService?.switchRegistration(
@@ -3001,14 +2999,9 @@ class MainActivity : Activity() {
             "أو إقران Wi-Fi؛ لوحة مفاتيح البلوتوث لا تدعم الحروف العربية."
     }
 
+    /** Internal only: one connection status lives in the header. */
     private fun setLinkState(text: String, ok: Boolean) {
-        if (!::linkLabel.isInitialized) return
-        runOnUiThread {
-            linkLabel.text = text
-            linkLabel.setTextColor(
-                if (ok) Color.rgb(120, 220, 140) else accentColor
-            )
-        }
+        linkStateText = text
     }
 
     /**
@@ -3023,7 +3016,7 @@ class MainActivity : Activity() {
             while (true) {
                 val target = companionTarget()
                 if (target == null) {
-                    setLinkState("الربط بالمرافق: غير مضبوط بعد", false)
+                    setLinkState("المرافق: غير مضبوط بعد", false)
                 } else {
                     try {
                         val response = withContext(Dispatchers.IO) {
@@ -3041,9 +3034,9 @@ class MainActivity : Activity() {
                                 CompanionClient.accessibilityOf(response)
                             setLinkState(
                                 if (access) {
-                                    "الربط بالمرافق: متصل ✅"
+                                    "المرافق: متصل"
                                 } else {
-                                    "الربط بالمرافق: متصل، إمكانية الوصول غير مفعّلة"
+                                    "المرافق: متصل، إمكانية الوصول غير مفعّلة"
                                 },
                                 access
                             )
@@ -3059,10 +3052,9 @@ class MainActivity : Activity() {
                         linkFailures++
                         setLinkState(
                             if (linkFailures < 3) {
-                                "الربط بالمرافق: جارٍ إعادة الاتصال…"
+                                "المرافق: جارٍ إعادة الاتصال"
                             } else {
-                                "الربط بالمرافق: غير متصل — " +
-                                    (error.message ?: "تعذر الوصول للشاشة")
+                                "المرافق: غير متصل"
                             },
                             false
                         )
@@ -3084,7 +3076,7 @@ class MainActivity : Activity() {
             append("الجهاز: ${str("model")} • Android ${str("android")}\n")
             append("التطبيق الحالي: ${str("foreground")}\n")
             append(
-                "الصوت: " + (volume?.let { "${it.percent}٪" } ?: "—") +
+                "الصوت: " + (volume?.let { "${it.index} من ${it.max}" } ?: "—") +
                     " • الشاشة: ${CompanionClient.longField(response, "width") ?: "—"}" +
                     "×${CompanionClient.longField(response, "height") ?: "—"}\n"
             )
@@ -3310,7 +3302,7 @@ class MainActivity : Activity() {
         cols.getOrNull(3)?.toLongOrNull()?.div(1024)
     }.getOrNull()
 
-    // ---- Share Screen / TV Mirror (each option separate) ----
+    // ---- Share Screen / TV Mirror (two directions only) ----
 
     @Volatile private var mirrorActive = false
     @Volatile private var shareActive = false
@@ -3321,6 +3313,7 @@ class MainActivity : Activity() {
         val form = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), dp(12))
+            background = shape(Color.rgb(23, 23, 27), 20, goldStroke())
         }
         lateinit var dialog: AlertDialog
         fun option(title: String, subtitle: String, action: () -> Unit) {
@@ -3329,30 +3322,24 @@ class MainActivity : Activity() {
             }.apply {
                 background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
                 setTextColor(accentColor)
+                textSize = 14f
+                gravity = Gravity.CENTER
                 includeFontPadding = true
-                setLineSpacing(0f, 1.2f)
-                setPadding(dp(12), dp(8), dp(12), dp(8))
+                setLineSpacing(0f, 1.25f)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
             }
-            form.addView(button, LinearLayout.LayoutParams(-1, dp(64)).apply {
+            form.addView(button, LinearLayout.LayoutParams(-1, dp(78)).apply {
                 bottomMargin = dp(10)
             })
         }
         option(
-            "TV Mirror — شاشة التلفزيون كاملة على الجوال",
-            "عرض مباشر بصور متتابعة؛ إيقاف فوري بزر واضح"
+            "من الشاشة للجوال",
+            "TV Mirror — عرض شاشة التلفزيون على جوالك"
         ) { startTvMirror(null) }
         option(
-            "TV Mirror — تطبيق محدد من التلفزيون",
-            "يفتح التطبيق على الشاشة ثم يعرضه على الجوال"
-        ) { chooseMirrorApp() }
-        option(
-            "Share Screen — شاشة الجوال كاملة على التلفزيون",
-            "بموافقة النظام على الجوال؛ إيقاف فوري بزر واضح"
-        ) { requestShareScreen(singleApp = false) }
-        option(
-            "Share Screen — تطبيق محدد من الجوال",
-            "اختر تطبيقاً واحداً من نافذة النظام لمشاركته فقط"
-        ) { requestShareScreen(singleApp = true) }
+            "من الجوال للشاشة",
+            "Share Screen — عرض شاشة جوالك على التلفزيون"
+        ) { requestShareScreen() }
         val close = makeButton("إغلاق") { dialog.dismiss() }.apply {
             background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
             includeFontPadding = true
@@ -3360,24 +3347,12 @@ class MainActivity : Activity() {
         form.addView(close, LinearLayout.LayoutParams(-1, dp(46)))
         dialog = themedBuilder()
             .setTitle("Share Screen / TV Mirror")
-            .setView(ScrollView(this).apply { addView(form) })
+            .setView(form)
             .create()
         dialog.show()
-    }
-
-    private fun chooseMirrorApp() {
-        val apps = listOf(
-            "Netflix" to "com.netflix.ninja",
-            "MBC Shahid" to "net.mbc.shahidTV",
-            "YouTube" to "com.google.android.youtube.tv"
+        dialog.window?.setBackgroundDrawable(
+            shape(Color.rgb(23, 23, 27), 20, goldStroke())
         )
-        themedBuilder()
-            .setTitle("TV Mirror — اختر تطبيقاً من التلفزيون")
-            .setItems(apps.map { it.first }.toTypedArray()) { _, which ->
-                startTvMirror(apps[which].second)
-            }
-            .setNegativeButton("إلغاء", null)
-            .show()
     }
 
     /** TV -> phone: sequential frames from the companion screenshot. */
@@ -3447,8 +3422,7 @@ class MainActivity : Activity() {
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
-                    status.text = "انقطع الاتصال بالشاشة: ${error.message} " +
-                        "— جارٍ إعادة المحاولة…"
+                    status.text = "انقطع العرض مؤقتاً — جارٍ إعادة المحاولة…"
                 }
                 delay(700)
             }
@@ -3457,7 +3431,7 @@ class MainActivity : Activity() {
 
     /** Phone -> TV: system consent, then frames to the companion. */
     @android.annotation.SuppressLint("NewApi")
-    private fun requestShareScreen(singleApp: Boolean) {
+    private fun requestShareScreen() {
         if (companionTarget() == null) {
             show("ثبّت المرافق على الشاشة وفعّله أولاً من الإعدادات")
             return
@@ -3467,18 +3441,8 @@ class MainActivity : Activity() {
         ) ?: run {
             show("مشاركة الشاشة غير مدعومة على هذا الجوال"); return
         }
-        val intent = if (singleApp &&
-            android.os.Build.VERSION.SDK_INT >= 34
-        ) {
-            manager.createScreenCaptureIntent(
-                android.media.projection.MediaProjectionConfig
-                    .createConfigForUserChoice()
-            )
-        } else {
-            manager.createScreenCaptureIntent()
-        }
         @Suppress("DEPRECATION")
-        startActivityForResult(intent, if (singleApp) 7002 else 7001)
+        startActivityForResult(manager.createScreenCaptureIntent(), 7001)
     }
 
     @Deprecated("Deprecated in Java")
@@ -3486,7 +3450,7 @@ class MainActivity : Activity() {
         requestCode: Int, resultCode: Int, data: Intent?
     ) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != 7001 && requestCode != 7002) return
+        if (requestCode != 7001) return
         if (resultCode != RESULT_OK || data == null) {
             show("أُلغيت مشاركة الشاشة؛ لم يُشارك شيء")
             return
@@ -3572,8 +3536,7 @@ class MainActivity : Activity() {
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
-                    status.text = "انقطع الاتصال بالشاشة: ${error.message} " +
-                        "— جارٍ إعادة المحاولة…"
+                    status.text = "انقطع العرض مؤقتاً — جارٍ إعادة المحاولة…"
                 }
                 delay(500)
             }
@@ -3765,7 +3728,7 @@ class MainActivity : Activity() {
 
             if (savedDevice != null) {
                 host = savedDevice
-                status.text = "جارٍ الاتصال بالتلفزيون المحفوظ..."
+                status.text = "جارٍ الاتصال..."
                 deviceChooserShown = true
                 hidService?.connect(savedDevice)
                 return
@@ -4385,7 +4348,7 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Shows the volume percent bubble briefly, then hides it. */
+    /** Shows the volume degree bubble briefly, then hides it. */
     private fun showVolumeBubble(text: String) {
         if (!::volumeLabel.isInitialized) return
         volumeLabel.text = text
@@ -4397,51 +4360,49 @@ class MainActivity : Activity() {
     }
 
     /**
-     * Instant percent on every +/- tap, like live typing: predict from
+     * Instant degree on every +/- tap, like live typing: predict from
      * the last known real level and show it immediately; the real
      * reading arriving later corrects it in place.
      */
     private fun showPredictedVolume(deltaSteps: Int) {
         val level = tvVolume
-        val current = predictedVolumePercent ?: level?.percent
+        val current = predictedVolumeIndex ?: level?.index
         if (current == null) {
             showVolumeBubble(if (deltaSteps > 0) "الصوت +" else "الصوت −")
+            refreshTvVolume()
             return
         }
-        val stepPercent = if (level != null && level.max > 0) {
-            (100 + level.max - 1) / level.max
-        } else {
-            4
-        }
-        val predicted = (current + deltaSteps * stepPercent)
-            .coerceIn(0, 100)
-        predictedVolumePercent = predicted
-        showVolumeBubble(predicted.toString() + "٪")
+        // One press = exactly one degree, as shown on the TV itself
+        // (e.g. 15), never a converted percent.
+        val max = level?.max?.takeIf { it > 0 } ?: Int.MAX_VALUE
+        val predicted = (current + deltaSteps).coerceIn(0, max)
+        predictedVolumeIndex = predicted
+        showVolumeBubble("الصوت $predicted")
     }
 
     /**
      * Temporary slider opened by long-pressing a volume button: drag to
-     * an absolute level, percent updates instantly while dragging, and
+     * an absolute level, degree updates instantly while dragging, and
      * the dialog disappears on close. No permanent bar in the UI.
      */
     private fun showVolumeSliderDialog() {
-        val percentText = makeText(
-            (predictedVolumePercent ?: tvVolume?.percent ?: 50)
-                .toString() + "٪",
+        val degreeText = makeText(
+            "الصوت " + (predictedVolumeIndex ?: tvVolume?.index ?: 0),
             20f, accentColor, true
         )
         val bar = SeekBar(this).apply {
-            max = 100
-            progress = predictedVolumePercent ?: tvVolume?.percent ?: 50
+            max = tvVolume?.max?.takeIf { it > 0 } ?: 25
+            progress = (predictedVolumeIndex ?: tvVolume?.index ?: 0)
+                .coerceIn(0, max)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
                 override fun onProgressChanged(
                     seekBar: SeekBar?, progress: Int, fromUser: Boolean
                 ) {
                     if (fromUser) {
-                        predictedVolumePercent = progress
-                        percentText.text = progress.toString() + "٪"
-                        showVolumeBubble(progress.toString() + "٪")
+                        predictedVolumeIndex = progress
+                        degreeText.text = "الصوت $progress"
+                        showVolumeBubble("الصوت $progress")
                     }
                 }
 
@@ -4454,7 +4415,7 @@ class MainActivity : Activity() {
         val form = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), dp(4))
-            addView(percentText)
+            addView(degreeText)
             addView(bar, LinearLayout.LayoutParams(-1, dp(48)))
         }
         refreshTvVolume()
@@ -4466,16 +4427,17 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun setVolumeAbsolute(percent: Int) {
+    private fun setVolumeAbsolute(degree: Int) {
         val level = tvVolume
-        if (companionTarget() != null) {
+        if (companionTarget() != null && level != null && level.max > 0) {
             companionCommand(
-                CompanionClient.buildCommand("volume_set", percent = percent)
+                CompanionClient.buildCommand(
+                    "volume_set", percent = degree * 100 / level.max
+                )
             ) { _, _ -> refreshTvVolume(delayMs = 300) }
-        } else if (level != null && adbHost() != null) {
-            val target = percent * level.max / 100
+        } else if (adbHost() != null) {
             adbShell(
-                AdbCommands.volumeSetCommand(target),
+                AdbCommands.volumeSetCommand(degree),
                 onDone = { refreshTvVolume(delayMs = 400) }
             )
         } else {
@@ -4495,12 +4457,12 @@ class MainActivity : Activity() {
                         else null
                     if (level != null) {
                         tvVolume = level
-                        predictedVolumePercent = level.percent
-                        volumeDialogBar?.progress = level.percent
+                        predictedVolumeIndex = level.index
+                        volumeDialogBar?.apply { max = level.max; progress = level.index }
                         if (::volumeLabel.isInitialized &&
                             volumeLabel.visibility == View.VISIBLE
                         ) {
-                            volumeLabel.text = level.percent.toString() + "٪"
+                            volumeLabel.text = "الصوت ${level.index}"
                         }
                     }
                 }
@@ -4516,12 +4478,12 @@ class MainActivity : Activity() {
                     val level = AdbCommands.parseVolume(out)
                     if (level != null) {
                         tvVolume = level
-                        predictedVolumePercent = level.percent
-                        volumeDialogBar?.progress = level.percent
+                        predictedVolumeIndex = level.index
+                        volumeDialogBar?.apply { max = level.max; progress = level.index }
                         if (::volumeLabel.isInitialized &&
                             volumeLabel.visibility == View.VISIBLE
                         ) {
-                            volumeLabel.text = level.percent.toString() + "٪"
+                            volumeLabel.text = "الصوت ${level.index}"
                         }
                     }
                 }
@@ -4815,7 +4777,7 @@ class MainActivity : Activity() {
             hidService?.disconnect(device)
             host = null
             deviceChooserShown = false
-            status.text = "تم فصل الاتصال"
+            status.text = "غير متصل"
             status.setTextColor(mutedColor)
             connectButton.text = "اتصال"
             if (airMouseEnabled) toggleAirMouse()
