@@ -141,19 +141,76 @@ class TypingAccessibilityService : AccessibilityService() {
         focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }.getOrDefault(false)
 
-    /** Real tap at a screen fraction, for apps ignoring mouse clicks. */
+    /**
+     * Real tap at a screen fraction, for apps ignoring mouse clicks.
+     * Waits for the gesture result callback: returning true only when
+     * the system confirms the gesture completed, never on mere queueing,
+     * so the phone never treats an unperformed tap as success.
+     */
     fun tapAt(xFraction: Float, yFraction: Float): Boolean = runCatching {
         val metrics = resources.displayMetrics
-        val path = Path().apply {
-            moveTo(
-                xFraction.coerceIn(0f, 1f) * metrics.widthPixels,
-                yFraction.coerceIn(0f, 1f) * metrics.heightPixels
-            )
-        }
+        tapAtPixels(
+            xFraction.coerceIn(0f, 1f) * metrics.widthPixels,
+            yFraction.coerceIn(0f, 1f) * metrics.heightPixels
+        )
+    }.getOrDefault(false)
+
+    private fun tapAtPixels(x: Float, y: Float): Boolean {
+        val path = Path().apply { moveTo(x, y) }
         val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 60))
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 80))
             .build()
-        dispatchGesture(gesture, null, null)
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var completed = false
+        val queued = dispatchGesture(
+            gesture,
+            object : GestureResultCallback() {
+                override fun onCompleted(
+                    gestureDescription: GestureDescription?
+                ) {
+                    completed = true
+                    latch.countDown()
+                }
+                override fun onCancelled(
+                    gestureDescription: GestureDescription?
+                ) {
+                    latch.countDown()
+                }
+            },
+            null
+        )
+        if (!queued) return false
+        latch.await(2, java.util.concurrent.TimeUnit.SECONDS)
+        return completed
+    }
+
+    /**
+     * Select the focused item for real: ACTION_CLICK on the focused
+     * node (or its clickable ancestor), else a confirmed tap at the
+     * center of the focused node's bounds.
+     */
+    fun clickFocused(): Boolean = runCatching {
+        val root = rootInActiveWindow ?: return@runCatching false
+        var node: AccessibilityNodeInfo? =
+            root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                ?: root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
+        var hops = 0
+        while (node != null && hops < 8) {
+            if (node.isClickable &&
+                node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            ) {
+                return@runCatching true
+            }
+            node = node.parent
+            hops++
+        }
+        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            ?: root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
+            ?: return@runCatching false
+        val bounds = android.graphics.Rect()
+        focused.getBoundsInScreen(bounds)
+        if (bounds.isEmpty) return@runCatching false
+        tapAtPixels(bounds.centerX().toFloat(), bounds.centerY().toFloat())
     }.getOrDefault(false)
 
     /** Navigation/media keys so the phone works without Bluetooth HID. */
@@ -163,7 +220,7 @@ class TypingAccessibilityService : AccessibilityService() {
         "back" -> performGlobalAction(GLOBAL_ACTION_BACK)
         "home" -> performGlobalAction(GLOBAL_ACTION_HOME)
         "recents" -> performGlobalAction(GLOBAL_ACTION_RECENTS)
-        "ok" -> tapCenter()
+        "ok" -> clickFocused()
         "up" -> swipe(0f, 0.35f)
         "down" -> swipe(0f, -0.35f)
         "left" -> swipe(0.35f, 0f)

@@ -484,6 +484,16 @@ class CompanionService : Service() {
                     FrameStore.stopped = true
                     200 to Protocol.okJson()
                 }
+                "click_focused" -> {
+                    val service = TypingAccessibilityService.instance
+                        ?: return 503 to Protocol.errorJson(
+                            "فعّل خدمة إمكانية الوصول على الشاشة أولاً"
+                        )
+                    if (service.clickFocused()) 200 to Protocol.okJson()
+                    else 500 to Protocol.errorJson(
+                        "لا يوجد عنصر مركّز قابل للاختيار"
+                    )
+                }
                 "foreground" -> 200 to Protocol.okJson(
                     "\"foreground\":\"${Protocol.escape(
                         TypingAccessibilityService.foregroundPackage.orEmpty()
