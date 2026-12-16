@@ -640,57 +640,21 @@ class MainActivity : Activity() {
         )
 
 
-        // Air mode controls: big click/hold button + calibrate.
+        // Air mode: no click/OK button (Ahmad asked to remove it);
+        // tapping the air surface itself clicks at the cursor.
         airControlsRow = horizontalRow().apply {
             visibility = View.GONE
             setPadding(dp(2), dp(8), dp(2), 0)
         }
-        val clickButton = makeText("نقر / OK", 16f, Color.rgb(24, 20, 10), true).apply {
-            background = shape(accentColor, 22, Color.rgb(240, 214, 130))
-            elevation = dp(5).toFloat()
-            isClickable = true
-            isFocusable = true
-            val holdHandler = Handler(Looper.getMainLooper())
-            var holdStarter: Runnable? = null
-            setOnTouchListener { view, event ->
-                when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> {
-                        view.performHapticFeedback(
-                            android.view.HapticFeedbackConstants.KEYBOARD_TAP
-                        )
-                        val starter = Runnable {
-                            mouseButtonsHeld = 1
-                            sendMouse(0, 0, 1, 0)
-                        }
-                        holdStarter = starter
-                        holdHandler.postDelayed(starter, 400)
-                    }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        holdStarter?.let { holdHandler.removeCallbacks(it) }
-                        holdStarter = null
-                        if (mouseButtonsHeld != 0) {
-                            mouseButtonsHeld = 0
-                            sendMouse(0, 0, 0, 0)
-                        } else if (
-                            event.actionMasked == MotionEvent.ACTION_UP
-                        ) {
-                            clickInApp()
-                        }
-                    }
-                }
-                true
-            }
-        }
-        airControlsRow.addView(clickButton, LinearLayout.LayoutParams(0, dp(56), 2f).apply {
-            setMargins(dp(2), 0, dp(6), 0)
-        })
         val calibrateButton = makeButton("◎ معايرة") {
             calibrateAndCenterCursor()
         }.apply {
             background = shape(Color.rgb(42, 42, 48), 22, goldStroke())
             setTextColor(accentColor)
         }
-        airControlsRow.addView(calibrateButton, LinearLayout.LayoutParams(0, dp(56), 1f))
+        airControlsRow.addView(
+            calibrateButton, LinearLayout.LayoutParams(-1, dp(52))
+        )
         touchControlLayout.addView(airControlsRow, LinearLayout.LayoutParams(-1, -2))
         controlArea.addView(touchControlLayout, FrameLayout.LayoutParams(-1, -1))
 
@@ -2105,7 +2069,7 @@ class MainActivity : Activity() {
             sendMouse(0, 0, 0, 0)
         }
         touchPad.text = if (mode == ControlMode.AIR) {
-            "✣\nوجّه الهاتف لمنتصف الشاشة ثم اضغط معايرة، وحرّكه لتحريك المؤشر"
+            "✣\nوجّه الهاتف وحرّكه لتحريك المؤشر، والمس السطح للنقر عند موضع المؤشر"
         } else {
             "◉\nلوحة اللمس"
         }
@@ -2127,6 +2091,18 @@ class MainActivity : Activity() {
             }
 
             MotionEvent.ACTION_MOVE -> {
+                if (controlMode == ControlMode.AIR) {
+                    // Air surface: movement comes from pointing the
+                    // phone; touching only marks a tap, never drags.
+                    if (abs(event.x - touchDownX) > touchSlop ||
+                        abs(event.y - touchDownY) > touchSlop
+                    ) {
+                        touchMoved = true
+                    }
+                    lastTouchX = event.x
+                    lastTouchY = event.y
+                    return true
+                }
                 val rawX =
                     (event.x - lastTouchX) * 1.8f + touchRemainderX
                 val rawY =
