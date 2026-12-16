@@ -67,7 +67,6 @@ class MainActivity : Activity() {
 
     private var airMouseEnabled = false
 
-    private enum class ControlMode { TOUCH, NAV, AIR }
     private var controlMode = ControlMode.TOUCH
     private var wifiStatus: String? = null
 
@@ -191,7 +190,7 @@ class MainActivity : Activity() {
                             status.setTextColor(accentColor)
                             connectButton.text = "جارٍ الاتصال"
                         } else {
-                            if (airMouseEnabled) toggleAirMouse()
+                            stopAirMouseSensor()
                             host = null
                             deviceChooserShown = false
                             connectButton.text = "اتصال"
@@ -218,10 +217,13 @@ class MainActivity : Activity() {
                                 // lands where the visible cursor is.
                                 if (!shahidMode) {
                                     calibrateAndCenterCursor(silent = true)
-                                    if (controlMode == ControlMode.AIR &&
-                                        !airMouseEnabled
+                                    if (ControlModeStore.shouldStartAirOnResume(
+                                            controlMode, shahidMode,
+                                            hidConnected = true,
+                                            airAlreadyRunning = airMouseEnabled
+                                        )
                                     ) {
-                                        toggleAirMouse()
+                                        startAirMouseSensor()
                                     }
                                 }
                             }
@@ -575,11 +577,12 @@ class MainActivity : Activity() {
         })
 
         // Segmented mode switch: touch / navigation / air.
+        // One capsule border only: the switch container carries the
+        // stroke, the three cells inside are borderless, so there is
+        // no double/clipped border around the active cell.
         val modeSwitch = horizontalRow().apply {
-            background = shape(Color.rgb(24, 24, 28), 28, goldStroke())
+            background = shape(Color.rgb(24, 24, 28), 26, goldStroke())
             setPadding(dp(4), dp(4), dp(4), dp(4))
-            clipChildren = false
-            clipToPadding = false
         }
         modeTouchButton = makeButton("◎  لمس") { setControlMode(ControlMode.TOUCH) }
         modeNavButton = makeButton("✥  تنقّل") { setControlMode(ControlMode.NAV) }
@@ -587,44 +590,45 @@ class MainActivity : Activity() {
         for (button in listOf(modeTouchButton, modeNavButton, modeAirButton)) {
             button.textSize = 13f
             button.gravity = Gravity.CENTER
-            button.includeFontPadding = true
             button.setPadding(0, 0, 0, 0)
+            button.includeFontPadding = false
             modeSwitch.addView(button, LinearLayout.LayoutParams(0, dp(42), 1f).apply {
                 setMargins(dp(2), 0, dp(2), 0)
             })
         }
-        root.addView(modeSwitch, LinearLayout.LayoutParams(-1, dp(54)).apply {
+        root.addView(modeSwitch, LinearLayout.LayoutParams(-1, dp(52)).apply {
             topMargin = dp(2)
-            bottomMargin = dp(10)
+            bottomMargin = dp(8)
         })
 
         // Main interactive surface, as large as possible.
-        controlArea = FrameLayout(this).apply {
-            background = shape(Color.rgb(24, 24, 28), 20, goldStroke())
-            clipChildren = false
-            clipToPadding = false
-        }
+        // No outer card: each inner surface carries its own single
+        // border, so the touchpad/scroll strips never show a double
+        // or clipped frame inside another frame.
+        controlArea = FrameLayout(this)
         touchControlLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(8), dp(8), dp(8), dp(8))
+            setPadding(0, 0, 0, 0)
         }
         val touchTopRow = horizontalRow()
-        touchPad = makeText("◉\nلوحة اللمس", 12f, mutedColor, true).apply {
+        touchPad = makeText("◉\n\nلوحة اللمس", 12f, mutedColor, true).apply {
             background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
                 intArrayOf(Color.rgb(40, 39, 36), Color.rgb(28, 28, 32))
             ).apply {
-                cornerRadius = dp(16).toFloat()
+                cornerRadius = dp(20).toFloat()
                 setStroke(dp(1), goldStroke())
             }
-            setPadding(dp(10), dp(10), dp(10), dp(10))
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            setLineSpacing(0f, 1.25f)
             setOnTouchListener { view, event -> handleTouchPad(view, event) }
         }
         touchTopRow.addView(touchPad, LinearLayout.LayoutParams(0, -1, 1f).apply {
             setMargins(0, 0, dp(8), dp(8))
         })
         verticalScrollStrip = makeText("↕\nتمرير", 12f, accentColor, true).apply {
-            background = shape(Color.rgb(34, 33, 30), 16, goldStroke())
+            background = shape(Color.rgb(34, 33, 30), 20, goldStroke())
+            setLineSpacing(0f, 1.25f)
             setOnTouchListener { view, event -> handleVerticalScroll(view, event) }
         }
         touchTopRow.addView(verticalScrollStrip, LinearLayout.LayoutParams(dp(54), -1).apply {
@@ -632,11 +636,11 @@ class MainActivity : Activity() {
         })
         touchControlLayout.addView(touchTopRow, LinearLayout.LayoutParams(-1, 0, 1f))
         horizontalScrollStrip = makeText("↔  تمرير أفقي  ↔", 11.5f, accentColor, true).apply {
-            background = shape(Color.rgb(34, 33, 30), 16, goldStroke())
+            background = shape(Color.rgb(34, 33, 30), 20, goldStroke())
             setOnTouchListener { view, event -> handleHorizontalScroll(view, event) }
         }
         touchControlLayout.addView(
-            horizontalScrollStrip, LinearLayout.LayoutParams(-1, dp(42))
+            horizontalScrollStrip, LinearLayout.LayoutParams(-1, dp(44))
         )
 
 
@@ -644,16 +648,16 @@ class MainActivity : Activity() {
         // tapping the air surface itself clicks at the cursor.
         airControlsRow = horizontalRow().apply {
             visibility = View.GONE
-            setPadding(dp(2), dp(8), dp(2), 0)
+            setPadding(0, dp(8), 0, 0)
         }
         val calibrateButton = makeButton("◎ معايرة") {
             calibrateAndCenterCursor()
         }.apply {
-            background = shape(Color.rgb(42, 42, 48), 22, goldStroke())
+            background = shape(Color.rgb(42, 42, 48), 20, goldStroke())
             setTextColor(accentColor)
         }
         airControlsRow.addView(
-            calibrateButton, LinearLayout.LayoutParams(-1, dp(52))
+            calibrateButton, LinearLayout.LayoutParams(-1, dp(48))
         )
         touchControlLayout.addView(airControlsRow, LinearLayout.LayoutParams(-1, -2))
         controlArea.addView(touchControlLayout, FrameLayout.LayoutParams(-1, -1))
@@ -928,16 +932,7 @@ class MainActivity : Activity() {
         }
         root.requestApplyInsets()
         applyShahidModeUi()
-        // Restore the last chosen mode (touch/nav/air) instead of
-        // always returning to touch after leaving the app.
-        val savedMode = runCatching {
-            ControlMode.valueOf(
-                getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
-                    .getString("control_mode", ControlMode.TOUCH.name)
-                    ?: ControlMode.TOUCH.name
-            )
-        }.getOrDefault(ControlMode.TOUCH)
-        setControlMode(if (shahidMode) ControlMode.NAV else savedMode)
+        restoreSavedControlMode()
         checkHidSupport()
     }
 
@@ -1086,8 +1081,7 @@ class MainActivity : Activity() {
         for ((mode, button) in buttons) {
             val active = mode == controlMode
             button.background = shape(
-                if (active) accentColor else Color.rgb(42, 42, 48), 24,
-                if (active) accentColor else goldStroke()
+                if (active) accentColor else Color.TRANSPARENT, 22
             )
             button.setTextColor(
                 if (active) Color.rgb(24, 20, 10) else whiteColor
@@ -1099,18 +1093,9 @@ class MainActivity : Activity() {
         shahidMode = !shahidMode
         getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
             .edit().putBoolean("shahid_mode", shahidMode).apply()
-        if (shahidMode && airMouseEnabled) toggleAirMouse()
+        if (shahidMode) stopAirMouseSensor()
         applyShahidModeUi()
-        // Restore the last chosen mode (touch/nav/air) instead of
-        // always returning to touch after leaving the app.
-        val savedMode = runCatching {
-            ControlMode.valueOf(
-                getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
-                    .getString("control_mode", ControlMode.TOUCH.name)
-                    ?: ControlMode.TOUCH.name
-            )
-        }.getOrDefault(ControlMode.TOUCH)
-        setControlMode(if (shahidMode) ControlMode.NAV else savedMode)
+        restoreSavedControlMode()
         val device = host
         switchingHidMode = device != null &&
             hidService?.isConnected(device) == true
@@ -2040,16 +2025,35 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * Restore the last chosen mode (touch/nav/air) on entry and on
+     * every return to the app. Air used to fall back to touch
+     * because stopping its sensor on pause also switched the mode.
+     */
+    private fun restoreSavedControlMode() {
+        val saved = getSharedPreferences(
+            "xiaomi_air_remote", Context.MODE_PRIVATE
+        ).getString("control_mode", null)
+        setControlMode(ControlModeStore.restore(saved, shahidMode))
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::modeAirButton.isInitialized) {
+            restoreSavedControlMode()
+        }
+    }
+
     private fun setControlMode(requested: ControlMode) {
         val mode = if (shahidMode) ControlMode.NAV else requested
         if (mode == ControlMode.AIR && !airMouseEnabled) {
             // Try to start now; if not connected yet the air UI still
             // shows and the sensor starts on connection, so restoring
             // the saved air mode never falls back to touch.
-            toggleAirMouse()
+            startAirMouseSensor()
         }
         if (mode != ControlMode.AIR && airMouseEnabled) {
-            toggleAirMouse()
+            stopAirMouseSensor()
         }
         controlMode = mode
         if (!shahidMode) {
@@ -2069,9 +2073,9 @@ class MainActivity : Activity() {
             sendMouse(0, 0, 0, 0)
         }
         touchPad.text = if (mode == ControlMode.AIR) {
-            "✣\nوجّه الهاتف وحرّكه لتحريك المؤشر، والمس السطح للنقر عند موضع المؤشر"
+            "✣\n\nوجّه الهاتف وحرّكه لتحريك المؤشر\nوالمس السطح للنقر عند موضع المؤشر"
         } else {
-            "◉\nلوحة اللمس"
+            "◉\n\nلوحة اللمس"
         }
         refreshModeSwitch()
     }
@@ -2530,44 +2534,45 @@ class MainActivity : Activity() {
     }
 
     private fun toggleAirMouse() {
-        if (shahidMode && !airMouseEnabled) {
+        if (airMouseEnabled) stopAirMouseSensor() else startAirMouseSensor()
+    }
+
+    private fun startAirMouseSensor() {
+        if (shahidMode) {
             show("Air Mouse معطّل في وضع شاهد")
             return
         }
-        if (!airMouseEnabled) {
-            val device = host
-            if (device == null || hidService?.isConnected(device) != true) {
-                show("اتصل بالتلفزيون أولاً")
-                return
-            }
-
-            if (!airMouse.start()) {
-                show("مستشعر اتجاه الهاتف غير متاح")
-                return
-            }
-
-            airMouseEnabled = true
-            airMouse.active = true
-            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-
-        } else {
-            airMouseEnabled = false
-            airMouse.stop()
-            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-
-            if (mouseButtonsHeld != 0) {
-                mouseButtonsHeld = 0
-                sendMouse(0, 0, 0, 0)
-            }
-            if (controlMode == ControlMode.AIR) {
-                controlMode = ControlMode.TOUCH
-                if (::airControlsRow.isInitialized) {
-                    airControlsRow.visibility = View.GONE
-                }
-                touchPad.text = "◉\nلوحة اللمس"
-                refreshModeSwitch()
-            }
+        if (airMouseEnabled) return
+        val device = host
+        if (device == null || hidService?.isConnected(device) != true) {
+            // Keep the air UI; the sensor starts on connection, so
+            // restoring saved air mode never falls back to touch.
+            return
         }
+        if (!airMouse.start()) {
+            show("مستشعر اتجاه الهاتف غير متاح")
+            return
+        }
+        airMouseEnabled = true
+        airMouse.active = true
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    /**
+     * Stop only the sensor (pause/disconnect). The chosen mode is
+     * preserved, so returning to the app reopens on air when air
+     * was the last mode, exactly like touch and nav.
+     */
+    private fun stopAirMouseSensor() {
+        if (!airMouseEnabled) return
+        airMouseEnabled = false
+        airMouse.stop()
+        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (mouseButtonsHeld != 0) {
+            mouseButtonsHeld = 0
+            sendMouse(0, 0, 0, 0)
+        }
+        controlMode = ControlModeStore.modeAfterSensorStop(controlMode)
     }
 
 
@@ -4977,7 +4982,7 @@ class MainActivity : Activity() {
             status.text = "غير متصل"
             status.setTextColor(mutedColor)
             connectButton.text = "اتصال"
-            if (airMouseEnabled) toggleAirMouse()
+            stopAirMouseSensor()
         } else {
             connectEverything()
         }
@@ -4987,7 +4992,7 @@ class MainActivity : Activity() {
         super.onPause()
         releaseAllControls()
         stopVoiceTalk()
-        if (airMouseEnabled) toggleAirMouse()
+        stopAirMouseSensor()
     }
 
         override fun onDestroy() {
