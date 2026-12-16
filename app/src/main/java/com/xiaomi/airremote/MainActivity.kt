@@ -329,6 +329,23 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * Button background with the icon drawable centered exactly in the
+     * button. A compound drawable on an empty TextView sticks to the
+     * start edge in RTL instead of centering, which is what Ahmad saw.
+     */
+    private fun centeredIconBackground(
+        color: Int, stroke: Int, icon: BitmapDrawable
+    ): android.graphics.drawable.LayerDrawable {
+        icon.gravity = Gravity.CENTER
+        return android.graphics.drawable.LayerDrawable(
+            arrayOf(shape(color, 16, stroke), icon)
+        ).apply {
+            setLayerGravity(1, Gravity.CENTER)
+            setLayerSize(1, dp(26), dp(26))
+        }
+    }
+
     private fun makeText(
         value: String,
         size: Float,
@@ -412,7 +429,9 @@ class MainActivity : Activity() {
     private fun buildInterface() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            clipChildren = false
+            clipToPadding = false
+            setPadding(dp(12), dp(10), dp(12), dp(10))
             background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
                 intArrayOf(Color.rgb(10, 10, 12), Color.rgb(20, 19, 18), Color.rgb(12, 12, 14))
@@ -457,12 +476,13 @@ class MainActivity : Activity() {
         })
 
         val powerButton = makeButton("") { sendConsumer(0x0030) }.apply {
-            setCompoundDrawablesWithIntrinsicBounds(powerIconDrawable(), null, null, null)
-            compoundDrawablePadding = 0
             setPadding(0, 0, 0, 0)
             gravity = Gravity.CENTER
+            textAlignment = View.TEXT_ALIGNMENT_CENTER
             contentDescription = "طاقة"
-            background = shape(Color.rgb(30, 30, 34), 16, goldStroke())
+            background = centeredIconBackground(
+                Color.rgb(30, 30, 34), goldStroke(), powerIconDrawable()
+            )
             setTextColor(accentColor)
             setOnLongClickListener {
                 sendAdbKeyEvent(26, "الطاقة")
@@ -473,12 +493,13 @@ class MainActivity : Activity() {
             setMargins(0, 0, dp(6), 0)
         })
         val assistantButton = makeButton("") {}.apply {
-            setCompoundDrawablesWithIntrinsicBounds(assistantIconDrawable(), null, null, null)
-            compoundDrawablePadding = 0
             setPadding(0, 0, 0, 0)
             gravity = Gravity.CENTER
+            textAlignment = View.TEXT_ALIGNMENT_CENTER
             contentDescription = "مساعد Google"
-            background = shape(Color.rgb(30, 30, 34), 16, goldStroke())
+            background = centeredIconBackground(
+                Color.rgb(30, 30, 34), goldStroke(), assistantIconDrawable()
+            )
             setTextColor(accentColor)
             // Tap opens the assistant UI; press-and-hold is push-to-talk:
             // the phone microphone streams to the TV assistant.
@@ -556,7 +577,8 @@ class MainActivity : Activity() {
         val modeSwitch = horizontalRow().apply {
             background = shape(Color.rgb(24, 24, 28), 28, goldStroke())
             setPadding(dp(4), dp(4), dp(4), dp(4))
-            elevation = dp(3).toFloat()
+            clipChildren = false
+            clipToPadding = false
         }
         modeTouchButton = makeButton("◎  لمس") { setControlMode(ControlMode.TOUCH) }
         modeNavButton = makeButton("✥  تنقّل") { setControlMode(ControlMode.NAV) }
@@ -570,14 +592,16 @@ class MainActivity : Activity() {
                 setMargins(dp(2), 0, dp(2), 0)
             })
         }
-        root.addView(modeSwitch, LinearLayout.LayoutParams(-1, dp(50)).apply {
-            bottomMargin = dp(6)
+        root.addView(modeSwitch, LinearLayout.LayoutParams(-1, dp(54)).apply {
+            topMargin = dp(2)
+            bottomMargin = dp(10)
         })
 
         // Main interactive surface, as large as possible.
         controlArea = FrameLayout(this).apply {
             background = shape(Color.rgb(24, 24, 28), 20, goldStroke())
-            elevation = dp(3).toFloat()
+            clipChildren = false
+            clipToPadding = false
         }
         touchControlLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1779,7 +1803,9 @@ class MainActivity : Activity() {
             return
         }
         voiceTalking = true
-        assistantButtonRef?.background = shape(accentColor, 16, accentColor)
+        assistantButtonRef?.background = centeredIconBackground(
+            accentColor, accentColor, assistantIconDrawable()
+        )
         status.text = "جارٍ الاستماع… تحدث الآن"
         status.setTextColor(accentColor)
         activityScope.launch {
@@ -1835,8 +1861,10 @@ class MainActivity : Activity() {
                 }
                 recorder?.release()
                 withContext(Dispatchers.IO) { atvRemote.endVoice() }
-                assistantButtonRef?.background =
-                    shape(Color.rgb(30, 30, 34), 16, goldStroke())
+                assistantButtonRef?.background = centeredIconBackground(
+                    Color.rgb(30, 30, 34), goldStroke(),
+                    assistantIconDrawable()
+                )
                 status.text = if (host != null) "متصل بالتلفزيون" else "غير متصل"
             }
         }
