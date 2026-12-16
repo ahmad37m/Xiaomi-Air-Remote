@@ -84,8 +84,6 @@ class MainActivity : Activity() {
     private lateinit var modeTouchButton: TextView
     private lateinit var modeNavButton: TextView
     private lateinit var modeAirButton: TextView
-    private lateinit var airSensitivityRow: LinearLayout
-    private lateinit var airSensitivityLabel: TextView
     private lateinit var airControlsRow: LinearLayout
     private var mouseButtonsHeld = 0
     // Estimated cursor position (fraction of screen), tracked from
@@ -121,7 +119,8 @@ class MainActivity : Activity() {
     private val volumeBubbleHandler = Handler(Looper.getMainLooper())
     private var tvVolume: AdbCommands.VolumeLevel? = null
 
-    private var airSensitivity = AirMouseSensitivity.DEFAULT
+    // Fixed at Ahmad's request: sensitivity is always 1000.
+    private val airSensitivity = 1000f
 
         private val airMouse by lazy {
         AirMouse(sensorManager) { dx, dy ->
@@ -219,6 +218,11 @@ class MainActivity : Activity() {
                                 // lands where the visible cursor is.
                                 if (!shahidMode) {
                                     calibrateAndCenterCursor(silent = true)
+                                    if (controlMode == ControlMode.AIR &&
+                                        !airMouseEnabled
+                                    ) {
+                                        toggleAirMouse()
+                                    }
                                 }
                             }
 
@@ -306,9 +310,6 @@ class MainActivity : Activity() {
             getSystemService(Context.SENSOR_SERVICE) as SensorManager
         val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
         shahidMode = prefs.getBoolean("shahid_mode", false)
-        airSensitivity = AirMouseSensitivity.clamp(
-            prefs.getFloat("air_sensitivity", AirMouseSensitivity.DEFAULT)
-        )
         loadSavedShortcuts()
         buildInterface()
         requestBluetoothPermissions()
@@ -638,20 +639,6 @@ class MainActivity : Activity() {
             horizontalScrollStrip, LinearLayout.LayoutParams(-1, dp(42))
         )
 
-        // Air Mouse sensitivity, visible only in air mode.
-        airSensitivityLabel = makeText(
-            "حساسية الحركة ${airSensitivity.toInt()}", 10f, mutedColor, true
-        ).apply { gravity = Gravity.CENTER_VERTICAL or Gravity.START }
-        airSensitivityRow = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-            setPadding(dp(6), dp(6), dp(6), 0)
-            addView(airSensitivityLabel)
-            addView(makeSensitivitySlider { value ->
-                airSensitivityLabel.text = "حساسية الحركة ${value.toInt()}"
-            }, LinearLayout.LayoutParams(-1, dp(28)))
-        }
-        touchControlLayout.addView(airSensitivityRow, LinearLayout.LayoutParams(-1, -2))
 
         // Air mode controls: big click/hold button + calibrate.
         airControlsRow = horizontalRow().apply {
@@ -977,33 +964,17 @@ class MainActivity : Activity() {
         }
         root.requestApplyInsets()
         applyShahidModeUi()
-        setControlMode(if (shahidMode) ControlMode.NAV else ControlMode.TOUCH)
+        // Restore the last chosen mode (touch/nav/air) instead of
+        // always returning to touch after leaving the app.
+        val savedMode = runCatching {
+            ControlMode.valueOf(
+                getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
+                    .getString("control_mode", ControlMode.TOUCH.name)
+                    ?: ControlMode.TOUCH.name
+            )
+        }.getOrDefault(ControlMode.TOUCH)
+        setControlMode(if (shahidMode) ControlMode.NAV else savedMode)
         checkHidSupport()
-    }
-
-    private fun makeSensitivitySlider(onValue: (Float) -> Unit): SeekBar {
-        return SeekBar(this).tintGold().apply {
-            max = AirMouseSensitivity.SLIDER_MAX
-            progress = AirMouseSensitivity.sensitivityToProgress(airSensitivity)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    airSensitivity = AirMouseSensitivity.progressToSensitivity(progress)
-                    airMouse.pixelsPerRadian = airSensitivity
-                    onValue(airSensitivity)
-                    if (::airSensitivityLabel.isInitialized) {
-                        airSensitivityLabel.text =
-                            "حساسية الحركة ${airSensitivity.toInt()}"
-                    }
-                    if (fromUser) {
-                        getSharedPreferences(
-                            "xiaomi_air_remote", Context.MODE_PRIVATE
-                        ).edit().putFloat("air_sensitivity", airSensitivity).apply()
-                    }
-                }
-                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-            })
-        }
     }
 
     private fun showSettingsDialog() {
@@ -1114,13 +1085,6 @@ class MainActivity : Activity() {
             bottomMargin = dp(12)
         })
 
-        val sensitivityLabel = makeText(
-            "حساسية Air Mouse: ${airSensitivity.toInt()}", 13f, mutedColor, true
-        ).apply { gravity = Gravity.CENTER_VERTICAL or Gravity.START }
-        form.addView(sensitivityLabel, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
-        form.addView(makeSensitivitySlider { value ->
-            sensitivityLabel.text = "حساسية Air Mouse: ${value.toInt()}"
-        }, LinearLayout.LayoutParams(-1, dp(36)))
 
         for (button in listOf(connectAllButton, shahidToggle)) {
             button.includeFontPadding = true
@@ -1128,7 +1092,6 @@ class MainActivity : Activity() {
             button.setPadding(dp(12), dp(6), dp(12), dp(6))
             if (button.textSize > 13.5f) button.textSize = 13.5f
         }
-        sensitivityLabel.includeFontPadding = true
         val scroll = ScrollView(this).apply { addView(form) }
         dialog = themedBuilder()
             .setTitle("الإعدادات")
@@ -1174,7 +1137,16 @@ class MainActivity : Activity() {
             .edit().putBoolean("shahid_mode", shahidMode).apply()
         if (shahidMode && airMouseEnabled) toggleAirMouse()
         applyShahidModeUi()
-        setControlMode(if (shahidMode) ControlMode.NAV else ControlMode.TOUCH)
+        // Restore the last chosen mode (touch/nav/air) instead of
+        // always returning to touch after leaving the app.
+        val savedMode = runCatching {
+            ControlMode.valueOf(
+                getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
+                    .getString("control_mode", ControlMode.TOUCH.name)
+                    ?: ControlMode.TOUCH.name
+            )
+        }.getOrDefault(ControlMode.TOUCH)
+        setControlMode(if (shahidMode) ControlMode.NAV else savedMode)
         val device = host
         switchingHidMode = device != null &&
             hidService?.isConnected(device) == true
@@ -2107,25 +2079,23 @@ class MainActivity : Activity() {
     private fun setControlMode(requested: ControlMode) {
         val mode = if (shahidMode) ControlMode.NAV else requested
         if (mode == ControlMode.AIR && !airMouseEnabled) {
+            // Try to start now; if not connected yet the air UI still
+            // shows and the sensor starts on connection, so restoring
+            // the saved air mode never falls back to touch.
             toggleAirMouse()
-            if (!airMouseEnabled) {
-                // Air Mouse could not start (e.g. not connected); stay put.
-                refreshModeSwitch()
-                return
-            }
         }
         if (mode != ControlMode.AIR && airMouseEnabled) {
             toggleAirMouse()
         }
         controlMode = mode
+        if (!shahidMode) {
+            getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
+                .edit().putString("control_mode", mode.name).apply()
+        }
         touchControlLayout.visibility =
             if (mode == ControlMode.NAV) View.GONE else View.VISIBLE
         navPad.visibility =
             if (mode == ControlMode.NAV) View.VISIBLE else View.GONE
-        if (::airSensitivityRow.isInitialized) {
-            airSensitivityRow.visibility =
-                if (mode == ControlMode.AIR) View.VISIBLE else View.GONE
-        }
         if (::airControlsRow.isInitialized) {
             airControlsRow.visibility =
                 if (mode == ControlMode.AIR) View.VISIBLE else View.GONE
@@ -2615,9 +2585,6 @@ class MainActivity : Activity() {
             }
             if (controlMode == ControlMode.AIR) {
                 controlMode = ControlMode.TOUCH
-                if (::airSensitivityRow.isInitialized) {
-                    airSensitivityRow.visibility = View.GONE
-                }
                 if (::airControlsRow.isInitialized) {
                     airControlsRow.visibility = View.GONE
                 }
