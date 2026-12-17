@@ -186,9 +186,9 @@ class AdbMdnsDiscovery(context: Context) {
                 fallbackPort?.let { return@withContext it }
                 val label = if (serviceType.contains("pairing")) "الإقران" else "الاتصال"
                 throw IllegalStateException(
-                    "لم يتم العثور على منفذ $label عبر الاكتشاف التلقائي. " +
-                        "أبقِ شاشة «الإقران برمز» مفتوحة على التلفزيون، " +
-                        "أو أدخل منفذ الإقران الظاهر عليها يدوياً."
+                    "لم يتم العثور على خدمة $label عبر الاكتشاف التلقائي. " +
+                        "أبقِ شاشة «الإقران برمز» مفتوحة على التلفزيون " +
+                        "وتأكد أن الجوال والتلفزيون على Wi-Fi نفسها، ثم أعد المحاولة."
                 )
             }
         }

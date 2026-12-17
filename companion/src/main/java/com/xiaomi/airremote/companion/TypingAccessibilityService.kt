@@ -102,6 +102,27 @@ class TypingAccessibilityService : AccessibilityService() {
         }.onFailure { callback(null) }
     }
 
+    /**
+     * Six-digit pairing code currently visible on the TV screen, read
+     * through accessibility so the phone pairs automatically and the
+     * user is never asked to type a code or a port.
+     */
+    fun visiblePairingCode(): String? = runCatching {
+        val root = rootInActiveWindow ?: return@runCatching null
+        val texts = mutableListOf<String>()
+        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 12 || texts.size > 200) return
+            node.text?.toString()?.let { texts += it }
+            node.contentDescription?.toString()?.let { texts += it }
+            for (i in 0 until node.childCount) walk(node.getChild(i), depth + 1)
+        }
+        walk(root, 0)
+        val joined = texts.joinToString(" ")
+        Regex("(?<!\\d)(\\d{6})(?!\\d)").find(joined)?.groupValues?.get(1)
+            ?: Regex("(?<!\\d)(\\d(?:\\s\\d){5})(?!\\d)")
+                .find(joined)?.groupValues?.get(1)?.replace(" ", "")
+    }.getOrNull()
+
     /** Appends [text] to the focused editable field. Returns success. */
     fun typeText(text: String): Boolean = runCatching { typeTextInternal(text) }.getOrDefault(false)
 
