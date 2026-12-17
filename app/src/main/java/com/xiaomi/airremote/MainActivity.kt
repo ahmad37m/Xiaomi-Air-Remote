@@ -388,7 +388,7 @@ class MainActivity : Activity() {
      */
     private fun autoConnectOnOpen(retry: Boolean = true) {
         lastAutoConnectAt = System.currentTimeMillis()
-        discoverCompanionHost { ready ->
+        discoverCompanionHost {
             val target = companionTarget()
             if (target == null) {
                 if (retry) {
