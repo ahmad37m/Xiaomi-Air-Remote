@@ -177,41 +177,35 @@ class MainActivity : Activity() {
      * explicitly whenever the HID link is up or missing, so the user
      * can always tell whether Bluetooth actually connected.
      */
+    /** The one connection status, identical in header and settings. */
+    private fun connectionStatusText(): String {
+        val hid = hidConnected()
+        return when {
+            hid && companionConnected -> "متصل • Bluetooth والمرافق"
+            hid -> "متصل • Bluetooth"
+            hidConnecting -> "جارٍ اتصال Bluetooth..."
+            companionConnected -> "المرافق متصل • لا Bluetooth"
+            registered -> "Bluetooth جاهز • غير متصل"
+            else -> "غير متصل"
+        }
+    }
+
     private fun renderConnectionState() {
         if (!::status.isInitialized || !::connectButton.isInitialized) return
         if (voiceTalking) return
         val hid = hidConnected()
-        when {
-            hid && companionConnected -> {
-                status.text = "متصل • Bluetooth والمرافق"
-                status.setTextColor(greenColor)
-                connectButton.text = "فصل"
+        status.text = connectionStatusText()
+        status.setTextColor(
+            when {
+                hid -> greenColor
+                hidConnecting || companionConnected -> accentColor
+                else -> mutedColor
             }
-            hid -> {
-                status.text = "متصل • Bluetooth"
-                status.setTextColor(greenColor)
-                connectButton.text = "فصل"
-            }
-            hidConnecting -> {
-                status.text = "جارٍ اتصال Bluetooth..."
-                status.setTextColor(accentColor)
-                connectButton.text = "جارٍ الاتصال"
-            }
-            companionConnected -> {
-                status.text = "المرافق متصل • لا Bluetooth"
-                status.setTextColor(accentColor)
-                connectButton.text = "اتصال"
-            }
-            registered -> {
-                status.text = "Bluetooth جاهز • غير متصل"
-                status.setTextColor(mutedColor)
-                connectButton.text = "اتصال"
-            }
-            else -> {
-                status.text = "غير متصل"
-                status.setTextColor(mutedColor)
-                connectButton.text = "اتصال"
-            }
+        )
+        connectButton.text = when {
+            hid -> "فصل"
+            hidConnecting -> "جارٍ الاتصال"
+            else -> "اتصال"
         }
     }
 
@@ -362,6 +356,9 @@ class MainActivity : Activity() {
         // start it on entry (when permitted) so the saved TV reconnects
         // automatically instead of waiting for a separate action.
         if (hasBluetoothPermissions()) registerHid()
+        // Wireless Debugging is a one-time setup: when its pairing is
+        // already saved, reconnect silently on entry -- no prompt.
+        adbHost()?.let { reconnectWirelessAdb(it, silent = true) }
     }
 
     private fun dp(value: Int): Int =
@@ -990,9 +987,12 @@ class MainActivity : Activity() {
             setPadding(dp(20), dp(10), dp(20), dp(4))
         }
         val connectionText = makeText(
-            "اتصال واحد يربط كل الخدمات: Bluetooth HID والمرافق والمفضلة " +
-                "والعربية والمساعد والمشاركة. لا بيانات تُدخل يدوياً؛ " +
-                "يُضبط المرافق تلقائياً بعد اتصال تصحيح الأخطاء اللاسلكي.",
+            "الحالة: ${connectionStatusText()}\n" +
+                "Bluetooth هو الاتصال الأساسي الدائم: يتصل مرة واحدة " +
+                "بالتلفزيون المحفوظ ولا يُطلب في كل مرة. تصحيح الأخطاء " +
+                "اللاسلكي إعداد لمرة واحدة خلف زر الاتصال الواحد نفسه " +
+                "للمفضلة والمرافق، يُحفظ إقرانه ويعيد الاتصال تلقائياً " +
+                "بصمت دون مطالبات عند كل ضغطة.",
             13f, mutedColor, true
         ).apply {
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
@@ -4126,7 +4126,7 @@ class MainActivity : Activity() {
     private fun clickInApp() {
         if (companionTarget() == null) {
             clickFocusedItem()
-            showCompanionSetupDialog("النقر على المحتوى")
+            showCompanionNeededOnce("النقر على المحتوى")
             return
         }
         activityScope.launch {
@@ -4148,7 +4148,7 @@ class MainActivity : Activity() {
             }
             if (!CompanionClient.accessibilityOf(ping)) {
                 clickFocusedItem()
-                showCompanionSetupDialog("النقر على المحتوى")
+                showCompanionNeededOnce("النقر على المحتوى")
                 return@launch
             }
             val (tapOk, tapResult) = companionCommandSuspend(
@@ -4350,8 +4350,27 @@ class MainActivity : Activity() {
      * embedded in Mi Remote) plus step-by-step activation guidance.
      */
     private fun showCompanionNeededOnce(feature: String) {
+        // No connection prompt per press: if the one-time Wireless
+        // Debugging pairing is saved, set the companion up silently.
+        if (adbHost() != null) {
+            ensureCompanionReady(silent = true)
+            if (companionNeededShown.add(feature)) {
+                show("جارٍ ربط المرافق تلقائياً لـ$feature…")
+            }
+            return
+        }
         if (!companionNeededShown.add(feature)) return
-        showCompanionSetupDialog(feature)
+        themedBuilder()
+            .setTitle("إعداد لمرة واحدة")
+            .setMessage(
+                "$feature يحتاج المرافق على الشاشة. اضغط الزر وسيتم " +
+                    "إعداد تصحيح الأخطاء اللاسلكي مرة واحدة خلف زر " +
+                    "الاتصال الواحد، ثم يُحفظ ولا يُطلب في كل مرة. " +
+                    "Bluetooth يبقى متصلاً كما هو."
+            )
+            .setPositiveButton("اتصال واحد") { _, _ -> connectEverything() }
+            .setNegativeButton("لاحقاً", null)
+            .show()
     }
 
     private fun showCompanionSetupDialog(feature: String? = null) {
@@ -4389,7 +4408,7 @@ class MainActivity : Activity() {
             if (host == null) {
                 status.text = "اقترن Wi-Fi بالشاشة أولاً: فعّل «تصحيح " +
                     "الأخطاء اللاسلكي» على الشاشة ثم اضغط «إعداد Wi-Fi» " +
-                    "بالأسفل، وبعد الإقران عد واضغط زر التثبيت."
+                    "بالأسفل مرة واحدة، وبعدها عد واضغط زر التثبيت."
                 return@makeButton
             }
             setInstalling(true)
@@ -4417,9 +4436,9 @@ class MainActivity : Activity() {
             setTextColor(Color.rgb(24, 20, 8))
             textSize = 16f
         }
-        secondaryButton = makeButton("إعداد Wi-Fi") {
+        secondaryButton = makeButton("اتصال واحد") {
             dialog.dismiss()
-            showWirelessAdbDialog()
+            connectEverything()
         }.apply {
             background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
             setTextColor(accentColor)
@@ -4450,9 +4469,9 @@ class MainActivity : Activity() {
             .create()
         dialog.show()
         if (host == null) {
-            status.text = "المرافق غير مثبّت على الشاشة. أولاً اقترن " +
-                "Wi-Fi بالشاشة من «إعداد Wi-Fi» بالأسفل، ثم اضغط " +
-                "الزر الذهبي «ثبّت المرافق على الشاشة»."
+            status.text = "المرافق غير مثبّت على الشاشة. اضغط " +
+                "«اتصال واحد» بالأسفل لإعداد تصحيح الأخطاء اللاسلكي " +
+                "مرة واحدة، ثم الزر الذهبي «ثبّت المرافق على الشاشة»."
             return
         }
         activityScope.launch {
@@ -4932,7 +4951,7 @@ class MainActivity : Activity() {
         dialog.show()
     }
 
-    private fun reconnectWirelessAdb(hostAddress: String) {
+    private fun reconnectWirelessAdb(hostAddress: String, silent: Boolean = false) {
         wifiStatus = "جارٍ الاتصال بالتلفزيون عبر Wi-Fi..."
         Thread({
             try {
@@ -4948,13 +4967,13 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     wifiStatus = "Wi-Fi متصل • $hostAddress"
                     renderConnectionState()
-                    ensureCompanionReady()
-                    if (!atvRemote.isPaired) showAtvPairingDialog()
+                    ensureCompanionReady(silent = silent)
                 }
             } catch (error: Exception) {
                 runOnUiThread {
                     wifiStatus = "Wi-Fi غير متصل"
-                    showAdbPairingError(error)
+                    renderConnectionState()
+                    if (!silent) showAdbPairingError(error)
                 }
             }
         }, "XiaomiAirRemote-ADB-Reconnect").start()
@@ -4985,7 +5004,6 @@ class MainActivity : Activity() {
                     wifiStatus = "Wi-Fi متصل • $hostAddress"
                     renderConnectionState()
                     ensureCompanionReady()
-                    if (!atvRemote.isPaired) showAtvPairingDialog()
                 }
             } catch (error: Exception) {
                 runOnUiThread {
@@ -5077,16 +5095,18 @@ class MainActivity : Activity() {
         }
         val host = adbHost()
         if (host == null) {
-            // The only pairing the user ever sees: Wireless Debugging.
+            // One-time setup only, behind this same button: Wireless
+            // Debugging pairing for favorites/companion. Bluetooth
+            // above already connects on its own and is never re-asked.
             showWirelessAdbDialog()
             return
         }
-        ensureCompanionReady()
-        if (!atvRemote.isPaired) showAtvPairingDialog()
+        // Saved pairing: reconnect silently, no prompts per press.
+        reconnectWirelessAdb(host, silent = true)
     }
 
     /** Install/configure/verify the companion hub automatically via ADB. */
-    private fun ensureCompanionReady() {
+    private fun ensureCompanionReady(silent: Boolean = false) {
         val host = adbHost() ?: return
         activityScope.launch {
             try {
@@ -5119,7 +5139,7 @@ class MainActivity : Activity() {
                 linkStateText = "المرافق: متصل"
                 companionConnected = true
                 renderConnectionState()
-                if (!CompanionClient.accessibilityOf(response)) {
+                if (!silent && !CompanionClient.accessibilityOf(response)) {
                     themedBuilder()
                         .setTitle("خطوة واحدة على الشاشة")
                         .setMessage(companionActivationSteps())
@@ -5136,6 +5156,7 @@ class MainActivity : Activity() {
                 linkStateText = "المرافق: غير متصل"
                 companionConnected = false
                 renderConnectionState()
+                if (silent) return@launch
                 themedBuilder()
                     .setTitle("تعذر ربط المرافق")
                     .setMessage(
