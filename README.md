@@ -25,7 +25,7 @@ From the **Share Screen / TV Mirror** button:
 
 - **TV to phone**: mirror the TV screen on the phone (sequential frames) with **direct touch on the mirror** — tap to select what is under the finger, drag to scroll.
 - **Phone to TV**: mirror the phone screen on the TV (sequential frames).
-- **Send files to the TV**: pick one or more files on the phone and send them directly over the local network to `Download/Mi Remote` on the TV, with progress, overwrite confirmation on duplicate names, and success notices on both sides.
+- **Transfer files to the TV**: pick one or more files on the phone and send them directly over the local network to `Download/Mi Remote` on the TV, with progress, overwrite confirmation on duplicate names, and success notices on both sides.
 - **Receive files from the TV**: list files in `Download` and `Download/Mi Remote` on the TV with sizes, and pull the chosen ones to `Download/Mi Remote` on the phone with progress, overwrite confirmation, and a success message.
 - **Share from other apps**: Share → Mi Remote from any app sends the file(s) straight to the TV.
 - **Cast media**: play a phone video, image, or audio file on the TV directly over the local network without copying it, with video seeking and a stop button.
