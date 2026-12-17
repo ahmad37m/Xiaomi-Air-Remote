@@ -186,6 +186,86 @@ object CompanionClient {
         }
     }
 
+    /**
+     * TV -> phone: stream one file stored on the TV back to the phone.
+     * Returns null on success, or the companion error text. Blocking;
+     * call from IO dispatcher.
+     */
+    fun downloadFile(
+        host: String, token: String, name: String,
+        openOutput: (Long) -> java.io.OutputStream,
+        onProgress: (Long) -> Unit
+    ): String? {
+        Socket().use { socket ->
+            socket.connect(InetSocketAddress(host, PORT), 5000)
+            socket.soTimeout = 120_000
+            val encodedName = java.net.URLEncoder.encode(name, "UTF-8")
+            val head = "POST /download HTTP/1.1\r\n" +
+                "Host: $host:$PORT\r\n" +
+                "X-Token: $token\r\n" +
+                "X-File-Name: $encodedName\r\n" +
+                "Content-Length: 0\r\n" +
+                "Connection: close\r\n\r\n"
+            socket.getOutputStream().apply {
+                write(head.toByteArray(Charsets.UTF_8)); flush()
+            }
+            val input = java.io.BufferedInputStream(
+                socket.getInputStream()
+            )
+            val headerBytes = java.io.ByteArrayOutputStream()
+            var matched = 0
+            while (matched < 4) {
+                val b = input.read()
+                if (b < 0) return "انقطع الاتصال بالشاشة"
+                headerBytes.write(b)
+                matched = when {
+                    matched == 0 && b == '\r'.code -> 1
+                    matched == 1 && b == '\n'.code -> 2
+                    matched == 2 && b == '\r'.code -> 3
+                    matched == 3 && b == '\n'.code -> 4
+                    b == '\r'.code -> 1
+                    else -> 0
+                }
+                if (headerBytes.size() > 16_384) {
+                    return "رد غير مفهوم من الشاشة"
+                }
+            }
+            val lines = headerBytes.toString("UTF-8").split("\r\n")
+            val status = lines.firstOrNull()?.split(' ')
+                ?.getOrNull(1)?.toIntOrNull() ?: 0
+            val headers = lines.drop(1).mapNotNull { line ->
+                val i = line.indexOf(':')
+                if (i <= 0) null
+                else line.substring(0, i).trim().lowercase() to
+                    line.substring(i + 1).trim()
+            }.toMap()
+            val length = headers["content-length"]?.toLongOrNull() ?: -1L
+            if (status != 200) {
+                val body = input.readBytes().toString(Charsets.UTF_8)
+                return errorOf(body) ?: "رفضت الشاشة إرسال الملف"
+            }
+            var received = 0L
+            openOutput(length).use { out ->
+                val buffer = ByteArray(64 * 1024)
+                while (length < 0 || received < length) {
+                    val want = if (length < 0) buffer.size else
+                        minOf(buffer.size.toLong(), length - received)
+                            .toInt()
+                    if (want <= 0) break
+                    val n = input.read(buffer, 0, want)
+                    if (n < 0) break
+                    out.write(buffer, 0, n)
+                    received += n
+                    onProgress(received)
+                }
+            }
+            if (length >= 0 && received != length) {
+                return "انقطع النقل قبل اكتمال الملف؛ أعد المحاولة"
+            }
+            return null
+        }
+    }
+
     /** Companion state from a ping/status response, for the link bar. */
     fun accessibilityOf(response: String): Boolean =
         Regex("\"accessibility\"\\s*:\\s*true").containsMatchIn(response)
