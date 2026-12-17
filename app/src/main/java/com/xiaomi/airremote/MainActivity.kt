@@ -186,8 +186,8 @@ class MainActivity : Activity() {
             hid -> "متصل • Bluetooth"
             hidConnecting -> "جارٍ اتصال Bluetooth..."
             companionConnected -> "المرافق متصل • لا Bluetooth"
-            registered -> "Bluetooth جاهز • غير متصل"
-            else -> "غير متصل"
+            registered -> "Bluetooth غير متصل"
+            else -> "Bluetooth غير متصل"
         }
     }
 
@@ -203,11 +203,12 @@ class MainActivity : Activity() {
                 else -> mutedColor
             }
         )
-        connectButton.text = when {
-            hid -> "فصل"
-            hidConnecting -> "جارٍ الاتصال"
-            else -> "اتصال"
-        }
+        connectButton.text = "اتصال"
+        // Hidden in the normal connected/connecting state so the two
+        // large circles face each other like the approved design; it
+        // only appears when setup or a retry is actually needed.
+        connectButton.visibility =
+            if (hid || hidConnecting) View.GONE else View.VISIBLE
     }
 
     private val serviceConnection = object : ServiceConnection {
@@ -672,18 +673,21 @@ class MainActivity : Activity() {
         val headerActions = horizontalRow().apply {
             gravity = Gravity.CENTER_VERTICAL
         }
-        val brandMark = makeText("◉", 20f, accentColor, true).apply {
-            background = shape(Color.rgb(34, 32, 28), 22, goldStroke())
-            elevation = dp(4).toFloat()
+        val brandMark = makeText("", 20f, accentColor, true).apply {
+            background = centeredIconBackground(
+                Color.rgb(24, 23, 20), goldStroke(),
+                remoteIconDrawable(30), radius = 26, iconSize = 30
+            )
+            contentDescription = "Mi Remote"
         }
-        headerTop.addView(brandMark, LinearLayout.LayoutParams(dp(44), dp(44)).apply {
+        headerTop.addView(brandMark, LinearLayout.LayoutParams(dp(52), dp(52)).apply {
             setMargins(0, 0, dp(8), 0)
         })
         val titleColumn = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        titleColumn.addView(makeText("Mi Remote", 20f, whiteColor, true).apply {
+        titleColumn.addView(makeText("Mi Remote", 23f, whiteColor, true).apply {
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
             textAlignment = View.TEXT_ALIGNMENT_VIEW_START
             maxLines = 1
@@ -694,7 +698,7 @@ class MainActivity : Activity() {
             maxLines = 1
         }
         titleColumn.addView(status, LinearLayout.LayoutParams(-1, dp(18)))
-        headerTop.addView(titleColumn, LinearLayout.LayoutParams(0, dp(44), 1f).apply {
+        headerTop.addView(titleColumn, LinearLayout.LayoutParams(0, dp(52), 1f).apply {
             setMargins(0, 0, dp(8), 0)
         })
 
@@ -705,7 +709,7 @@ class MainActivity : Activity() {
             contentDescription = "طاقة"
             background = centeredIconBackground(
                 Color.rgb(24, 23, 20), accentColor,
-                powerIconDrawable(36), radius = 40, iconSize = 36
+                powerIconDrawable(46), radius = 44, iconSize = 46
             )
             setTextColor(accentColor)
             setOnLongClickListener {
@@ -717,13 +721,13 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
         }
-        powerColumn.addView(powerButton, LinearLayout.LayoutParams(dp(72), dp(72)))
+        powerColumn.addView(powerButton, LinearLayout.LayoutParams(dp(88), dp(88)))
         powerColumn.addView(
             makeText("تشغيل / إيقاف", 11f, mutedColor),
             LinearLayout.LayoutParams(-1, dp(20))
         )
         headerActions.addView(
-            powerColumn, LinearLayout.LayoutParams(0, dp(92), 1f)
+            powerColumn, LinearLayout.LayoutParams(0, dp(112), 1f)
         )
         val assistantButton = makeButton("") {}.apply {
             setPadding(0, 0, 0, 0)
@@ -732,7 +736,7 @@ class MainActivity : Activity() {
             contentDescription = "مساعد Google"
             background = centeredIconBackground(
                 Color.rgb(24, 23, 20), accentColor,
-                assistantIconDrawable(36), radius = 40, iconSize = 36
+                assistantIconDrawable(46), radius = 44, iconSize = 46
             )
             setTextColor(accentColor)
             // Tap opens the assistant UI; press-and-hold is push-to-talk:
@@ -772,7 +776,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
         }
         assistantColumn.addView(
-            assistantButton, LinearLayout.LayoutParams(dp(72), dp(72))
+            assistantButton, LinearLayout.LayoutParams(dp(88), dp(88))
         )
         assistantColumn.addView(
             makeText("المساعد الصوتي", 11f, mutedColor),
@@ -785,30 +789,33 @@ class MainActivity : Activity() {
             background = shape(Color.rgb(58, 48, 24), 16, accentColor)
             setTextColor(accentColor)
         }
-        headerActions.addView(connectButton, LinearLayout.LayoutParams(dp(84), dp(40)).apply {
+        headerActions.addView(connectButton, LinearLayout.LayoutParams(dp(76), dp(38)).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setMargins(dp(4), 0, dp(4), dp(20))
+            setMargins(dp(2), 0, dp(2), dp(22))
         })
         headerActions.addView(
-            assistantColumn, LinearLayout.LayoutParams(0, dp(92), 1f)
+            assistantColumn, LinearLayout.LayoutParams(0, dp(112), 1f)
         )
-        val shareHeaderButton = makeButton("⧉") { showShareScreenDialog() }.apply {
-            textSize = 18f
+        val shareHeaderButton = makeButton("") { showShareScreenDialog() }.apply {
             setPadding(0, 0, 0, 0)
             contentDescription = "Share Screen / TV Mirror"
-            background = null
-            setTextColor(accentColor)
+            background = centeredIconBackground(
+                Color.TRANSPARENT, 0, shareIconDrawable(26),
+                radius = 22, iconSize = 26
+            )
         }
         headerTop.addView(shareHeaderButton, LinearLayout.LayoutParams(dp(44), dp(44)))
-        val settingsButton = makeButton("⚙") { showSettingsDialog() }.apply {
-            textSize = 18f
+        val settingsButton = makeButton("") { showSettingsDialog() }.apply {
             setPadding(0, 0, 0, 0)
-            background = null
-            setTextColor(accentColor)
+            contentDescription = "الإعدادات"
+            background = centeredIconBackground(
+                Color.TRANSPARENT, 0, gearIconDrawable(26),
+                radius = 22, iconSize = 26
+            )
         }
         headerTop.addView(settingsButton, LinearLayout.LayoutParams(dp(44), dp(44)))
-        header.addView(headerTop, LinearLayout.LayoutParams(-1, dp(44)))
-        header.addView(headerActions, LinearLayout.LayoutParams(-1, dp(92)).apply {
+        header.addView(headerTop, LinearLayout.LayoutParams(-1, dp(52)))
+        header.addView(headerActions, LinearLayout.LayoutParams(-1, dp(112)).apply {
             topMargin = dp(8)
         })
         root.addView(header)
@@ -827,14 +834,15 @@ class MainActivity : Activity() {
             background = shape(Color.rgb(24, 24, 28), 26, goldStroke())
             setPadding(dp(4), dp(4), dp(4), dp(4))
         }
-        modeTouchButton = makeButton("☝  اللمس") { setControlMode(ControlMode.TOUCH) }
-        modeNavButton = makeButton("✥  التنقّل") { setControlMode(ControlMode.NAV) }
-        modeAirButton = makeButton("✣  الهوائي") { setControlMode(ControlMode.AIR) }
+        modeTouchButton = makeButton("اللمس") { setControlMode(ControlMode.TOUCH) }
+        modeNavButton = makeButton("التنقّل") { setControlMode(ControlMode.NAV) }
+        modeAirButton = makeButton("الهوائي") { setControlMode(ControlMode.AIR) }
         for (button in listOf(modeTouchButton, modeNavButton, modeAirButton)) {
             button.textSize = 13f
             button.gravity = Gravity.CENTER
             button.setPadding(0, 0, 0, 0)
             button.includeFontPadding = false
+            button.compoundDrawablePadding = dp(7)
             modeSwitch.addView(button, LinearLayout.LayoutParams(0, dp(42), 1f).apply {
                 setMargins(dp(2), 0, dp(2), 0)
             })
@@ -854,14 +862,8 @@ class MainActivity : Activity() {
             setPadding(0, 0, 0, 0)
         }
         val touchTopRow = horizontalRow()
-        touchPad = makeText("◉", 22f, mutedColor, true).apply {
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(Color.rgb(40, 39, 36), Color.rgb(28, 28, 32))
-            ).apply {
-                cornerRadius = dp(24).toFloat()
-                setStroke(dp(1), goldStroke())
-            }
+        touchPad = makeText("", 15f, mutedColor, true).apply {
+            background = TouchPadBackground()
             setPadding(dp(16), dp(16), dp(16), dp(16))
             setLineSpacing(0f, 1.25f)
             setOnTouchListener { view, event -> handleTouchPad(view, event) }
@@ -1023,8 +1025,13 @@ class MainActivity : Activity() {
         // corrected by the real reading) in a bubble that fades;
         // long-pressing a volume button opens a temporary slider.
         fun volumeStepButton(symbol: String, usage: Int, delta: Int): TextView {
-            return makeText(symbol, 20f, accentColor, true).apply {
-                background = null
+            return makeText("", 20f, accentColor, true).apply {
+                contentDescription = if (delta < 0) "خفض الصوت" else "رفع الصوت"
+                background = centeredIconBackground(
+                    Color.TRANSPARENT, 0,
+                    speakerIconDrawable(26, if (delta < 0) -1 else 1),
+                    radius = 20, iconSize = 26
+                )
                 isClickable = true
                 isFocusable = true
                 val handler = Handler(Looper.getMainLooper())
@@ -1052,9 +1059,15 @@ class MainActivity : Activity() {
                 }
             }
         }
+        mediaRow.addView(View(this).apply {
+            setBackgroundColor(goldStroke())
+        }, LinearLayout.LayoutParams(dp(1), dp(30)).apply {
+            setMargins(dp(6), 0, dp(6), 0)
+            gravity = Gravity.CENTER_VERTICAL
+        })
         mediaRow.addView(volumeStepButton("−", 0x00EA, -1),
-            LinearLayout.LayoutParams(dp(48), dp(48)).apply {
-                setMargins(dp(2), 0, dp(2), 0)
+            LinearLayout.LayoutParams(dp(46), dp(48)).apply {
+                setMargins(dp(1), 0, dp(1), 0)
             })
         volumeLabel = makeText("", 15f, accentColor, true).apply {
             visibility = View.GONE
@@ -1063,21 +1076,24 @@ class MainActivity : Activity() {
         // volumeLabel is NOT added to this row: appearing/disappearing
         // in the row shifted the +/- buttons. It floats as an overlay
         // above the media panel instead (added at setContentView).
-        mediaRow.addView(volumeStepButton("+", 0x00E9, 1),
-            LinearLayout.LayoutParams(dp(48), dp(48)).apply {
-                setMargins(dp(2), 0, dp(2), 0)
-            })
-        val mute = makeButton("كتم") {
+        val mute = makeButton("") {
             sendConsumer(0x00E2)
             showVolumeBubble("كتم")
             refreshTvVolume(delayMs = 500)
         }.apply {
-            background = null
-            setTextColor(accentColor)
+            contentDescription = "كتم"
+            background = centeredIconBackground(
+                Color.TRANSPARENT, 0, speakerIconDrawable(26, 0),
+                radius = 20, iconSize = 26
+            )
         }
-        mediaRow.addView(mute, LinearLayout.LayoutParams(dp(56), dp(48)).apply {
-            setMargins(dp(2), 0, dp(2), 0)
+        mediaRow.addView(mute, LinearLayout.LayoutParams(dp(46), dp(48)).apply {
+            setMargins(dp(1), 0, dp(1), 0)
         })
+        mediaRow.addView(volumeStepButton("+", 0x00E9, 1),
+            LinearLayout.LayoutParams(dp(46), dp(48)).apply {
+                setMargins(dp(1), 0, dp(1), 0)
+            })
         mediaColumn.addView(mediaRow, LinearLayout.LayoutParams(-1, dp(52)))
         refreshTvVolume()
         mediaPanel.addView(mediaColumn, LinearLayout.LayoutParams(0, -2, 1f))
@@ -1087,24 +1103,26 @@ class MainActivity : Activity() {
         })
 
         // Bottom capsule bar: actions only.
+        root.addView(View(this).apply {
+            setBackgroundColor(Color.rgb(70, 58, 32))
+        }, LinearLayout.LayoutParams(-1, dp(1)))
         val bottomBar = horizontalRow().apply {
-            background = shape(Color.rgb(20, 20, 22), 24, goldStroke())
-            setPadding(dp(6), dp(6), dp(6), dp(6))
-            elevation = dp(5).toFloat()
+            background = null
+            setPadding(dp(6), dp(4), dp(6), dp(2))
         }
         // Four equal actions (Menu removed by Ahmad's choice), reorderable
         // by long-press + clear drag; order persists across restarts.
         val bottomItems = linkedMapOf<String, TextView>()
         val homeHolder = LinearLayout(this)
-        val homeItem = holdConsumerButton(homeHolder, "⌂\nالرئيسية", 0x0223)
+        val homeItem = holdConsumerButton(homeHolder, "الرئيسية", 0x0223)
         bottomItems["home"] = homeItem
-        bottomItems["back"] = makeButton("‹\nرجوع") {
+        bottomItems["back"] = makeButton("رجوع") {
             sendConsumer(0x0224)
         }.apply { textSize = 11f }
-        bottomItems["apps"] = makeButton("▦\nAPPS") {
+        bottomItems["apps"] = makeButton("APPS") {
             openTvAppsDrawer()
         }.apply { textSize = 11f }
-        bottomItems["keyboard"] = makeButton("⌨\nكتابة") {
+        bottomItems["keyboard"] = makeButton("كتابة") {
             showKeyboardDialog()
         }.apply { textSize = 11f }
         val bottomPrefs = getSharedPreferences(
@@ -1120,9 +1138,18 @@ class MainActivity : Activity() {
             for (id in bottomOrder) {
                 val item = bottomItems.getValue(id)
                 (item.parent as? android.view.ViewGroup)?.removeView(item)
-                item.includeFontPadding = true
+                item.includeFontPadding = false
                 item.gravity = Gravity.CENTER
                 item.background = null
+                item.compoundDrawablePadding = dp(3)
+                item.setCompoundDrawables(
+                    null,
+                    bottomIconDrawable(
+                        id,
+                        if (id == "home") accentColor else whiteColor
+                    ),
+                    null, null
+                )
                 item.setTextColor(
                     if (id == "home") accentColor else whiteColor
                 )
@@ -1143,7 +1170,7 @@ class MainActivity : Activity() {
                 renderBottomBar()
             }
         }
-        root.addView(bottomBar, LinearLayout.LayoutParams(-1, dp(66)))
+        root.addView(bottomBar, LinearLayout.LayoutParams(-1, dp(62)))
 
         val frame = android.widget.FrameLayout(this).apply {
             addView(root)
@@ -1458,6 +1485,11 @@ class MainActivity : Activity() {
             button.setTextColor(
                 if (active) Color.rgb(24, 20, 10) else whiteColor
             )
+            val iconColor =
+                if (active) Color.rgb(24, 20, 10) else accentColor
+            button.setCompoundDrawables(
+                modeIconDrawable(mode, iconColor), null, null, null
+            )
         }
     }
 
@@ -1552,41 +1584,101 @@ class MainActivity : Activity() {
     // colour and initial instead of the generic Android icon.
     private fun fallbackIconBitmap(packageName: String): Bitmap {
         val label = shortcutLabel(packageName)
-        val (background, foreground, glyph) = when {
-            packageName.contains("netflix", true) ->
-                Triple(Color.rgb(20, 20, 20), Color.rgb(229, 9, 20), "N")
-            packageName.contains("youtube", true) ->
-                Triple(Color.rgb(245, 245, 245), Color.rgb(255, 0, 0), "▶")
-            packageName.contains("shahid", true) ->
-                Triple(Color.rgb(0, 105, 120), Color.WHITE, "ش")
-            packageName.contains("stc", true) ->
-                Triple(Color.rgb(79, 0, 140), Color.WHITE, "S")
-            else -> Triple(
-                Color.rgb(42, 42, 48), accentColor,
-                label.trim().take(1).uppercase().ifEmpty { "▦" }
-            )
-        }
-        val side = dp(96)
+        val side = dp(116)
         val bitmap = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
-        val tile = GradientDrawable().apply {
-            setColor(background)
-            cornerRadius = dp(22).toFloat()
-            setStroke(dp(1), goldStroke())
-            setBounds(0, 0, side, side)
+        fun tile(colors: IntArray) {
+            GradientDrawable(
+                GradientDrawable.Orientation.TL_BR, colors
+            ).apply {
+                cornerRadius = dp(24).toFloat()
+                setStroke(dp(1), goldStroke())
+                setBounds(0, 0, side, side)
+            }.draw(canvas)
         }
-        tile.draw(canvas)
-        val paint = android.graphics.Paint(
-            android.graphics.Paint.ANTI_ALIAS_FLAG
-        ).apply {
-            color = foreground
-            textSize = side * 0.52f
-            typeface = Typeface.DEFAULT_BOLD
-            textAlign = android.graphics.Paint.Align.CENTER
+        fun textPaint(color: Int, size: Float) =
+            android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                this.color = color
+                textSize = size
+                typeface = Typeface.DEFAULT_BOLD
+                textAlign = android.graphics.Paint.Align.CENTER
+            }
+        fun centeredText(text: String, y: Float, paint: android.graphics.Paint) {
+            canvas.drawText(
+                text, side / 2f,
+                y - (paint.descent() + paint.ascent()) / 2f, paint
+            )
         }
-        val baseline = side / 2f -
-            (paint.descent() + paint.ascent()) / 2f
-        canvas.drawText(glyph, side / 2f, baseline, paint)
+        when {
+            packageName.contains("netflix", true) -> {
+                tile(intArrayOf(Color.rgb(28, 28, 28), Color.BLACK))
+                centeredText(
+                    "N", side * 0.52f,
+                    textPaint(Color.rgb(229, 9, 20), side * 0.72f)
+                )
+            }
+            packageName.contains("youtube", true) -> {
+                tile(intArrayOf(Color.WHITE, Color.rgb(235, 235, 235)))
+                val paint = android.graphics.Paint(
+                    android.graphics.Paint.ANTI_ALIAS_FLAG
+                ).apply { color = Color.rgb(255, 0, 0) }
+                canvas.drawRoundRect(
+                    android.graphics.RectF(
+                        side * 0.16f, side * 0.27f,
+                        side * 0.84f, side * 0.73f
+                    ), dp(14).toFloat(), dp(14).toFloat(), paint
+                )
+                paint.color = Color.WHITE
+                val triangle = android.graphics.Path().apply {
+                    moveTo(side * 0.43f, side * 0.39f)
+                    lineTo(side * 0.43f, side * 0.61f)
+                    lineTo(side * 0.63f, side * 0.50f)
+                    close()
+                }
+                canvas.drawPath(triangle, paint)
+            }
+            packageName.contains("shahid", true) -> {
+                tile(
+                    intArrayOf(
+                        Color.rgb(0, 160, 90), Color.rgb(0, 105, 70)
+                    )
+                )
+                centeredText(
+                    "شاهد", side * 0.46f,
+                    textPaint(Color.WHITE, side * 0.34f)
+                )
+                centeredText(
+                    "shahid", side * 0.72f,
+                    textPaint(Color.WHITE, side * 0.17f)
+                )
+            }
+            packageName.contains("stc", true) ||
+                packageName.contains("jawwy", true) ||
+                packageName.contains("intigral", true) ||
+                packageName.contains("gadm", true) -> {
+                tile(
+                    intArrayOf(
+                        Color.rgb(110, 40, 220), Color.rgb(40, 60, 200)
+                    )
+                )
+                centeredText(
+                    "stc", side * 0.46f,
+                    textPaint(Color.WHITE, side * 0.40f)
+                )
+                centeredText(
+                    "TV", side * 0.73f,
+                    textPaint(Color.WHITE, side * 0.20f)
+                )
+            }
+            else -> {
+                tile(intArrayOf(Color.rgb(42, 42, 48), Color.rgb(30, 30, 34)))
+                centeredText(
+                    label.trim().take(1).uppercase().ifEmpty { "▦" },
+                    side * 0.52f,
+                    textPaint(accentColor, side * 0.52f)
+                )
+            }
+        }
         return bitmap
     }
 
@@ -1686,7 +1778,7 @@ class MainActivity : Activity() {
                                 // mid-drag cancels the touch stream.
                                 dragDx = event.rawX - downX
                                 view.translationX = dragDx
-                                val itemWidth = dp(82).toFloat()
+                                val itemWidth = dp(70).toFloat()
                                 val target = (dragFromIndex +
                                     kotlin.math.round(dragDx / itemWidth)
                                         .toInt())
@@ -1759,13 +1851,13 @@ class MainActivity : Activity() {
                     }
                 }
             }
-            item.addView(appIconView(packageName, 54))
+            item.addView(appIconView(packageName, 58))
             item.addView(makeText(label, 10f, whiteColor, true).apply {
                 maxLines = 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
-            }, LinearLayout.LayoutParams(dp(72), dp(20)).apply { topMargin = dp(3) })
-            shortcutStrip.addView(item, LinearLayout.LayoutParams(dp(76), dp(76)).apply {
-                setMargins(dp(3), 0, dp(3), 0)
+            }, LinearLayout.LayoutParams(dp(66), dp(18)).apply { topMargin = dp(3) })
+            shortcutStrip.addView(item, LinearLayout.LayoutParams(dp(66), dp(78)).apply {
+                setMargins(dp(2), 0, dp(2), 0)
             })
         }
         val addItem = LinearLayout(this).apply {
@@ -1777,14 +1869,14 @@ class MainActivity : Activity() {
             setOnClickListener { showAddTvAppsDialog() }
             addView(makeText("+", 26f, accentColor, true).apply {
                 background = shape(Color.rgb(24, 23, 20), 16, goldStroke())
-            }, LinearLayout.LayoutParams(dp(54), dp(54)))
+            }, LinearLayout.LayoutParams(dp(58), dp(58)))
             addView(makeText("إضافة", 10f, mutedColor, true),
-                LinearLayout.LayoutParams(dp(72), dp(20)).apply {
+                LinearLayout.LayoutParams(dp(66), dp(18)).apply {
                     topMargin = dp(3)
                 })
         }
-        shortcutStrip.addView(addItem, LinearLayout.LayoutParams(dp(76), dp(76)).apply {
-            setMargins(dp(3), 0, dp(3), 0)
+        shortcutStrip.addView(addItem, LinearLayout.LayoutParams(dp(66), dp(78)).apply {
+            setMargins(dp(2), 0, dp(2), 0)
         })
     }
 
@@ -2215,8 +2307,8 @@ class MainActivity : Activity() {
         }
         voiceTalking = true
         assistantButtonRef?.background = centeredIconBackground(
-            accentColor, accentColor, assistantIconDrawable(36),
-            radius = 40, iconSize = 36
+            accentColor, accentColor, assistantIconDrawable(46),
+            radius = 44, iconSize = 46
         )
         status.text = "جارٍ الاستماع… تحدث الآن"
         status.setTextColor(accentColor)
@@ -2275,7 +2367,7 @@ class MainActivity : Activity() {
                 withContext(Dispatchers.IO) { atvRemote.endVoice() }
                 assistantButtonRef?.background = centeredIconBackground(
                     Color.rgb(24, 23, 20), accentColor,
-                    assistantIconDrawable(36), radius = 40, iconSize = 36
+                    assistantIconDrawable(46), radius = 44, iconSize = 46
                 )
                 renderConnectionState()
             }
@@ -2569,9 +2661,9 @@ class MainActivity : Activity() {
             sendMouse(0, 0, 0, 0)
         }
         touchPad.text = if (mode == ControlMode.AIR) {
-            "✣\n\nوجّه الهاتف وحرّكه لتحريك المؤشر\nوالمس السطح للنقر عند موضع المؤشر"
+            "وجّه الهاتف وحرّكه لتحريك المؤشر\nوالمس السطح للنقر عند موضع المؤشر"
         } else {
-            "◉"
+            ""
         }
         refreshModeSwitch()
     }
@@ -2924,8 +3016,8 @@ class MainActivity : Activity() {
                 MotionEvent.ACTION_CANCEL -> {
                     longPressFeedback?.let { handler.removeCallbacks(it) }
                     longPressFeedback = null
-                    button.background = shape(buttonColor, 18, goldStroke())
-                    button.setTextColor(whiteColor)
+                    button.background = null
+                    button.setTextColor(accentColor)
                     sendConsumerUp()
                 }
             }
@@ -3002,8 +3094,7 @@ class MainActivity : Activity() {
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     if (dragging) {
                         dragging = false
-                        item.background = shape(buttonColor, 18, goldStroke())
-                        item.setTextColor(whiteColor)
+                        item.background = null
                         onReordered()
                         true
                     } else {
@@ -3100,6 +3191,308 @@ class MainActivity : Activity() {
         controlMode = ControlModeStore.modeAfterSensorStop(controlMode)
     }
 
+
+
+    private fun strokePaint(color: Int, widthDp: Int = 2) =
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = color
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = dp(widthDp).toFloat()
+            strokeCap = android.graphics.Paint.Cap.ROUND
+            strokeJoin = android.graphics.Paint.Join.ROUND
+        }
+
+    private fun iconBitmap(iconDp: Int, draw: (Canvas, Int) -> Unit): BitmapDrawable {
+        val size = dp(iconDp)
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        draw(Canvas(bitmap), size)
+        return BitmapDrawable(resources, bitmap)
+    }
+
+    /** Circular remote mark beside the app name, as in the design. */
+    private fun remoteIconDrawable(iconDp: Int = 30): BitmapDrawable =
+        iconBitmap(iconDp) { canvas, size ->
+            val paint = strokePaint(accentColor, 2)
+            canvas.save()
+            canvas.rotate(-24f, size / 2f, size / 2f)
+            canvas.drawRoundRect(
+                android.graphics.RectF(
+                    size * 0.36f, size * 0.14f,
+                    size * 0.64f, size * 0.88f
+                ), dp(5).toFloat(), dp(5).toFloat(), paint
+            )
+            val fill = android.graphics.Paint(
+                android.graphics.Paint.ANTI_ALIAS_FLAG
+            ).apply { color = accentColor }
+            for (row in 0..2) for (col in 0..1) {
+                canvas.drawCircle(
+                    size * (0.45f + col * 0.10f),
+                    size * (0.34f + row * 0.16f),
+                    dp(1).toFloat() + 0.6f, fill
+                )
+            }
+            canvas.restore()
+            canvas.drawArc(
+                android.graphics.RectF(
+                    size * 0.58f, size * 0.04f,
+                    size * 0.94f, size * 0.40f
+                ), -70f, 80f, false, paint
+            )
+            canvas.drawArc(
+                android.graphics.RectF(
+                    size * 0.66f, size * 0.12f,
+                    size * 0.88f, size * 0.34f
+                ), -70f, 80f, false, paint
+            )
+        }
+
+    private fun shareIconDrawable(iconDp: Int = 26): BitmapDrawable =
+        iconBitmap(iconDp) { canvas, size ->
+            val paint = strokePaint(accentColor, 2)
+            val left = size * 0.24f to size * 0.50f
+            val top = size * 0.74f to size * 0.22f
+            val bottom = size * 0.74f to size * 0.78f
+            canvas.drawLine(left.first, left.second, top.first, top.second, paint)
+            canvas.drawLine(left.first, left.second, bottom.first, bottom.second, paint)
+            for ((x, y) in listOf(left, top, bottom)) {
+                canvas.drawCircle(x, y, size * 0.11f, paint)
+            }
+        }
+
+    private fun gearIconDrawable(iconDp: Int = 26): BitmapDrawable =
+        iconBitmap(iconDp) { canvas, size ->
+            val paint = strokePaint(accentColor, 2)
+            val c = size / 2f
+            for (i in 0 until 8) {
+                val angle = Math.toRadians(i * 45.0)
+                canvas.drawLine(
+                    c + (size * 0.30f * kotlin.math.cos(angle)).toFloat(),
+                    c + (size * 0.30f * kotlin.math.sin(angle)).toFloat(),
+                    c + (size * 0.42f * kotlin.math.cos(angle)).toFloat(),
+                    c + (size * 0.42f * kotlin.math.sin(angle)).toFloat(),
+                    paint
+                )
+            }
+            canvas.drawCircle(c, c, size * 0.27f, paint)
+            canvas.drawCircle(c, c, size * 0.10f, paint)
+        }
+
+    private fun modeIconDrawable(mode: ControlMode, color: Int): BitmapDrawable =
+        iconBitmap(22) { canvas, size ->
+            val paint = strokePaint(color, 2)
+            val c = size / 2f
+            when (mode) {
+                ControlMode.TOUCH -> {
+                    // Finger tapping with radiating arcs.
+                    canvas.drawLine(c, size * 0.38f, c, size * 0.86f, paint)
+                    canvas.drawArc(
+                        android.graphics.RectF(
+                            c - size * 0.16f, size * 0.30f,
+                            c + size * 0.16f, size * 0.62f
+                        ), 180f, 180f, false, paint
+                    )
+                    canvas.drawArc(
+                        android.graphics.RectF(
+                            size * 0.18f, size * 0.04f,
+                            size * 0.82f, size * 0.52f
+                        ), 200f, 140f, false, paint
+                    )
+                }
+                ControlMode.NAV -> {
+                    // D-pad cross.
+                    canvas.drawRoundRect(
+                        android.graphics.RectF(
+                            c - size * 0.16f, size * 0.08f,
+                            c + size * 0.16f, size * 0.92f
+                        ), dp(4).toFloat(), dp(4).toFloat(), paint
+                    )
+                    canvas.drawRoundRect(
+                        android.graphics.RectF(
+                            size * 0.08f, c - size * 0.16f,
+                            size * 0.92f, c + size * 0.16f
+                        ), dp(4).toFloat(), dp(4).toFloat(), paint
+                    )
+                }
+                ControlMode.AIR -> {
+                    // Swirl arcs.
+                    for (i in 0..2) {
+                        val inset = size * (0.10f + i * 0.14f)
+                        canvas.drawArc(
+                            android.graphics.RectF(
+                                inset, inset, size - inset, size - inset
+                            ), i * 70f, 230f, false, paint
+                        )
+                    }
+                }
+            }
+        }
+
+    /** Speaker icon: kind -1 = down, 0 = mute, 1 = up. */
+    private fun speakerIconDrawable(iconDp: Int = 26, kind: Int): BitmapDrawable =
+        iconBitmap(iconDp) { canvas, size ->
+            val paint = strokePaint(accentColor, 2)
+            val body = android.graphics.Path().apply {
+                moveTo(size * 0.12f, size * 0.40f)
+                lineTo(size * 0.30f, size * 0.40f)
+                lineTo(size * 0.52f, size * 0.22f)
+                lineTo(size * 0.52f, size * 0.78f)
+                lineTo(size * 0.30f, size * 0.60f)
+                lineTo(size * 0.12f, size * 0.60f)
+                close()
+            }
+            canvas.drawPath(body, paint)
+            when (kind) {
+                1 -> {
+                    canvas.drawLine(
+                        size * 0.66f, size * 0.50f,
+                        size * 0.88f, size * 0.50f, paint
+                    )
+                    canvas.drawLine(
+                        size * 0.77f, size * 0.39f,
+                        size * 0.77f, size * 0.61f, paint
+                    )
+                }
+                -1 -> canvas.drawLine(
+                    size * 0.66f, size * 0.50f,
+                    size * 0.88f, size * 0.50f, paint
+                )
+                else -> {
+                    canvas.drawLine(
+                        size * 0.64f, size * 0.38f,
+                        size * 0.88f, size * 0.62f, paint
+                    )
+                    canvas.drawLine(
+                        size * 0.88f, size * 0.38f,
+                        size * 0.64f, size * 0.62f, paint
+                    )
+                }
+            }
+        }
+
+    private fun bottomIconDrawable(id: String, color: Int): BitmapDrawable =
+        iconBitmap(24) { canvas, size ->
+            val paint = strokePaint(color, 2)
+            val c = size / 2f
+            when (id) {
+                "home" -> {
+                    val roof = android.graphics.Path().apply {
+                        moveTo(size * 0.14f, size * 0.48f)
+                        lineTo(c, size * 0.16f)
+                        lineTo(size * 0.86f, size * 0.48f)
+                    }
+                    canvas.drawPath(roof, paint)
+                    canvas.drawRect(
+                        size * 0.26f, size * 0.44f,
+                        size * 0.74f, size * 0.86f, paint
+                    )
+                }
+                "back" -> {
+                    val chevron = android.graphics.Path().apply {
+                        moveTo(size * 0.62f, size * 0.20f)
+                        lineTo(size * 0.34f, c)
+                        lineTo(size * 0.62f, size * 0.80f)
+                    }
+                    canvas.drawPath(chevron, paint)
+                }
+                "apps" -> {
+                    for (row in 0..1) for (col in 0..1) {
+                        canvas.drawRoundRect(
+                            android.graphics.RectF(
+                                size * (0.16f + col * 0.38f),
+                                size * (0.16f + row * 0.38f),
+                                size * (0.46f + col * 0.38f),
+                                size * (0.46f + row * 0.38f)
+                            ), dp(3).toFloat(), dp(3).toFloat(), paint
+                        )
+                    }
+                }
+                else -> {
+                    canvas.drawRoundRect(
+                        android.graphics.RectF(
+                            size * 0.08f, size * 0.24f,
+                            size * 0.92f, size * 0.76f
+                        ), dp(4).toFloat(), dp(4).toFloat(), paint
+                    )
+                    val fill = android.graphics.Paint(
+                        android.graphics.Paint.ANTI_ALIAS_FLAG
+                    ).apply { this.color = color }
+                    for (row in 0..1) for (col in 0..3) {
+                        canvas.drawCircle(
+                            size * (0.24f + col * 0.17f),
+                            size * (0.40f + row * 0.20f),
+                            dp(1).toFloat() + 0.5f, fill
+                        )
+                    }
+                }
+            }
+        }
+
+    /**
+     * Touchpad surface as in the approved design: faint concentric
+     * rings, light direction chevrons and a central OK ring. Purely
+     * decorative; touch handling is unchanged.
+     */
+    private inner class TouchPadBackground : android.graphics.drawable.Drawable() {
+        override fun draw(canvas: Canvas) {
+            val rect = android.graphics.RectF(bounds)
+            val fill = android.graphics.Paint(
+                android.graphics.Paint.ANTI_ALIAS_FLAG
+            ).apply {
+                shader = android.graphics.LinearGradient(
+                    rect.left, rect.top, rect.right, rect.bottom,
+                    Color.rgb(34, 33, 30), Color.rgb(22, 22, 26),
+                    android.graphics.Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRoundRect(rect, dp(24).toFloat(), dp(24).toFloat(), fill)
+            val cx = rect.centerX()
+            val cy = rect.centerY()
+            val maxR = minOf(rect.width(), rect.height()) * 0.48f
+            val ring = strokePaint(Color.argb(70, 212, 175, 55), 1)
+            for (fraction in listOf(0.98f, 0.80f, 0.62f, 0.44f)) {
+                canvas.drawCircle(cx, cy, maxR * fraction, ring)
+            }
+            val chevron = strokePaint(Color.argb(200, 212, 175, 55), 2)
+            val d = maxR * 0.86f
+            val w = dp(9).toFloat()
+            fun chev(x: Float, y: Float, dx: Float, dy: Float) {
+                canvas.drawLine(x - w * dy, y - w * dx, x + w * dx, y + w * dy, chevron)
+                canvas.drawLine(x + w * dy, y + w * dx, x + w * dx, y + w * dy, chevron)
+            }
+            chev(cx, cy - d, 0f, -1f)
+            chev(cx, cy + d, 0f, 1f)
+            chev(cx - d, cy, -1f, 0f)
+            chev(cx + d, cy, 1f, 0f)
+            canvas.drawCircle(cx, cy, dp(34).toFloat(), chevron)
+            val okPaint = android.graphics.Paint(
+                android.graphics.Paint.ANTI_ALIAS_FLAG
+            ).apply {
+                color = accentColor
+                textSize = dp(17).toFloat()
+                typeface = Typeface.DEFAULT_BOLD
+                textAlign = android.graphics.Paint.Align.CENTER
+            }
+            canvas.drawText(
+                "OK", cx,
+                cy - (okPaint.descent() + okPaint.ascent()) / 2f, okPaint
+            )
+            val border = strokePaint(goldStroke(), 1)
+            canvas.drawRoundRect(
+                android.graphics.RectF(
+                    rect.left + 0.5f, rect.top + 0.5f,
+                    rect.right - 0.5f, rect.bottom - 0.5f
+                ), dp(24).toFloat(), dp(24).toFloat(), border
+            )
+        }
+
+        override fun setAlpha(alpha: Int) {}
+        override fun setColorFilter(
+            colorFilter: android.graphics.ColorFilter?
+        ) {}
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int =
+            android.graphics.PixelFormat.TRANSLUCENT
+    }
 
     /** Power symbol drawn like the original remote: broken circle + stem. */
     private fun powerIconDrawable(iconDp: Int = 26): BitmapDrawable {
