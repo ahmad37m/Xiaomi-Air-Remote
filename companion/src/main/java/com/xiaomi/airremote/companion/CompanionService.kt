@@ -649,7 +649,7 @@ class CompanionService : Service() {
             ) == 1
         }.getOrDefault(false)
         return Protocol.okJson(
-            "\"app\":\"mi-remote-companion\",\"version\":\"1.0.4\"," +
+            "\"app\":\"mi-remote-companion\",\"version\":\"1.0.6\"," +
                 "\"model\":\"${Protocol.escape(
                     android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL
                 )}\"," +
@@ -804,6 +804,20 @@ class CompanionService : Service() {
                     else 500 to Protocol.errorJson(
                         "لا يوجد عنصر مركّز قابل للاختيار"
                     )
+                }
+                "pairing_code" -> {
+                    val service = TypingAccessibilityService.instance
+                        ?: return 503 to Protocol.errorJson(
+                            "فعّل خدمة إمكانية الوصول على الشاشة أولاً"
+                        )
+                    val code = service.visiblePairingCode()
+                    if (code == null) {
+                        404 to Protocol.errorJson("لا رمز ظاهر على الشاشة بعد")
+                    } else {
+                        200 to Protocol.okJson(
+                            "\"code\":\"${Protocol.escape(code)}\""
+                        )
+                    }
                 }
                 "foreground" -> 200 to Protocol.okJson(
                     "\"foreground\":\"${Protocol.escape(

@@ -2378,6 +2378,31 @@ class MainActivity : Activity() {
         voiceTalking = false
     }
 
+
+    /**
+     * Pairing code read automatically from the TV screen through the
+     * companion: the user never types a code or a port, like Google
+     * Home. Blocking; call from IO. Null when no code appears in time.
+     */
+    private fun fetchPairingCodeFromCompanion(
+        timeoutMs: Long = 60_000
+    ): String? {
+        val target = companionTarget() ?: return null
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            runCatching {
+                val response = CompanionClient.command(
+                    target.first, target.second,
+                    CompanionClient.buildCommand("pairing_code")
+                )
+                CompanionClient.stringField(response, "code")
+                    ?.takeIf { it.matches(Regex("\\d{6}")) }
+            }.getOrNull()?.let { return it }
+            Thread.sleep(1_500)
+        }
+        return null
+    }
+
     /** Assistant pairing behind the one connection: host is automatic. */
     private fun showAtvPairingDialog() {
         val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
@@ -2397,8 +2422,8 @@ class MainActivity : Activity() {
         themedBuilder()
             .setTitle("مساعد Google الصوتي")
             .setMessage(
-                "سيظهر رمز من 6 خانات على الشاشة، أدخله هنا مرة " +
-                    "واحدة وسيُحفظ الإقران بعدها."
+                "سيتم الإقران تلقائياً دون إدخال أي رمز أو منفذ، " +
+                    "وسيُحفظ الإقران بعدها."
             )
             .setPositiveButton("بدء الإقران") { _, _ -> startAtvPairing(host) }
             .setNegativeButton("إلغاء", null)
@@ -2406,34 +2431,14 @@ class MainActivity : Activity() {
     }
 
     private fun startAtvPairing(host: String) {
-        show("جارٍ الاتصال بالشاشة… سيظهر رمز على الشاشة")
+        show("جارٍ الإقران التلقائي بالشاشة…")
         activityScope.launch {
             try {
                 withContext(Dispatchers.IO) {
                     atvRemote.pair(host) {
-                        // Called on the IO thread once the TV shows the code.
-                        val latch = java.util.concurrent.CountDownLatch(1)
-                        var entered: String? = null
-                        runOnUiThread {
-                            val codeInput = EditText(this@MainActivity).apply {
-                                hint = "الرمز الظاهر على الشاشة (6 خانات)"
-                                setSingleLine(true)
-                            }
-                            themedBuilder()
-                                .setTitle("أدخل رمز الإقران")
-                                .setView(codeInput)
-                                .setPositiveButton("اقترن") { _, _ ->
-                                    entered = codeInput.text.toString()
-                                    latch.countDown()
-                                }
-                                .setNegativeButton("إلغاء") { _, _ ->
-                                    latch.countDown()
-                                }
-                                .setOnCancelListener { latch.countDown() }
-                                .show()
-                        }
-                        latch.await(2, java.util.concurrent.TimeUnit.MINUTES)
-                        entered
+                        // Read automatically from the TV screen through
+                        // the companion; never typed by the user.
+                        fetchPairingCodeFromCompanion()
                     }
                 }
                 show(
@@ -6698,108 +6703,105 @@ class MainActivity : Activity() {
     }
 
 
+    /**
+     * One-connection setup with no data entry at all, like Google Home:
+     * the TV is discovered on the network, its address is remembered,
+     * and the pairing code is read automatically from the TV screen
+     * through the companion. Port and code are internal and are never
+     * shown to or typed by the user.
+     */
     private fun showWirelessAdbDialog() {
         val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
         val alreadyPaired = prefs.getBoolean("wifi_adb_paired", false)
-        val form = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(8), dp(18), dp(2))
-        }
-
-        fun addField(hintText: String, value: String, inputType: Int): EditText {
-            val edit = EditText(this).styleGold().apply {
-                hint = hintText
-                setText(value)
-                textSize = 15f
-                setSingleLine(true)
-                this.inputType = inputType
-                setTextColor(Color.WHITE)
-                setHintTextColor(mutedColor)
-            }
-            form.addView(edit, LinearLayout.LayoutParams(-1, dp(52)))
-            return edit
-        }
-
-        val hostInput = addField(
-            "عنوان IP للتلفزيون",
-            prefs.getString("wifi_host", "") ?: "",
-            android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
-        )
-        val codeInput = if (alreadyPaired) {
-            null
-        } else {
-            addField(
-                "رمز الاقتران (6 أرقام)",
-                "",
-                android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD
-            )
-        }
-        // Manual pairing port as shown next to the IP on the TV pairing
-        // screen; optional, but pairing then never depends on mDNS.
-        val portInput = if (alreadyPaired) {
-            null
-        } else {
-            addField(
-                "منفذ الإقران (اختياري، يظهر بجانب IP على الشاشة)",
-                "",
-                android.text.InputType.TYPE_CLASS_NUMBER
-            )
-        }
-
+        val rememberedHost = prefs.getString("wifi_host", null)
+            ?: prefs.getString("companion_host", null)
         val dialog = themedBuilder()
             .setTitle("اتصال واحد بالتلفزيون")
             .setMessage(
-                if (alreadyPaired)
-                    "تم حفظ الاقتران سابقاً. يمكنك الاتصال أو إعادة الإقران إذا ألغيت التفويض من التلفزيون."
+                if (alreadyPaired && !rememberedHost.isNullOrBlank())
+                    "تم حفظ الاتصال سابقاً، وسيعيد التطبيق الاتصال " +
+                        "تلقائياً دون إدخال أي بيانات."
                 else
-                    "على التلفزيون: الإعدادات ← خيارات المطور ← تصحيح الأخطاء اللاسلكي ← الإقران برمز، وأبقِ الشاشة مفتوحة. أدخل رمز الاقتران، وإن تعذر الاكتشاف التلقائي أدخل أيضاً منفذ الإقران الظاهر بجانب عنوان IP. الجوال والتلفزيون على Wi-Fi نفسها ودون VPN."
+                    "على التلفزيون افتح: الإعدادات ← خيارات المطور ← " +
+                        "تصحيح الأخطاء اللاسلكي ← الإقران برمز، وأبقِ " +
+                        "الشاشة مفتوحة. سيكتشف التطبيق الشاشة على " +
+                        "الشبكة ويقترن تلقائياً دون إدخال عنوان أو " +
+                        "منفذ أو رمز. الجوال والتلفزيون على Wi-Fi نفسها."
             )
-            .setView(form)
-            .setPositiveButton(if (alreadyPaired) "اتصال" else "إقران واتصال", null)
+            .setPositiveButton(
+                if (alreadyPaired) "اتصال" else "بدء الإقران التلقائي", null
+            )
             .setNegativeButton("إلغاء", null)
             .create()
         if (alreadyPaired) {
-            dialog.setButton(AlertDialog.BUTTON_NEUTRAL, "إعادة الإقران", android.content.DialogInterface.OnClickListener { _, _ -> })
+            dialog.setButton(
+                AlertDialog.BUTTON_NEUTRAL, "إعادة الإقران",
+                android.content.DialogInterface.OnClickListener { _, _ -> }
+            )
         }
-
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val hostAddress = hostInput.text.toString().trim()
-                if (hostAddress.isBlank()) {
-                    show("تحقق من عنوان IP")
-                    return@setOnClickListener
-                }
-
-                if (alreadyPaired) {
-                    dialog.dismiss()
-                    reconnectWirelessAdb(hostAddress)
+                dialog.dismiss()
+                if (alreadyPaired && !rememberedHost.isNullOrBlank()) {
+                    reconnectWirelessAdb(rememberedHost)
                 } else {
-                    val pairingCode = codeInput?.text?.toString()?.trim().orEmpty()
-                    if (!pairingCode.matches(Regex("\\d{6}"))) {
-                        show("أدخل رمز الاقتران المكوّن من 6 أرقام")
-                        return@setOnClickListener
-                    }
-                    val target = AdbPairingInput.parse(
-                        hostAddress,
-                        portInput?.text?.toString().orEmpty()
-                    )
-                    if (target == null) {
-                        show("تحقق من عنوان IP ومنفذ الإقران (أرقام فقط)")
-                        return@setOnClickListener
-                    }
-                    dialog.dismiss()
-                    pairWirelessAdb(target.host, pairingCode, target.pairingPort)
+                    startAutomaticAdbPairing()
                 }
             }
             if (alreadyPaired) {
-                dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-                    prefs.edit().putBoolean("wifi_adb_paired", false).apply()
-                    dialog.dismiss()
-                    showWirelessAdbDialog()
-                }
+                dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
+                    .setOnClickListener {
+                        prefs.edit()
+                            .putBoolean("wifi_adb_paired", false).apply()
+                        dialog.dismiss()
+                        showWirelessAdbDialog()
+                    }
             }
         }
         dialog.show()
+    }
+
+    private fun startAutomaticAdbPairing() {
+        show("جارٍ اكتشاف الشاشة على الشبكة والإقران التلقائي…")
+        discoverCompanionHost { _ ->
+            val target = companionTarget()
+            if (target == null) {
+                themedBuilder()
+                    .setTitle("تعذر الإقران التلقائي")
+                    .setMessage(
+                        "لم يُعثر على الشاشة على الشبكة بعد. تأكد أن " +
+                            "الجوال والتلفزيون على Wi-Fi نفسها وأن شاشة " +
+                            "الإقران مفتوحة على التلفزيون، ثم أعد المحاولة."
+                    )
+                    .setPositiveButton("إعادة المحاولة") { _, _ ->
+                        showWirelessAdbDialog()
+                    }
+                    .setNegativeButton("إغلاق", null)
+                    .show()
+                return@discoverCompanionHost
+            }
+            Thread({
+                val code = fetchPairingCodeFromCompanion()
+                runOnUiThread {
+                    if (code == null) {
+                        themedBuilder()
+                            .setTitle("تعذر الإقران التلقائي")
+                            .setMessage(
+                                "لم يظهر رمز الإقران على الشاشة بعد. " +
+                                    "افتح شاشة الإقران برمز على التلفزيون " +
+                                    "وأبقِها مفتوحة، ثم أعد المحاولة."
+                            )
+                            .setPositiveButton("إعادة المحاولة") { _, _ ->
+                                showWirelessAdbDialog()
+                            }
+                            .setNegativeButton("إغلاق", null)
+                            .show()
+                    } else {
+                        pairWirelessAdb(target.first, code, null)
+                    }
+                }
+            }, "XiaomiAirRemote-AutoPairing").start()
+        }
     }
 
     private fun reconnectWirelessAdb(hostAddress: String, silent: Boolean = false) {
@@ -6870,7 +6872,7 @@ class MainActivity : Activity() {
         themedBuilder()
             .setTitle("تعذر الإقران عبر Wi-Fi")
             .setMessage(AdbPairingInput.failureGuidance(error.message))
-            .setPositiveButton("إعادة المحاولة / إدخال يدوي") { _, _ ->
+            .setPositiveButton("إعادة المحاولة") { _, _ ->
                 showWirelessAdbDialog()
             }
             .setNegativeButton("إغلاق", null)
