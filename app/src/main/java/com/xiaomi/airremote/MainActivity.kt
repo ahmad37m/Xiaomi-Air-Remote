@@ -180,35 +180,32 @@ class MainActivity : Activity() {
      */
     /** The one connection status, identical in header and settings. */
     private fun connectionStatusText(): String {
-        val hid = hidConnected()
+        // Wi-Fi + companion is the primary connection, like Google
+        // Home; Bluetooth only carries the mouse/air/touchpad.
         return when {
-            hid && companionConnected -> "متصل • Bluetooth والمرافق"
-            hid -> "متصل • Bluetooth"
-            hidConnecting -> "جارٍ اتصال Bluetooth..."
-            companionConnected -> "المرافق متصل • لا Bluetooth"
-            registered -> "Bluetooth غير متصل"
-            else -> "Bluetooth غير متصل"
+            companionConnected -> "متصل • Wi-Fi والمرافق"
+            adbHost() != null -> "جارٍ اتصال Wi-Fi..."
+            else -> "Wi-Fi غير متصل"
         }
     }
 
     private fun renderConnectionState() {
         if (!::status.isInitialized || !::connectButton.isInitialized) return
         if (voiceTalking) return
-        val hid = hidConnected()
         status.text = "● " + connectionStatusText()
         status.setTextColor(
             when {
-                hid -> greenColor
-                hidConnecting || companionConnected -> accentColor
+                companionConnected -> greenColor
+                adbHost() != null -> accentColor
                 else -> mutedColor
             }
         )
         connectButton.text = "اتصال"
-        // Hidden in the normal connected/connecting state so the two
-        // large circles face each other like the approved design; it
-        // only appears when setup or a retry is actually needed.
+        // Hidden in the normal connected state so the two large
+        // circles face each other like the approved design; it only
+        // appears when setup or a retry is actually needed.
         connectButton.visibility =
-            if (hid || hidConnecting) View.GONE else View.VISIBLE
+            if (companionConnected) View.GONE else View.VISIBLE
     }
 
     private val serviceConnection = object : ServiceConnection {
@@ -952,14 +949,21 @@ class MainActivity : Activity() {
             isLongClickable = false
             val okHandler = Handler(Looper.getMainLooper())
             var okFeedback: Runnable? = null
+            var okLongPressed = false
             setOnTouchListener { view, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
+                        okLongPressed = false
                         sendKeyDown(0x28)
                         val feedback = Runnable {
+                            okLongPressed = true
+                            consumerDownUsage = null
                             view.performHapticFeedback(
                                 HapticFeedbackConstants.LONG_PRESS
                             )
+                            if (!wifiKeyEvent(23, longPress = true)) {
+                                wifiUnavailable()
+                            }
                             show("ضغط مطوّل على OK مسجّل")
                         }
                         okFeedback = feedback
@@ -971,7 +975,8 @@ class MainActivity : Activity() {
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                         okFeedback?.let { okHandler.removeCallbacks(it) }
                         okFeedback = null
-                        sendKeyUp()
+                        if (!okLongPressed) sendKeyUp()
+                        else consumerDownUsage = null
                     }
                 }
                 true
@@ -1283,8 +1288,11 @@ class MainActivity : Activity() {
         }
         val connectionText = makeText(
             "الحالة: ${connectionStatusText()}\n" +
-                "Bluetooth هو الاتصال الأساسي الدائم: يتصل مرة واحدة " +
-                "بالتلفزيون المحفوظ ولا يُطلب في كل مرة. تصحيح الأخطاء " +
+                "Wi-Fi هو الاتصال الأساسي كما في Google Home: " +
+                    "الأزرار والصوت والمفضلة والمساعد والكتابة عبر " +
+                    "Wi-Fi والمرافق، وBluetooth للفأرة والهوائي " +
+                    "ولوحة اللمس فقط. " +
+                "الاكتشاف تلقائي والعنوان محفوظ ولا يُطلب في كل مرة. " +
                 "اللاسلكي إعداد لمرة واحدة خلف زر الاتصال الواحد نفسه " +
                 "للمفضلة والمرافق، يُحفظ إقرانه ويعيد الاتصال تلقائياً " +
                 "بصمت دون مطالبات عند كل ضغطة.",
@@ -2468,12 +2476,7 @@ class MainActivity : Activity() {
         if (!prefs.getBoolean("wifi_adb_paired", false) ||
             hostAddress.isNullOrBlank()
         ) {
-            sendConsumer(0x00CF)
-            show(
-                "أُرسل أمر المساعد عبر البلوتوث. إن لم يفتح، فعّل " +
-                    "«تصحيح الأخطاء اللاسلكي» واقترن من إعدادات Mi Remote " +
-                    "لفتحه عبر Wi-Fi."
-            )
+            if (!wifiKeyEvent(231)) wifiUnavailable()
             return
         }
         show("جارٍ فتح مساعد Google على الشاشة...")
@@ -2494,13 +2497,13 @@ class MainActivity : Activity() {
                     lastError = error
                 }
             }
-            sendConsumer(0x00CF)
-            showWifiSetupNeededDialog(
-                "تعذر فتح مساعد Google عبر ADB (" +
-                    (lastError?.message ?: "خطأ غير معروف") +
-                    ")، فأُرسل أمر المساعد عبر البلوتوث بدلاً من ذلك. " +
-                    "تحقق أن «تصحيح الأخطاء اللاسلكي» مفعّل وأن الشاشة مقترنة."
-            )
+            if (!wifiKeyEvent(231)) {
+                showWifiSetupNeededDialog(
+                    "تعذر فتح مساعد Google عبر Wi-Fi (" +
+                        (lastError?.message ?: "خطأ غير معروف") +
+                        "). تحقق أن الشاشة على نفس شبكة Wi-Fi."
+                )
+            }
         }
     }
 
@@ -3115,43 +3118,71 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun sendKeyDown(code: Int) {
-        if (!hidConnected()) { sendKey(code); return }
-        val device = host ?: return
-        if (hidService?.isConnected(device) != true) return
+    private var consumerDownUsage: Int? = null
+    private var consumerDownAt: Long = 0L
 
-        hidService?.sendReport(
-            device,
-            2,
-            byteArrayOf(0, 0, code.toByte(), 0, 0, 0, 0, 0)
-        )
+    /**
+     * Wi-Fi is the primary remote path, like Google Home: buttons,
+     * volume, favorites, assistant and Arabic typing all go through
+     * Wi-Fi and the companion. Bluetooth HID is only the mouse, air
+     * mouse and touchpad, with companion tap/scroll as its fallback.
+     */
+    private fun wifiKeyEvent(code: Int, longPress: Boolean = false): Boolean {
+        if (adbHost() != null) {
+            adbShell(
+                if (longPress) "input keyevent --longpress $code"
+                else "input keyevent $code"
+            )
+            return true
+        }
+        val name = when (code) {
+            3 -> "home"; 4 -> "back"; 187 -> "recents"
+            23, 66 -> "ok"; 85 -> "play_pause"; 87 -> "next"
+            88 -> "prev"; 86 -> "stop"; 231, 219 -> "assistant"
+            else -> null
+        }
+        return name != null && companionKey(name)
+    }
+
+    private fun wifiUnavailable() {
+        show("اتصل بالشاشة عبر Wi-Fi أولاً بزر الاتصال")
+        autoConnectOnOpen()
+    }
+
+    private fun sendKeyDown(code: Int) {
+        // OK press is sent on release (or as a Wi-Fi long-press from
+        // the dial's long-press feedback), never over Bluetooth.
+        consumerDownUsage = code
+        consumerDownAt = System.currentTimeMillis()
     }
 
     private fun sendKeyUp() {
-        val device = host ?: return
-        if (hidService?.isConnected(device) != true) return
-        hidService?.sendReport(device, 2, ByteArray(8))
+        val code = consumerDownUsage ?: return
+        consumerDownUsage = null
+        if (code == 0x28) sendKey(0x28)
     }
 
     private fun sendConsumerDown(usage: Int) {
-        if (!hidConnected()) { sendConsumer(usage); return }
-        val device = host ?: return
-        if (hidService?.isConnected(device) != true) return
-
-        hidService?.sendReport(
-            device,
-            3,
-            byteArrayOf(
-                (usage and 0xFF).toByte(),
-                ((usage shr 8) and 0xFF).toByte()
-            )
-        )
+        consumerDownUsage = usage
+        consumerDownAt = System.currentTimeMillis()
+        // Volume steps fire instantly on press; Home waits for
+        // release so a stationary long-press becomes a Wi-Fi
+        // long-press instead of a tap.
+        if (usage == 0x00E9 || usage == 0x00EA) sendConsumer(usage)
     }
 
     private fun sendConsumerUp() {
-        val device = host ?: return
-        if (hidService?.isConnected(device) != true) return
-        hidService?.sendReport(device, 3, byteArrayOf(0, 0))
+        val usage = consumerDownUsage ?: return
+        consumerDownUsage = null
+        if (usage == 0x00E9 || usage == 0x00EA) return
+        val held = System.currentTimeMillis() - consumerDownAt
+        if (usage == 0x0223 &&
+            held >= ViewConfiguration.getLongPressTimeout()
+        ) {
+            if (!wifiKeyEvent(3, longPress = true)) wifiUnavailable()
+        } else {
+            sendConsumer(usage)
+        }
     }
 
     private fun toggleAirMouse() {
@@ -6115,70 +6146,49 @@ class MainActivity : Activity() {
     }
 
     private fun sendKey(code: Int, modifier: Int = 0) {
-        if (!hidConnected()) {
-            val name = when (code) {
-                0x52 -> "up"; 0x51 -> "down"; 0x50 -> "left"
-                0x4F -> "right"; 0x28 -> "ok"; 0x29 -> "back"
-                else -> null
-            }
-            if (name != null && companionKey(name)) return
+        val androidCode = when (code) {
+            0x52 -> 19; 0x51 -> 20; 0x50 -> 21; 0x4F -> 22
+            0x28 -> 23; 0x29 -> 4; 0x2A -> 67
+            else -> null
         }
-        val device = host ?: return
-        if (hidService?.isConnected(device) != true) return
-
-        hidService?.sendReport(
-            device,
-            2,
-            byteArrayOf(
-                modifier.toByte(),
-                0,
-                code.toByte(),
-                0, 0, 0, 0, 0
-            )
-        )
-
-        hidService?.sendReport(device, 2, ByteArray(8))
+        if (androidCode == null || !wifiKeyEvent(androidCode)) {
+            wifiUnavailable()
+        }
     }
 
     private fun sendConsumer(usage: Int) {
-        if (!hidConnected() && companionTarget() != null) {
-            when (usage) {
-                0x0223 -> if (companionKey("home")) return
-                0x0224 -> if (companionKey("back")) return
-                0x0040 -> if (companionKey("recents")) return
-                0x00CD -> if (companionKey("play_pause")) return
-                0x00B5 -> if (companionKey("next")) return
-                0x00B6 -> if (companionKey("prev")) return
-                0x00E9, 0x00EA, 0x00E2 -> {
-                    val cmd = when (usage) {
-                        0x00E9 -> "volume_up"
-                        0x00EA -> "volume_down"
-                        else -> "mute"
-                    }
-                    companionCommand(CompanionClient.buildCommand(cmd)) { ok, _ ->
+        when (usage) {
+            0x00E9, 0x00EA, 0x00E2 -> {
+                val cmd = when (usage) {
+                    0x00E9 -> "volume_up"
+                    0x00EA -> "volume_down"
+                    else -> "mute"
+                }
+                if (companionTarget() != null) {
+                    companionCommand(
+                        CompanionClient.buildCommand(cmd)
+                    ) { ok, _ ->
                         if (ok) refreshTvVolume(delayMs = 300)
                     }
                     return
                 }
+                val code = when (usage) {
+                    0x00E9 -> 24; 0x00EA -> 25; else -> 164
+                }
+                if (!wifiKeyEvent(code)) wifiUnavailable()
+            }
+            else -> {
+                val code = when (usage) {
+                    0x0030 -> 26; 0x0223 -> 3; 0x0224 -> 4
+                    0x0040 -> 187; 0x00CD -> 85; 0x00B5 -> 87
+                    0x00B6 -> 88; 0x00CF -> 231
+                    else -> null
+                }
+                if (code == null || !wifiKeyEvent(code)) {
+                    wifiUnavailable()
+                }
             }
         }
-        val device = host ?: return
-        if (hidService?.isConnected(device) != true) return
-
-        hidService?.sendReport(
-            device,
-            3,
-            byteArrayOf(
-                (usage and 0xFF).toByte(),
-                ((usage shr 8) and 0xFF).toByte()
-            )
-        )
-
-        hidService?.sendReport(
-            device,
-            3,
-            byteArrayOf(0, 0)
-        )
     }
 
     private fun adbHost(): String? {
@@ -6222,7 +6232,7 @@ class MainActivity : Activity() {
                 "$feature يحتاج المرافق على الشاشة. اضغط الزر وسيتم " +
                     "إعداد تصحيح الأخطاء اللاسلكي مرة واحدة خلف زر " +
                     "الاتصال الواحد، ثم يُحفظ ولا يُطلب في كل مرة. " +
-                    "Bluetooth يبقى متصلاً كما هو."
+                    "الاتصال تلقائي ويُحفظ."
             )
             .setPositiveButton("اتصال واحد") { _, _ -> connectEverything() }
             .setNegativeButton("لاحقاً", null)
@@ -6932,13 +6942,12 @@ class MainActivity : Activity() {
      * connects alongside for the physical-remote feel.
      */
     private fun connectEverything() {
-        // The one button always (re)connects Bluetooth HID together
-        // with the companion and every other service.
+        // Wi-Fi + companion first, like Google Home; Bluetooth mouse
+        // connects alongside for the touchpad/air mouse only.
         userDisconnected = false
         hidConnectRequested = true
-        if (!hidConnected()) hidConnecting = true
-        renderConnectionState()
         if (!hidConnected()) {
+            hidConnecting = true
             if (registered) {
                 deviceChooserShown = false
                 showBondedDevices()
@@ -6946,15 +6955,20 @@ class MainActivity : Activity() {
                 registerHid()
             }
         }
+        renderConnectionState()
+        discoverCompanionHost { ready ->
+            if (ready) {
+                companionConnected = true
+                renderConnectionState()
+            }
+        }
         val host = adbHost()
         if (host == null) {
-            // One-time setup only, behind this same button: Wireless
-            // Debugging pairing for favorites/companion. Bluetooth
-            // above already connects on its own and is never re-asked.
+            // One-time automatic pairing behind this same button:
+            // no IP, port or code is ever typed by the user.
             showWirelessAdbDialog()
             return
         }
-        // Saved pairing: reconnect silently, no prompts per press.
         reconnectWirelessAdb(host, silent = true)
     }
 
@@ -7027,20 +7041,7 @@ class MainActivity : Activity() {
     }
 
     private fun handleConnectionButton() {
-        val device = host
-        if (device != null && hidService?.isConnected(device) == true) {
-            userDisconnected = true
-            hidConnectRequested = false
-            hidConnecting = false
-            releaseAllControls()
-            hidService?.disconnect(device)
-            host = null
-            deviceChooserShown = false
-            renderConnectionState()
-            stopAirMouseSensor()
-        } else {
-            connectEverything()
-        }
+        connectEverything()
     }
 
     override fun onPause() {
