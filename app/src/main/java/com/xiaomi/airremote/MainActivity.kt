@@ -183,7 +183,10 @@ class MainActivity : Activity() {
         // Wi-Fi + companion is the primary connection, like Google
         // Home; Bluetooth only carries the mouse/air/touchpad.
         return when {
-            companionConnected -> "متصل • Wi-Fi والمرافق"
+            companionConnected && hidConnected() ->
+                "متصل • Wi-Fi والبلوتوث"
+            companionConnected -> "متصل • Wi-Fi"
+            hidConnected() -> "البلوتوث متصل • Wi-Fi غير متصل"
             adbHost() != null -> "جارٍ اتصال Wi-Fi..."
             else -> "Wi-Fi غير متصل"
         }
@@ -196,7 +199,7 @@ class MainActivity : Activity() {
         status.setTextColor(
             when {
                 companionConnected -> greenColor
-                adbHost() != null -> accentColor
+                hidConnected() || adbHost() != null -> accentColor
                 else -> mutedColor
             }
         )
@@ -3196,9 +3199,13 @@ class MainActivity : Activity() {
         }
         if (airMouseEnabled) return
         val device = host
-        if (device == null || hidService?.isConnected(device) != true) {
+        if ((device == null ||
+                hidService?.isConnected(device) != true) &&
+            companionTarget() == null
+        ) {
             // Keep the air UI; the sensor starts on connection, so
             // restoring saved air mode never falls back to touch.
+            // Wi-Fi mouse alone is enough: no Bluetooth required.
             return
         }
         if (!airMouse.start()) {
@@ -5976,6 +5983,15 @@ class MainActivity : Activity() {
                 }
             }
             cursorTracker.onScreenSize(width, height)
+            if (companionTarget() != null) {
+                companionCommandSuspend(
+                    CompanionClient.buildCommand("cursor_center")
+                )
+                cursorTracker.onCalibratedCenter()
+                airMouse.calibrate()
+                if (!silent) show("المؤشر في منتصف الشاشة")
+                return@launch
+            }
             val wasActive = airMouse.active
             airMouse.active = false
             airMouse.calibrate()
@@ -6039,9 +6055,7 @@ class MainActivity : Activity() {
                 return@launch
             }
             val (tapOk, tapResult) = companionCommandSuspend(
-                CompanionClient.buildCommand(
-                    "tap", text = cursorTracker.tapText()
-                )
+                CompanionClient.buildCommand("cursor_tap")
             )
             if (tapOk) return@launch
             // Gesture not confirmed: select the focused item via the
@@ -6066,6 +6080,68 @@ class MainActivity : Activity() {
         }
     }
 
+    // Batched Wi-Fi mouse: movements coalesce for 16ms and a single
+    // in-flight request carries the accumulated delta, so fast
+    // touchpad/air motion stays responsive over the local network.
+    private var pendingCursorDx = 0
+    private var pendingCursorDy = 0
+    private var pendingCursorWheel = 0
+    private var pendingCursorPan = 0
+    private var cursorFlushScheduled = false
+    private var cursorInFlight = false
+    private val cursorHandler = Handler(Looper.getMainLooper())
+
+    private fun scheduleCursorFlush() {
+        if (cursorFlushScheduled || cursorInFlight) return
+        cursorFlushScheduled = true
+        cursorHandler.postDelayed({
+            cursorFlushScheduled = false
+            flushCursor()
+        }, 16)
+    }
+
+    private fun flushCursor() {
+        val target = companionTarget() ?: return
+        val dx = pendingCursorDx
+        val dy = pendingCursorDy
+        val wheel = pendingCursorWheel
+        val pan = pendingCursorPan
+        if (dx == 0 && dy == 0 && wheel == 0 && pan == 0) return
+        pendingCursorDx = 0
+        pendingCursorDy = 0
+        pendingCursorWheel = 0
+        pendingCursorPan = 0
+        cursorInFlight = true
+        activityScope.launch {
+            try {
+                if (dx != 0 || dy != 0) {
+                    companionCommandSuspend(
+                        CompanionClient.buildCommand(
+                            "cursor_move",
+                            text = "${dx * 1000 / 1920}," +
+                                "${dy * 1000 / 1080}"
+                        )
+                    )
+                }
+                if (wheel != 0 || pan != 0) {
+                    companionCommandSuspend(
+                        CompanionClient.buildCommand(
+                            "cursor_scroll",
+                            text = "${-pan * 30},${-wheel * 30}"
+                        )
+                    )
+                }
+            } finally {
+                cursorInFlight = false
+                if (pendingCursorDx != 0 || pendingCursorDy != 0 ||
+                    pendingCursorWheel != 0 || pendingCursorPan != 0
+                ) {
+                    flushCursor()
+                }
+            }
+        }
+    }
+
     private fun sendMouse(
         dx: Int,
         dy: Int,
@@ -6074,6 +6150,24 @@ class MainActivity : Activity() {
         pan: Int = 0
     ) {
         if (shahidMode) return
+        // Wi-Fi mouse is primary; Bluetooth is only the fallback
+        // when the companion is unreachable.
+        if (companionTarget() != null) {
+            cursorTracker.onMovementSent(dx, dy)
+            pendingCursorDx += dx
+            pendingCursorDy += dy
+            pendingCursorWheel += wheel
+            pendingCursorPan += pan
+            if (buttons != 0) {
+                flushCursor()
+                companionCommand(
+                    CompanionClient.buildCommand("cursor_tap")
+                ) { _, _ -> }
+            } else {
+                scheduleCursorFlush()
+            }
+            return
+        }
         val device = host ?: return
         if (hidService?.isConnected(device) != true) return
         // Track only movement actually sent, or the estimate drifts
