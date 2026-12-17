@@ -369,6 +369,7 @@ class TypingAccessibilityService : AccessibilityService() {
         "prev" -> mediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
         "stop" -> mediaKey(KeyEvent.KEYCODE_MEDIA_STOP)
         "assistant" -> mediaKey(KeyEvent.KEYCODE_VOICE_ASSIST)
+        "power" -> mediaKey(KeyEvent.KEYCODE_POWER)
         else -> false
     }
 
