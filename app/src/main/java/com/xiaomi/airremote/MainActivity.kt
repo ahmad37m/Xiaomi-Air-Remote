@@ -3518,19 +3518,113 @@ class MainActivity : Activity() {
     }
 
 
-    /** Pick files on the phone to copy to the TV internal storage. */
-    private fun requestSendFiles() {
-        if (companionTarget() == null) {
-            show("اتصل بالتلفزيون أولاً بزر الاتصال الواحد")
+    /**
+     * Send Files To TV model inside Mi Remote: the companion receiver
+     * on the TV advertises itself on the local network
+     * (_mi-remote._tcp) and always receives; the phone discovers it
+     * automatically (even if the TV IP changed) and sends directly.
+     * ADB is only the one-time setup that installs/pairs it -- never
+     * needed per transfer.
+     */
+    private fun discoverCompanionHost(onDone: (Boolean) -> Unit) {
+        val prefs = getSharedPreferences(
+            "xiaomi_air_remote", Context.MODE_PRIVATE
+        )
+        val hasToken = !prefs.getString("companion_token", null)
+            .isNullOrBlank()
+        val manager = getSystemService(
+            android.net.nsd.NsdManager::class.java
+        )
+        if (manager == null) {
+            onDone(companionTarget() != null)
             return
         }
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "*/*"
-            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        var finished = false
+        fun finish(found: Boolean) {
+            if (finished) return
+            finished = true
+            runOnUiThread { onDone(found && hasToken) }
         }
-        runCatching { startActivityForResult(intent, 7002) }
-            .onFailure { show("تعذر فتح متصفح الملفات على الجوال") }
+        val resolveListener = object :
+            android.net.nsd.NsdManager.ResolveListener {
+            override fun onResolveFailed(
+                info: android.net.nsd.NsdServiceInfo, error: Int
+            ) = finish(companionTarget() != null)
+
+            override fun onServiceResolved(
+                info: android.net.nsd.NsdServiceInfo
+            ) {
+                val host = info.host?.hostAddress
+                if (!host.isNullOrBlank()) {
+                    prefs.edit().putString("companion_host", host).apply()
+                    finish(true)
+                } else {
+                    finish(companionTarget() != null)
+                }
+            }
+        }
+        val discoveryListener = object :
+            android.net.nsd.NsdManager.DiscoveryListener {
+            override fun onDiscoveryStarted(type: String) = Unit
+            override fun onDiscoveryStopped(type: String) = Unit
+            override fun onStartDiscoveryFailed(type: String, error: Int) =
+                finish(companionTarget() != null)
+            override fun onStopDiscoveryFailed(type: String, error: Int) =
+                Unit
+            override fun onServiceLost(info: android.net.nsd.NsdServiceInfo) =
+                Unit
+            override fun onServiceFound(
+                info: android.net.nsd.NsdServiceInfo
+            ) {
+                if (info.serviceType.contains("mi-remote")) {
+                    runCatching {
+                        manager.resolveService(info, resolveListener)
+                    }.onFailure { finish(companionTarget() != null) }
+                    runCatching { manager.stopServiceDiscovery(this) }
+                }
+            }
+        }
+        runCatching {
+            manager.discoverServices(
+                "_mi-remote._tcp",
+                android.net.nsd.NsdManager.PROTOCOL_DNS_SD,
+                discoveryListener
+            )
+        }.onFailure { finish(companionTarget() != null) }
+        Handler(Looper.getMainLooper()).postDelayed({
+            runCatching { manager.stopServiceDiscovery(discoveryListener) }
+            finish(companionTarget() != null)
+        }, 4_000)
+    }
+
+    /** Pick files on the phone to copy to the TV internal storage. */
+    private fun requestSendFiles() {
+        show("جارٍ اكتشاف الشاشة على الشبكة المحلية…")
+        discoverCompanionHost { ready ->
+            if (!ready) {
+                themedBuilder()
+                    .setTitle("إعداد لمرة واحدة")
+                    .setMessage(
+                        "لم يُعثر على مستقبِل Mi Remote على الشاشة بعد. " +
+                            "اضغط «اتصال واحد» مرة واحدة لتثبيت المرافق " +
+                            "وضبطه، وبعدها تُرسل الملفات مباشرة عبر " +
+                            "الشبكة المحلية دون تصحيح أخطاء في كل مرة."
+                    )
+                    .setPositiveButton("اتصال واحد") { _, _ ->
+                        connectEverything()
+                    }
+                    .setNegativeButton("لاحقاً", null)
+                    .show()
+                return@discoverCompanionHost
+            }
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            }
+            runCatching { startActivityForResult(intent, 7002) }
+                .onFailure { show("تعذر فتح متصفح الملفات على الجوال") }
+        }
     }
 
     private fun fileNameAndSize(uri: android.net.Uri): Pair<String, Long> {

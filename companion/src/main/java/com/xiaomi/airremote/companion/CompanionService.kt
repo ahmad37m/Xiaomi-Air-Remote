@@ -14,6 +14,9 @@ class CompanionService : Service() {
 
     @Volatile private var running = false
     private var serverSocket: ServerSocket? = null
+    private var nsdManager: android.net.nsd.NsdManager? = null
+    private var nsdListener: android.net.nsd.NsdManager.RegistrationListener? =
+        null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -28,6 +31,7 @@ class CompanionService : Service() {
         // The bound accessibility service keeps this process alive anyway.
         running = true
         state = "جارٍ بدء خادم المرافق…"
+        advertiseOnLocalNetwork()
         thread(name = "companion-http", isDaemon = true) { serve() }
     }
 
@@ -37,7 +41,96 @@ class CompanionService : Service() {
     override fun onDestroy() {
         running = false
         runCatching { serverSocket?.close() }
+        runCatching {
+            nsdListener?.let { nsdManager?.unregisterService(it) }
+        }
         super.onDestroy()
+    }
+
+    /**
+     * Always-receiving like Send Files To TV: advertise this receiver
+     * on the local network (_mi-remote._tcp) so the phone discovers
+     * the TV automatically, even if its IP changed. No ADB is needed
+     * per transfer; ADB is only the one-time setup.
+     */
+    private fun advertiseOnLocalNetwork() {
+        runCatching {
+            val manager = getSystemService(
+                android.net.nsd.NsdManager::class.java
+            ) ?: return
+            nsdManager = manager
+            val info = android.net.nsd.NsdServiceInfo().apply {
+                serviceName = "Mi Remote Companion"
+                serviceType = "_mi-remote._tcp"
+                port = Protocol.PORT
+            }
+            val listener = object :
+                android.net.nsd.NsdManager.RegistrationListener {
+                override fun onServiceRegistered(
+                    info: android.net.nsd.NsdServiceInfo
+                ) = Unit
+                override fun onRegistrationFailed(
+                    info: android.net.nsd.NsdServiceInfo, error: Int
+                ) = Unit
+                override fun onServiceUnregistered(
+                    info: android.net.nsd.NsdServiceInfo
+                ) = Unit
+                override fun onUnregistrationFailed(
+                    info: android.net.nsd.NsdServiceInfo, error: Int
+                ) = Unit
+            }
+            nsdListener = listener
+            manager.registerService(
+                info, android.net.nsd.NsdManager.PROTOCOL_DNS_SD, listener
+            )
+        }
+    }
+
+    /** Success notice on the TV itself when a file arrives. */
+    private fun notifyFileReceived(name: String) {
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            runCatching {
+                android.widget.Toast.makeText(
+                    this,
+                    "استُلم ملف من الجوال: $name في Download/Mi Remote ✅",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+            }
+            runCatching {
+                val manager = getSystemService(
+                    android.app.NotificationManager::class.java
+                ) ?: return@post
+                if (android.os.Build.VERSION.SDK_INT >= 26) {
+                    manager.createNotificationChannel(
+                        android.app.NotificationChannel(
+                            "mi_remote_files", "ملفات Mi Remote",
+                            android.app.NotificationManager.IMPORTANCE_DEFAULT
+                        )
+                    )
+                }
+                val builder = if (
+                    android.os.Build.VERSION.SDK_INT >= 26
+                ) {
+                    android.app.Notification.Builder(
+                        this, "mi_remote_files"
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    android.app.Notification.Builder(this)
+                }
+                manager.notify(
+                    (System.currentTimeMillis() % 100000).toInt(),
+                    builder
+                        .setContentTitle("استُلم ملف من الجوال ✅")
+                        .setContentText("$name — Download/Mi Remote")
+                        .setSmallIcon(
+                            android.R.drawable.stat_sys_download_done
+                        )
+                        .setAutoCancel(true)
+                        .build()
+                )
+            }
+        }
     }
 
     private fun serve() {
@@ -288,6 +381,7 @@ class CompanionService : Service() {
                 }
                 runCatching { contentResolver.update(uri, done, null, null) }
             }
+            notifyFileReceived(name)
             200 to Protocol.okJson(
                 "\"name\":\"${Protocol.escape(name)}\",\"bytes\":$received," +
                     "\"path\":\"Download/Mi Remote/${
