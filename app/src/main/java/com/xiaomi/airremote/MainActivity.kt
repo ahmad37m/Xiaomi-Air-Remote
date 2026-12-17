@@ -370,15 +370,6 @@ class MainActivity : Activity() {
 
     @Volatile private var lastAutoConnectAt = 0L
 
-    override fun onResume() {
-        super.onResume()
-        if (!companionConnected &&
-            System.currentTimeMillis() - lastAutoConnectAt > 30_000
-        ) {
-            autoConnectOnOpen()
-        }
-    }
-
     /**
      * Silent auto-connect on open: network discovery
      * (_mi-remote._tcp) finds the companion even if the TV IP
@@ -2362,6 +2353,11 @@ class MainActivity : Activity() {
         super.onResume()
         if (::modeAirButton.isInitialized) {
             restoreSavedControlMode()
+        }
+        if (!companionConnected &&
+            System.currentTimeMillis() - lastAutoConnectAt > 30_000
+        ) {
+            autoConnectOnOpen()
         }
     }
 
