@@ -118,7 +118,7 @@ object CompanionClient {
         throw lastError ?: IllegalStateException("تعذر الاتصال بالمرافق")
     }
 
-    const val EXPECTED_COMPANION_VERSION = "1.0.6"
+    const val EXPECTED_COMPANION_VERSION = "1.0.7"
 
     fun stringField(response: String, key: String): String? =
         Regex("\"" + Regex.escape(key) + "\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")

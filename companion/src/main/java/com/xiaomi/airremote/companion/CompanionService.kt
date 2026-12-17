@@ -649,7 +649,7 @@ class CompanionService : Service() {
             ) == 1
         }.getOrDefault(false)
         return Protocol.okJson(
-            "\"app\":\"mi-remote-companion\",\"version\":\"1.0.6\"," +
+            "\"app\":\"mi-remote-companion\",\"version\":\"1.0.7\"," +
                 "\"model\":\"${Protocol.escape(
                     android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL
                 )}\"," +
@@ -804,6 +804,45 @@ class CompanionService : Service() {
                     else 500 to Protocol.errorJson(
                         "لا يوجد عنصر مركّز قابل للاختيار"
                     )
+                }
+                "cursor_move", "cursor_scroll" -> {
+                    val service = TypingAccessibilityService.instance
+                        ?: return 503 to Protocol.errorJson(
+                            "فعّل خدمة إمكانية الوصول على الشاشة أولاً"
+                        )
+                    val v = command.text.orEmpty().split(",")
+                        .mapNotNull { it.toFloatOrNull()?.div(1000f) }
+                    if (v.size != 2) {
+                        400 to Protocol.errorJson("حركة مؤشر غير صالحة")
+                    } else if (command.cmd == "cursor_move") {
+                        if (service.moveCursor(v[0], v[1]))
+                            200 to Protocol.okJson()
+                        else 500 to Protocol.errorJson("تعذر تحريك المؤشر")
+                    } else {
+                        if (service.scrollCursor(v[0], v[1]))
+                            200 to Protocol.okJson()
+                        else 500 to Protocol.errorJson("تعذر التمرير")
+                    }
+                }
+                "cursor_tap" -> {
+                    val service = TypingAccessibilityService.instance
+                        ?: return 503 to Protocol.errorJson(
+                            "فعّل خدمة إمكانية الوصول على الشاشة أولاً"
+                        )
+                    if (service.tapCursor()) 200 to Protocol.okJson()
+                    else 500 to Protocol.errorJson("تعذر النقر عند المؤشر")
+                }
+                "cursor_center" -> {
+                    val service = TypingAccessibilityService.instance
+                        ?: return 503 to Protocol.errorJson(
+                            "فعّل خدمة إمكانية الوصول على الشاشة أولاً"
+                        )
+                    if (service.centerCursor()) 200 to Protocol.okJson()
+                    else 500 to Protocol.errorJson("تعذر توسيط المؤشر")
+                }
+                "cursor_hide" -> {
+                    TypingAccessibilityService.instance?.hideCursor()
+                    200 to Protocol.okJson()
                 }
                 "pairing_code" -> {
                     val service = TypingAccessibilityService.instance

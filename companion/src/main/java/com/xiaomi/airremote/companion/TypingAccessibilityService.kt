@@ -168,6 +168,124 @@ class TypingAccessibilityService : AccessibilityService() {
      * the system confirms the gesture completed, never on mere queueing,
      * so the phone never treats an unperformed tap as success.
      */
+
+    // ---- Wi-Fi mouse cursor overlay ----
+    // Drawn through the accessibility overlay window, so no extra
+    // permission is needed: the companion shows a visible cursor on
+    // the TV and moves/taps/scrolls at its position, and the mouse
+    // works over Wi-Fi with no Bluetooth at all.
+    @Volatile private var cursorX = 0.5f
+    @Volatile private var cursorY = 0.5f
+    private var cursorView: android.view.View? = null
+    private var cursorParams: android.view.WindowManager.LayoutParams? = null
+    private val cursorHandler =
+        android.os.Handler(android.os.Looper.getMainLooper())
+    private val hideCursorRunnable = Runnable { hideCursor() }
+
+    private fun ensureCursorView(): Boolean {
+        if (cursorView != null) return true
+        val manager = getSystemService(
+            android.view.WindowManager::class.java
+        ) ?: return false
+        val size = (36 * resources.displayMetrics.density).toInt()
+        val view = object : android.view.View(this) {
+            override fun onDraw(canvas: android.graphics.Canvas) {
+                val path = android.graphics.Path().apply {
+                    moveTo(width * 0.18f, height * 0.08f)
+                    lineTo(width * 0.18f, height * 0.82f)
+                    lineTo(width * 0.42f, height * 0.62f)
+                    lineTo(width * 0.56f, height * 0.92f)
+                    lineTo(width * 0.72f, height * 0.84f)
+                    lineTo(width * 0.58f, height * 0.56f)
+                    lineTo(width * 0.86f, height * 0.56f)
+                    close()
+                }
+                canvas.drawPath(path, android.graphics.Paint(
+                    android.graphics.Paint.ANTI_ALIAS_FLAG
+                ).apply { color = android.graphics.Color.WHITE })
+                canvas.drawPath(path, android.graphics.Paint(
+                    android.graphics.Paint.ANTI_ALIAS_FLAG
+                ).apply {
+                    color = android.graphics.Color.rgb(160, 120, 30)
+                    style = android.graphics.Paint.Style.STROKE
+                    strokeWidth = 3f
+                    strokeJoin = android.graphics.Paint.Join.ROUND
+                })
+            }
+        }
+        val params = android.view.WindowManager.LayoutParams(
+            size, size,
+            android.view.WindowManager.LayoutParams
+                .TYPE_ACCESSIBILITY_OVERLAY,
+            android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                android.view.WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            android.graphics.PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = android.view.Gravity.TOP or
+                android.view.Gravity.START
+        }
+        return runCatching {
+            manager.addView(view, params)
+            cursorView = view
+            cursorParams = params
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun layoutCursor() {
+        val view = cursorView ?: return
+        val params = cursorParams ?: return
+        val metrics = resources.displayMetrics
+        params.x = (cursorX * metrics.widthPixels).toInt()
+        params.y = (cursorY * metrics.heightPixels).toInt()
+        runCatching {
+            getSystemService(android.view.WindowManager::class.java)
+                ?.updateViewLayout(view, params)
+        }
+    }
+
+    /** Move the Wi-Fi cursor by screen fractions; shows it. */
+    fun moveCursor(dxFraction: Float, dyFraction: Float): Boolean {
+        cursorX = (cursorX + dxFraction).coerceIn(0f, 1f)
+        cursorY = (cursorY + dyFraction).coerceIn(0f, 1f)
+        cursorHandler.post {
+            if (ensureCursorView()) layoutCursor()
+            cursorHandler.removeCallbacks(hideCursorRunnable)
+            cursorHandler.postDelayed(hideCursorRunnable, 5_000)
+        }
+        return true
+    }
+
+    fun centerCursor(): Boolean {
+        cursorX = 0.5f
+        cursorY = 0.5f
+        return moveCursor(0f, 0f)
+    }
+
+    fun hideCursor() {
+        cursorHandler.post {
+            val view = cursorView ?: return@post
+            runCatching {
+                getSystemService(android.view.WindowManager::class.java)
+                    ?.removeView(view)
+            }
+            cursorView = null
+            cursorParams = null
+        }
+    }
+
+    /** Tap exactly where the Wi-Fi cursor is. */
+    fun tapCursor(): Boolean = tapAt(cursorX, cursorY)
+
+    /** Real page scroll starting at the Wi-Fi cursor position. */
+    fun scrollCursor(dxFraction: Float, dyFraction: Float): Boolean =
+        swipeBetween(
+            cursorX, cursorY,
+            (cursorX + dxFraction).coerceIn(0f, 1f),
+            (cursorY + dyFraction).coerceIn(0f, 1f)
+        )
+
     fun tapAt(xFraction: Float, yFraction: Float): Boolean = runCatching {
         val metrics = resources.displayMetrics
         tapAtPixels(
