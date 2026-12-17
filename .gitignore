@@ -1,0 +1,27 @@
+# Gradle / Android build output
+.gradle/
+build/
+app/build/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Local configuration (SDK paths, signing secrets)
+local.properties
+keystore.properties
+*.keystore
+*.jks
+
+# Android Studio / IDE
+.idea/
+*.iml
+.project
+.classpath
+.settings/
+bin/
+gen/
+out/
+
+# OS files
+.DS_Store
+Thumbs.db

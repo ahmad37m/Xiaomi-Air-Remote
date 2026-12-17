@@ -25,7 +25,7 @@ class TvAppsManager(context: Context) {
     private val discovery = AdbMdnsDiscovery(appContext)
     private val keyProvider = FileKeyProvider(
         File(File(appContext.filesDir, "wireless_adb").apply { mkdirs() }, "adbkey"),
-        identityComment = "Xiaomi Air Remote"
+        identityComment = "Mi Remote"
     )
 
     private suspend fun connect(host: String) =
@@ -99,26 +99,213 @@ class TvAppsManager(context: Context) {
         }
     }
 
-    suspend fun launchApp(host: String, packageName: String, component: String? = null): String =
+    /**
+     * Launches [packageName] (trying known alias packages when the primary
+     * one is not installed) and verifies the app actually reached the
+     * foreground before reporting success. Attempts, in order: saved
+     * component, resolved Leanback component, Leanback monkey, plain
+     * monkey. When [disableWirelessDebuggingAfter] is true (Shahid
+     * workaround, long-press only), wireless debugging and ADB are turned
+     * off after a verified launch; developer options stay enabled and
+     * wireless debugging must be turned back on manually on the TV before
+     * shortcuts work again.
+     */
+    suspend fun launchApp(
+        host: String,
+        packageName: String,
+        component: String? = null,
+        disableWirelessDebuggingAfter: Boolean = false
+    ): String =
         withContext(Dispatchers.IO) {
-            require(packageName.matches(Regex("[A-Za-z0-9_.]+"))) {
-                "معرّف التطبيق غير صالح"
-            }
+            val candidates = KnownTvApps.candidatesFor(packageName)
             connect(host).use { client ->
-                val safeComponent = component?.takeIf {
-                    it.matches(Regex("[A-Za-z0-9_.$]+"))
+                var lastError = ""
+                var anyInstalled = false
+                for (candidate in candidates) {
+                    val path = runCatching {
+                        client.shell("pm path $candidate")
+                    }.getOrNull()
+                    val installed = path?.stdoutText
+                        ?.lineSequence()
+                        ?.any { it.trim().startsWith("package:") } == true
+                    if (!installed) continue
+                    anyInstalled = true
+
+                    val resolved = if (candidate == packageName) {
+                        component
+                    } else {
+                        null
+                    } ?: runCatching {
+                        val out = client.shell(
+                            TvLaunchCommands.resolveLeanbackCommand(candidate)
+                        )
+                        TvLaunchCommands.parseResolvedComponent(
+                            out.stdoutText, candidate
+                        )
+                    }.getOrNull()
+
+                    for (command in TvLaunchCommands.attempts(candidate, resolved)) {
+                        val result = try {
+                            client.shell(command)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            lastError = error.message ?: command
+                            continue
+                        }
+                        if (!result.isSuccess &&
+                            result.stdoutText.contains("Error", ignoreCase = true)
+                        ) {
+                            lastError = result.stdoutText.trim()
+                            continue
+                        }
+                        if (waitForForeground(client, candidate)) {
+                            if (disableWirelessDebuggingAfter) {
+                                runCatching {
+                                    client.shell(
+                                        "settings put global adb_wifi_enabled 0" +
+                                            " && settings put global adb_enabled 0"
+                                    )
+                                }
+                            }
+                            return@withContext candidate
+                        }
+                        lastError = "لم يصل التطبيق إلى المقدمة على الشاشة"
+                    }
                 }
-                if (safeComponent != null) {
-                    val explicit = client.shell("am start -n $packageName/$safeComponent")
-                    if (explicit.isSuccess) return@withContext explicit.stdoutText.trim()
-                }
-                val fallback = client.shell("monkey -p $packageName 1")
-                if (!fallback.isSuccess) {
+                if (!anyInstalled) {
                     throw IllegalStateException(
-                        fallback.stderrText.ifBlank { "تعذر تشغيل التطبيق" }
+                        "التطبيق غير مثبّت على الشاشة ($packageName)"
                     )
                 }
-                fallback.stdoutText.trim()
+                throw IllegalStateException(
+                    lastError.ifBlank { "تعذر تشغيل التطبيق على الشاشة" }
+                )
             }
         }
+
+    enum class CompanionState { NOT_INSTALLED, INSTALLED_DISABLED, ENABLED, UNKNOWN }
+
+    /**
+     * Companion state on the TV: installed? accessibility service on?
+     * Read over ADB so the phone can show the real state instead of
+     * failing vaguely when Arabic/scroll/click need the companion.
+     */
+    suspend fun companionState(host: String): CompanionState =
+        withContext(Dispatchers.IO) {
+            connect(host).use { client ->
+                val path = runCatching {
+                    client.shell("pm path $COMPANION_PACKAGE")
+                }.getOrNull()
+                val installed = path?.stdoutText?.lineSequence()
+                    ?.any { it.trim().startsWith("package:") } == true
+                if (!installed) return@use CompanionState.NOT_INSTALLED
+                val services = runCatching {
+                    client.shell(
+                        "settings get secure enabled_accessibility_services"
+                    ).stdoutText
+                }.getOrDefault("")
+                if (services.contains(COMPANION_PACKAGE)) {
+                    CompanionState.ENABLED
+                } else {
+                    CompanionState.INSTALLED_DISABLED
+                }
+            }
+        }
+
+    /**
+     * Installs the companion APK embedded in this app onto the TV over
+     * the existing Wireless ADB connection (push + pm install). ADB
+     * installs bypass the Play Protect sideload block Ahmad hit when
+     * installing manually on the TV. Returns the pm output.
+     */
+    suspend fun installCompanion(
+        host: String,
+        apk: java.io.InputStream
+    ): String = withContext(Dispatchers.IO) {
+        connect(host).use { client ->
+            val remote = "/data/local/tmp/mi-remote-companion.apk"
+            apk.use { input -> client.sync.push(input, remote) }
+            val result = client.shell(
+                "pm install -r -g $remote; echo EXIT:\$?; rm -f $remote"
+            )
+            val out = (result.stdoutText + "\n" + result.stderrText).trim()
+            if (!out.contains("Success")) {
+                throw IllegalStateException(
+                    "رفضت الشاشة تثبيت المرافق: " +
+                        out.lineSequence().lastOrNull { it.isNotBlank() }
+                            .orEmpty()
+                )
+            }
+            // Open it once so Ahmad sees the address/token and the
+            // accessibility activation button on the TV.
+            runCatching {
+                client.shell(
+                    "am start -n $COMPANION_PACKAGE/.MainActivity"
+                )
+            }
+            out
+        }
+    }
+
+    /**
+     * Reads the companion pairing token over ADB (debug build, so
+     * run-as works) so the phone can configure itself after install
+     * instead of Ahmad copying address + code by hand.
+     */
+    suspend fun companionToken(host: String): String? =
+        withContext(Dispatchers.IO) {
+            connect(host).use { client ->
+                val out = runCatching {
+                    client.shell(
+                        "run-as $COMPANION_PACKAGE " +
+                            "cat shared_prefs/companion.xml"
+                    ).stdoutText
+                }.getOrDefault("")
+                Regex("name=\"token\">([^<]+)<").find(out)
+                    ?.groupValues?.get(1)?.trim()?.ifBlank { null }
+            }
+        }
+
+    /** Runs one shell command over the paired Wireless ADB connection. */
+    suspend fun shellCommand(host: String, command: String): String =
+        withContext(Dispatchers.IO) {
+            connect(host).use { client ->
+                val result = client.shell(command)
+                if (!result.isSuccess) {
+                    throw IllegalStateException(
+                        result.stderrText.ifBlank { "فشل تنفيذ الأمر على الشاشة" }
+                    )
+                }
+                result.stdoutText.trim()
+            }
+        }
+
+    private suspend fun waitForForeground(
+        client: io.github.rhythmcache.adb.AdbClient,
+        packageName: String
+    ): Boolean {
+        repeat(4) {
+            kotlinx.coroutines.delay(700)
+            val out = runCatching {
+                client.shell(
+                    "dumpsys window windows | grep -E " +
+                        "'mCurrentFocus|mFocusedApp'; " +
+                        "dumpsys activity activities | grep -E " +
+                        "'topResumedActivity|ResumedActivity' | head -5"
+                )
+            }.getOrNull() ?: return false
+            if (TvLaunchCommands.isPackageForeground(
+                    out.stdoutText, packageName
+                )
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    companion object {
+        const val COMPANION_PACKAGE = "com.xiaomi.airremote.companion"
+    }
 }
