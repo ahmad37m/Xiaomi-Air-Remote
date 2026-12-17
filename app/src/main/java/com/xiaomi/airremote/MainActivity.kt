@@ -1356,6 +1356,7 @@ class MainActivity : Activity() {
             val next = !widgetPitchBlack
             widgetPitchBlack = next
             prefs.edit().putBoolean("widget_pitch_black", next).apply()
+            RemoteWidgetProvider.refreshAll(this)
             // The remote app itself stays charcoal; only the mini
             // widget reads this preference.
             show(
