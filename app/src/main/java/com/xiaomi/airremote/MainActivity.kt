@@ -352,16 +352,18 @@ class MainActivity : Activity() {
         shahidMode = prefs.getBoolean("shahid_mode", false)
         loadSavedShortcuts()
         buildInterface()
-        // First run after install: one ordered wizard asks for every
-        // permission the app actually uses, with a short Arabic
-        // explanation each -- Ahmad never has to dig into system
-        // permission settings to enable the microphone himself.
+        // First run after install: ask directly for every permission
+        // the app actually uses -- no explanation screens (Ahmad:
+        // "بدون شرح"). He never digs into system permission settings
+        // to enable the microphone himself.
         val wizardPrefs = getSharedPreferences(
             "xiaomi_air_remote", Context.MODE_PRIVATE
         )
         if (!wizardPrefs.getBoolean("permissions_wizard_done", false)) {
+            wizardPrefs.edit()
+                .putBoolean("permissions_wizard_done", true).apply()
             Handler(Looper.getMainLooper()).postDelayed({
-                showPermissionsWizard(firstRun = true)
+                requestMissingPermissions()
             }, 600)
         }
         // Bluetooth HID is part of the one connection, never cancelled:
@@ -1204,128 +1206,15 @@ class MainActivity : Activity() {
         }
     }
 
-    /**
-     * First-run wizard after install: every needed permission in one
-     * ordered place with a short Arabic explanation and its state.
-     * Files/media need no permission: the system picker and
-     * Download/Mi Remote are used. A denied permission gets a clear
-     * button straight to the app permission settings.
-     */
-    private fun showPermissionsWizard(firstRun: Boolean) {
-        val prefs = getSharedPreferences(
-            "xiaomi_air_remote", Context.MODE_PRIVATE
-        )
-        prefs.edit().putBoolean("permissions_wizard_done", true).apply()
-        val form = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(10), dp(20), dp(8))
-        }
-        val intro = makeText(
-            if (firstRun) {
-                "أهلاً بك في Mi Remote 👋\n" +
-                    "هذه الصلاحيات التي يحتاجها التطبيق فعلاً، " +
-                    "اطلبها كلها مرة واحدة ولن تحتاج الدخول " +
-                    "يدوياً إلى إعدادات الأذونات:"
-            } else {
-                "حالة صلاحيات Mi Remote:"
-            },
-            13.5f, whiteColor, true
-        ).apply {
-            gravity = Gravity.CENTER_VERTICAL or Gravity.START
-            includeFontPadding = true
-            setLineSpacing(0f, 1.25f)
-        }
-        form.addView(intro, LinearLayout.LayoutParams(-1, -2).apply {
-            bottomMargin = dp(12)
-        })
-        for ((permission, label, why) in requiredPermissions()) {
-            val granted = checkSelfPermission(permission) ==
-                PackageManager.PERMISSION_GRANTED
-            val row = makeText(
-                "${if (granted) "✅" else "⏳"} $label\n$why",
-                13f,
-                if (granted) greenColor else accentColor,
-                false
-            ).apply {
-                gravity = Gravity.CENTER_VERTICAL or Gravity.START
-                textAlignment = View.TEXT_ALIGNMENT_VIEW_START
-                includeFontPadding = true
-                setLineSpacing(0f, 1.2f)
-                background = shape(
-                    Color.rgb(42, 42, 48), 12, goldStroke()
-                )
-                setPadding(dp(12), dp(8), dp(12), dp(8))
-            }
-            form.addView(row, LinearLayout.LayoutParams(-1, -2).apply {
-                bottomMargin = dp(8)
-            })
-        }
-        val filesNote = makeText(
-            "📁 الملفات والوسائط: لا تحتاج صلاحية — اختيار الملفات " +
-                "من متصفح النظام والحفظ في Download/Mi Remote.",
-            12.5f, mutedColor, false
-        ).apply {
-            gravity = Gravity.CENTER_VERTICAL or Gravity.START
-            includeFontPadding = true
-            setLineSpacing(0f, 1.2f)
-        }
-        form.addView(filesNote, LinearLayout.LayoutParams(-1, -2).apply {
-            bottomMargin = dp(12)
-        })
-        lateinit var dialog: AlertDialog
+    /** Ask directly for the missing permissions, no explanations. */
+    private fun requestMissingPermissions() {
         val missing = missingPermissions()
-        if (missing.isNotEmpty()) {
-            val requestButton = makeButton(
-                "طلب الصلاحيات الناقصة (${missing.size})"
-            ) {
-                dialog.dismiss()
-                requestPermissions(missing.toTypedArray(), 7200)
-            }.apply {
-                background = shape(
-                    accentColor, 16, Color.rgb(240, 214, 130)
-                )
-                setTextColor(Color.rgb(24, 20, 8))
-                textSize = 15f
-                includeFontPadding = true
-            }
-            form.addView(
-                requestButton,
-                LinearLayout.LayoutParams(-1, dp(54)).apply {
-                    bottomMargin = dp(10)
-                }
-            )
-            val settingsButton = makeButton(
-                "فتح إعدادات أذونات التطبيق"
-            ) {
-                dialog.dismiss()
-                openAppPermissionSettings()
-            }.apply {
-                background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
-                setTextColor(accentColor)
-                includeFontPadding = true
-            }
-            form.addView(
-                settingsButton,
-                LinearLayout.LayoutParams(-1, dp(48)).apply {
-                    bottomMargin = dp(10)
-                }
-            )
+        if (missing.isEmpty()) {
+            show("كل الصلاحيات جاهزة ✅")
+            if (hasBluetoothPermissions()) registerHid()
+            return
         }
-        val close = makeButton(
-            if (missing.isEmpty()) "كل الصلاحيات جاهزة ✅" else "لاحقاً"
-        ) { dialog.dismiss() }.apply {
-            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
-            includeFontPadding = true
-        }
-        form.addView(close, LinearLayout.LayoutParams(-1, dp(46)))
-        dialog = themedBuilder()
-            .setTitle("صلاحيات Mi Remote")
-            .setView(ScrollView(this).apply { addView(form) })
-            .create()
-        dialog.show()
-        dialog.window?.setBackgroundDrawable(
-            shape(Color.rgb(23, 23, 27), 20, goldStroke())
-        )
+        requestPermissions(missing.toTypedArray(), 7200)
     }
 
     private fun showSettingsDialog() {
@@ -1448,7 +1337,7 @@ class MainActivity : Activity() {
         )
         val permissionsButton = makeButton("طلب الصلاحيات الناقصة") {
             dialog.dismiss()
-            showPermissionsWizard(firstRun = false)
+            requestMissingPermissions()
         }.apply {
             background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
             setTextColor(accentColor)
@@ -5391,9 +5280,13 @@ class MainActivity : Activity() {
                 show("كل الصلاحيات جاهزة ✅")
                 if (hasBluetoothPermissions()) registerHid()
             } else {
-                // Denied: show states again with a clear button to
-                // the app permission settings.
-                showPermissionsWizard(firstRun = false)
+                themedBuilder()
+                    .setTitle("الصلاحيات")
+                    .setPositiveButton("فتح إعدادات الأذونات") { _, _ ->
+                        openAppPermissionSettings()
+                    }
+                    .setNegativeButton("لاحقاً", null)
+                    .show()
             }
             return
         }
