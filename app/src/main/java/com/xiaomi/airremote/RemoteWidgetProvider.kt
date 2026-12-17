@@ -210,6 +210,7 @@ class RemoteWidgetProvider : AppWidgetProvider() {
         // Adaptive content: small shows header + bottom row, medium
         // adds the dial, large adds the four favorites too.
         val layout = when {
+            minWidth < 260 && minHeight >= 380 -> R.layout.widget_tall
             minHeight < 220 || minWidth < 220 -> R.layout.widget_small
             minHeight < 380 -> R.layout.widget_medium
             else -> R.layout.widget_large
@@ -231,6 +232,9 @@ class RemoteWidgetProvider : AppWidgetProvider() {
                     ),
                     SizeF(320f, 420f) to buildViews(
                         context, R.layout.widget_large, connected
+                    ),
+                    SizeF(180f, 420f) to buildViews(
+                        context, R.layout.widget_tall, connected
                     )
                 )
             )
