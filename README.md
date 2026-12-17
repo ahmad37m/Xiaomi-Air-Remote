@@ -1,22 +1,51 @@
 # Mi Remote
 
-An Android Bluetooth HID remote for Xiaomi Google TV, Mi Box, and compatible Bluetooth HID hosts. (Repository and applicationId keep their original names so updates preserve pairing and saved shortcuts.)
+An Android remote for Xiaomi Google TV and Mi Box that turns the phone into a full remote with an air-mouse pointer, two-way screen sharing, and two-way file transfer. It consists of two apps: **Mi Remote** on the phone and **Mi Remote Companion** on the TV; the companion is installed and configured automatically from the phone app. See [README_AR.md](README_AR.md) for the full Arabic guide.
 
-The interface uses a charcoal-and-gold layout: compact header with connection status and a settings (⚙) dialog (Wi-Fi TV pairing, Shahid mode, Air Mouse sensitivity), an always-visible TV-apps row, a Touch / Navigation / Air segmented mode switch, a large control surface, one combined media + volume panel, and a bottom capsule bar (Home, Back, Menu, Keyboard).
+## Connection
 
-Features include a touchpad, separate vertical and horizontal scroll strips, navigation keys, long-press OK and Home, motion-based Air Mouse (with a saved sensitivity setting), media controls, relative volume adjustment, and saved-device reconnection.
+- **Bluetooth is the primary persistent connection**: paired once with the TV, saved, and reconnected automatically on app open — never requested at every press. Buttons, pointer, air mouse, and scrolling run over it.
+- **One automatic connection on open**: the app discovers the companion on the local network by IP (remembering the last successful address and updating it if it changes), connects silently, and shows a ready status — no button press, no data entry.
+- **Wireless debugging is a one-time setup** behind the same one-connection button, used to install/configure the companion and enable favorites; its pairing is saved and reconnects silently, with no separate connection prompts in the UI, settings, or feature presses.
+- **The companion is the hub** between the TV and the remote: a persistent two-way link with heartbeat, ACK/resend, auto-reconnect, live TV system status, a copyable diagnostic log, and background-app/cache maintenance.
 
-It can also pair with the TV over **Wireless ADB** (Wireless debugging) to list the TV's launchable apps, show them as shortcuts with their icons, and launch them from the phone.
+## Control
 
-## Shahid mode (no mouse)
+- Power, Assistant, OK, Back, Home, Apps, and volume buttons in a charcoal-and-gold layout.
+- Three modes, with the last one remembered on reopen: **Touch** (touchpad plus gold-lines-only scroll strips), **Navigation** (direction keys), and **Air** (motion pointer, tap the surface to click, fixed sensitivity).
+- Clicks land on what is under the cursor; scrolling is real finger-following page scrolling, with Bluetooth HID scrolling preserved when the companion is unavailable.
+- **Favorites**: TV apps in an always-visible row, one tap opens the app on the TV; add, delete, and drag-reorder by handle, saved immediately.
+- **Volume** in the TV's actual degrees, one degree per press shown instantly, with mute and a temporary slider on long-press.
+- **Live typing** in Arabic and English: each character appears instantly on the TV; backspace deletes one character instantly and repeats on long-press.
+- **Google Assistant voice**: long-press the Assistant button and speak into the phone microphone; the TV Assistant hears and executes.
 
-Some apps — notably Shahid (`net.mbc.shahidTV`) — can turn black when this remote is connected. Two likely causes are handled:
+## Sharing, files, and media
 
-1. **HID mouse/pointer presence.** The **Shahid mode (no mouse)** toggle re-registers the Bluetooth HID device with a keyboard + consumer-control descriptor only (no mouse collection), disables the touchpad, Air Mouse, and scroll strips, and switches to the navigation buttons. The choice is saved and applied on startup. Turning it off restores the full mouse + keyboard + consumer descriptor. Switching disconnects and reconnects to the same TV automatically.
-2. **Wireless debugging left enabled on the TV** (required for the app shortcuts), which some DRM apps react to. When launching Shahid from the shortcuts, a dialog offers **launch, then turn off wireless debugging**: the app starts Shahid, then runs `settings put global adb_wifi_enabled 0` and `settings put global adb_enabled 0` over ADB (developer options themselves stay on). Shortcuts will not work again until wireless debugging is re-enabled manually on the TV. Other apps are never affected automatically.
+From the **Share Screen / TV Mirror** button:
 
-Field update: with wireless/USB debugging already off, Shahid stayed black even after disconnecting the remote, and force-stopping Shahid cleared it — after which the remote and mouse worked normally. So the black screen was most likely a stuck Shahid process state rather than a permanent mouse incompatibility. If it recurs: force-stop Shahid first (or restart the TV), then optionally enable Shahid mode before reopening it as a fallback. Shahid mode does not fix an already-black session.
+- **TV to phone**: mirror the TV screen on the phone (sequential frames) with **direct touch on the mirror** — tap to select what is under the finger, drag to scroll.
+- **Phone to TV**: mirror the phone screen on the TV (sequential frames).
+- **Send files to the TV**: pick one or more files on the phone and send them directly over the local network to `Download/Mi Remote` on the TV, with progress, overwrite confirmation on duplicate names, and success notices on both sides.
+- **Receive files from the TV**: list files in `Download` and `Download/Mi Remote` on the TV with sizes, and pull the chosen ones to `Download/Mi Remote` on the phone with progress, overwrite confirmation, and a success message.
+- **Share from other apps**: Share → Mi Remote from any app sends the file(s) straight to the TV.
+- **Cast media**: play a phone video, image, or audio file on the TV directly over the local network without copying it, with video seeking and a stop button.
+- **Phone camera on the TV**: live camera stream to the TV (sequential frames) with a stop button.
+- **Phone microphone on the TV**: phone audio plays through the TV speakers live, with a stop button.
 
-See [README_AR.md](README_AR.md) for Arabic setup instructions, supported behavior, limitations, and GitHub Actions APK build steps.
+File and media transfer run over the local network with no wireless debugging per transfer; wireless debugging is only for first setup.
 
-**Platform notes:** Android 9+ and Bluetooth HID Device API support are required. Actual HID availability depends on the phone manufacturer. Arabic HID text input is not implemented. Horizontal AC Pan is not supported by every Google TV app.
+## Permissions
+
+On first run after install the app asks directly for its permissions, with no explanation screens: Bluetooth, microphone, camera, and notifications. Files and media need no permission (system picker, saved to `Download/Mi Remote`). Permission states are visible in settings with a "request missing permissions" button and a button to the app permission settings.
+
+## Install and use
+
+1. Install `app-debug.apk` on the phone, open it, and grant the requested permissions.
+2. On the TV, enable **Wireless debugging** in developer options; phone and TV on the same Wi-Fi.
+3. Press the one-connection button once and enter the pairing code shown on the TV; the companion is installed and configured on the TV automatically, and may ask once to enable the "Mi Remote Companion" accessibility service on the TV.
+4. Pair Bluetooth with the TV once when asked.
+5. After that, the app connects automatically on every open and all services work from one interface.
+
+## Build
+
+GitHub Actions builds the phone app and the companion together on every push, in an artifact named `Xiaomi-Air-Remote-Android-Builds` containing `app-debug.apk` and `companion-debug.apk`. The phone needs Android 9+ with Bluetooth HID Device support, which depends on the phone manufacturer.
