@@ -64,6 +64,14 @@ class MainActivity : Activity() {
     private var registered = false
     private var serviceBound = false
     private var deviceChooserShown = false
+    // One-connection state: Bluetooth HID and the companion hub are
+    // tracked separately but rendered as a single header status, so a
+    // companion success can never mask a missing Bluetooth link (the
+    // regression Ahmad reported as "Bluetooth was cancelled").
+    private var companionConnected = false
+    private var hidConnecting = false
+    private var hidConnectRequested = false
+    private var userDisconnected = false
 
     private var airMouseEnabled = false
 
@@ -164,6 +172,49 @@ class MainActivity : Activity() {
             BluetoothHidDevice.SUBCLASS1_COMBO
         }
 
+    /**
+     * Single header status for the one connection. It names Bluetooth
+     * explicitly whenever the HID link is up or missing, so the user
+     * can always tell whether Bluetooth actually connected.
+     */
+    private fun renderConnectionState() {
+        if (!::status.isInitialized || !::connectButton.isInitialized) return
+        if (voiceTalking) return
+        val hid = hidConnected()
+        when {
+            hid && companionConnected -> {
+                status.text = "متصل • Bluetooth والمرافق"
+                status.setTextColor(greenColor)
+                connectButton.text = "فصل"
+            }
+            hid -> {
+                status.text = "متصل • Bluetooth"
+                status.setTextColor(greenColor)
+                connectButton.text = "فصل"
+            }
+            hidConnecting -> {
+                status.text = "جارٍ اتصال Bluetooth..."
+                status.setTextColor(accentColor)
+                connectButton.text = "جارٍ الاتصال"
+            }
+            companionConnected -> {
+                status.text = "المرافق متصل • لا Bluetooth"
+                status.setTextColor(accentColor)
+                connectButton.text = "اتصال"
+            }
+            registered -> {
+                status.text = "Bluetooth جاهز • غير متصل"
+                status.setTextColor(mutedColor)
+                connectButton.text = "اتصال"
+            }
+            else -> {
+                status.text = "غير متصل"
+                status.setTextColor(mutedColor)
+                connectButton.text = "اتصال"
+            }
+        }
+    }
+
     private val serviceConnection = object : ServiceConnection {
 
         override fun onServiceConnected(
@@ -179,23 +230,22 @@ class MainActivity : Activity() {
                     runOnUiThread {
                         registered = value
                         if (value) {
-                            status.text = "HID جاهز"
-                            status.setTextColor(greenColor)
-                            connectButton.text = "اختيار التلفزيون"
+                            renderConnectionState()
                             if (!switchingHidMode &&
-                                hidService?.getConnectedDevice() == null
-                            ) showBondedDevices()
+                                hidService?.getConnectedDevice() == null &&
+                                !userDisconnected
+                            ) showBondedDevices(
+                                autoOnly = !hidConnectRequested
+                            )
                         } else if (switchingHidMode) {
-                            status.text = "جارٍ الاتصال..."
-                            status.setTextColor(accentColor)
-                            connectButton.text = "جارٍ الاتصال"
+                            hidConnecting = true
+                            renderConnectionState()
                         } else {
                             stopAirMouseSensor()
                             host = null
+                            hidConnecting = false
                             deviceChooserShown = false
-                            connectButton.text = "اتصال"
-                            status.text = "غير متصل"
-                            status.setTextColor(accentColor)
+                            renderConnectionState()
                         }
                     }
                 }
@@ -208,10 +258,10 @@ class MainActivity : Activity() {
                         when (state) {
                             BluetoothProfile.STATE_CONNECTED -> {
                                 switchingHidMode = false
+                                hidConnecting = false
+                                hidConnectRequested = false
                                 host = device
-                                status.text = "متصل بالتلفزيون"
-                                status.setTextColor(greenColor)
-                                connectButton.text = "فصل"
+                                renderConnectionState()
                                 // Sync the estimated cursor with the real
                                 // one from the start, so a companion tap
                                 // lands where the visible cursor is.
@@ -229,9 +279,8 @@ class MainActivity : Activity() {
                             }
 
                             BluetoothProfile.STATE_CONNECTING -> {
-                                status.text = "جارٍ الاتصال..."
-                                status.setTextColor(accentColor)
-                                connectButton.text = "جارٍ الاتصال"
+                                hidConnecting = true
+                                renderConnectionState()
                             }
 
                             BluetoothProfile.STATE_DISCONNECTED -> {
@@ -245,9 +294,8 @@ class MainActivity : Activity() {
                                     host = null
                                 }
                                 deviceChooserShown = false
-                                status.text = "غير متصل"
-                                status.setTextColor(mutedColor)
-                                connectButton.text = "اتصال"
+                                hidConnecting = false
+                                renderConnectionState()
                             }
                         }
                     }
@@ -256,15 +304,9 @@ class MainActivity : Activity() {
                 override fun onError(message: String) {
                     runOnUiThread {
                         switchingHidMode = false
-                        status.text = message
-                        status.setTextColor(accentColor)
+                        hidConnecting = false
                         deviceChooserShown = false
-                        val currentHost = host
-                        if (currentHost != null &&
-                            hidService?.isConnected(currentHost) != true
-                        ) {
-                            connectButton.text = "اتصال"
-                        }
+                        renderConnectionState()
                         show(message)
                     }
                 }
@@ -274,10 +316,9 @@ class MainActivity : Activity() {
             val connected = hidService?.getConnectedDevice()
             if (connected != null) {
                 host = connected
-                status.text = "متصل بالتلفزيون"
-                status.setTextColor(greenColor)
-                connectButton.text = "فصل"
+                hidConnecting = false
             }
+            renderConnectionState()
 
             if (!registered) {
                 hidService?.startRegistration(
@@ -290,8 +331,10 @@ class MainActivity : Activity() {
                     currentDescriptor(), currentSubclass(), !shahidMode, connected
                 )
             } else {
-                status.text = "HID جاهز"
-                if (connected == null) showBondedDevices()
+                renderConnectionState()
+                if (connected == null && !userDisconnected) {
+                    showBondedDevices(autoOnly = !hidConnectRequested)
+                }
             }
         }
 
@@ -301,8 +344,8 @@ class MainActivity : Activity() {
             registered = false
             releaseAllControls()
             host = null
-            connectButton.text = "اتصال"
-            status.text = "غير متصل"
+            hidConnecting = false
+            renderConnectionState()
         }
     }
 
@@ -315,6 +358,10 @@ class MainActivity : Activity() {
         loadSavedShortcuts()
         buildInterface()
         requestBluetoothPermissions()
+        // Bluetooth HID is part of the one connection, never cancelled:
+        // start it on entry (when permitted) so the saved TV reconnects
+        // automatically instead of waiting for a separate action.
+        if (hasBluetoothPermissions()) registerHid()
     }
 
     private fun dp(value: Int): Int =
@@ -943,7 +990,7 @@ class MainActivity : Activity() {
             setPadding(dp(20), dp(10), dp(20), dp(4))
         }
         val connectionText = makeText(
-            "اتصال واحد يربط كل الخدمات: الريموت والمرافق والمفضلة " +
+            "اتصال واحد يربط كل الخدمات: Bluetooth HID والمرافق والمفضلة " +
                 "والعربية والمساعد والمشاركة. لا بيانات تُدخل يدوياً؛ " +
                 "يُضبط المرافق تلقائياً بعد اتصال تصحيح الأخطاء اللاسلكي.",
             13f, mutedColor, true
@@ -1100,8 +1147,8 @@ class MainActivity : Activity() {
         switchingHidMode = device != null &&
             hidService?.isConnected(device) == true
         if (hidService != null) {
-            status.text = "جارٍ الاتصال..."
-            status.setTextColor(accentColor)
+            hidConnecting = true
+            renderConnectionState()
         }
         hidService?.switchRegistration(
             currentDescriptor(), currentSubclass(), !shahidMode, device
@@ -1861,7 +1908,7 @@ class MainActivity : Activity() {
                     Color.rgb(30, 30, 34), goldStroke(),
                     assistantIconDrawable()
                 )
-                status.text = if (host != null) "متصل بالتلفزيون" else "غير متصل"
+                renderConnectionState()
             }
         }
     }
@@ -2306,6 +2353,33 @@ class MainActivity : Activity() {
      * move focus through app lists. Natural direction throughout:
      * content follows the finger.
      */
+    private var hidWheelRemainderY = 0f
+    private var hidWheelRemainderX = 0f
+
+    /**
+     * Bluetooth HID wheel/pan scrolling -- the path Ahmad confirmed
+     * works over Bluetooth. Kept intact: used whenever the companion
+     * gesture is unavailable or unconfirmed, before direction keys.
+     * Natural direction: content follows the finger.
+     */
+    private fun hidWheelScroll(vertical: Boolean, fraction: Float): Boolean {
+        if (!hidConnected() || shahidMode) return false
+        if (vertical) {
+            hidWheelRemainderY += fraction * 12f
+            val steps = hidWheelRemainderY.toInt()
+            if (steps == 0) return true
+            hidWheelRemainderY -= steps
+            sendMouse(0, 0, 0, steps.coerceIn(-10, 10))
+        } else {
+            hidWheelRemainderX += fraction * 12f
+            val steps = hidWheelRemainderX.toInt()
+            if (steps == 0) return true
+            hidWheelRemainderX -= steps
+            sendMouse(0, 0, 0, 0, pan = (-steps).coerceIn(-10, 10))
+        }
+        return true
+    }
+
     private fun sendVerticalScroll(fraction: Float) {
         if (fraction == 0f) return
         if (companionTarget() != null) {
@@ -2313,6 +2387,7 @@ class MainActivity : Activity() {
             scheduleScrollFlush()
             return
         }
+        if (hidWheelScroll(vertical = true, fraction)) return
         // Last-resort fallback only, with guidance: direction keys move
         // focus, they are not real page scrolling.
         scrollByKeys(vertical = true, steps = if (fraction > 0) 1 else -1)
@@ -2335,7 +2410,7 @@ class MainActivity : Activity() {
                         percent = (dx * 100).toInt().coerceIn(-60, 60)
                     )
                 ) { ok, _ ->
-                    if (!ok) {
+                    if (!ok && !hidWheelScroll(vertical = false, dx)) {
                         scrollByKeys(
                             vertical = false,
                             steps = if (dx > 0) 1 else -1
@@ -2351,7 +2426,7 @@ class MainActivity : Activity() {
                         percent = (dy * 100).toInt().coerceIn(-60, 60)
                     )
                 ) { ok, _ ->
-                    if (!ok) {
+                    if (!ok && !hidWheelScroll(vertical = true, dy)) {
                         scrollByKeys(
                             vertical = true,
                             steps = if (dy > 0) 1 else -1
@@ -2397,6 +2472,7 @@ class MainActivity : Activity() {
             scheduleScrollFlush()
             return
         }
+        if (hidWheelScroll(vertical = false, fraction)) return
         scrollByKeys(
             vertical = false, steps = if (fraction > 0) 1 else -1
         )
@@ -3002,6 +3078,8 @@ class MainActivity : Activity() {
     /** Internal only: one connection status lives in the header. */
     private fun setLinkState(text: String, ok: Boolean) {
         linkStateText = text
+        companionConnected = text.startsWith("المرافق: متصل")
+        renderConnectionState()
     }
 
     /**
@@ -3860,8 +3938,8 @@ class MainActivity : Activity() {
                 return
             }
 
-            status.text = "جارٍ تشغيل Bluetooth HID..."
-            deviceChooserShown = false
+            hidConnecting = true
+            renderConnectionState()
 
             val serviceIntent =
                 Intent(this, BluetoothHidService::class.java)
@@ -3879,7 +3957,7 @@ class MainActivity : Activity() {
                     Context.BIND_AUTO_CREATE
                 )
             } else if (registered) {
-                showBondedDevices()
+                showBondedDevices(autoOnly = !hidConnectRequested)
             }
 
         } catch (e: SecurityException) {
@@ -3889,8 +3967,8 @@ class MainActivity : Activity() {
         }
     }
         @SuppressLint("MissingPermission") // checked below
-        private fun showBondedDevices() {
-        if (!registered || deviceChooserShown) return
+        private fun showBondedDevices(autoOnly: Boolean = false) {
+        if (!registered || deviceChooserShown || hidConnected()) return
         if (!hasBluetoothPermissions()) {
             requestBluetoothPermissions()
             return
@@ -3901,6 +3979,9 @@ class MainActivity : Activity() {
             val devices = adapter?.bondedDevices?.toList() ?: emptyList()
 
             if (devices.isEmpty()) {
+                hidConnecting = false
+                renderConnectionState()
+                if (autoOnly) return
                 show("اقرن الهاتف بالتلفزيون أولاً من إعدادات Bluetooth")
                 startActivity(
                     Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
@@ -3921,9 +4002,21 @@ class MainActivity : Activity() {
 
             if (savedDevice != null) {
                 host = savedDevice
-                status.text = "جارٍ الاتصال..."
-                deviceChooserShown = true
+                hidConnecting = true
+                renderConnectionState()
+                // No dialog is shown for the saved TV, so do not latch
+                // the chooser flag: a later one-connection press must
+                // be able to retry Bluetooth.
+                deviceChooserShown = false
                 hidService?.connect(savedDevice)
+                return
+            }
+
+            if (autoOnly) {
+                // No saved TV yet: register quietly on entry and only
+                // show the picker when Ahmad presses the one button.
+                hidConnecting = false
+                renderConnectionState()
                 return
             }
 
@@ -3939,10 +4032,20 @@ class MainActivity : Activity() {
                         .putString("saved_tv_address", selected.address)
                         .apply()
 
-                    status.text = "جارٍ الاتصال..."
+                    hidConnecting = true
+                    renderConnectionState()
                     hidService?.connect(selected)
                 }
-                .setNegativeButton("إلغاء", null)
+                .setNegativeButton("إلغاء") { _, _ ->
+                    deviceChooserShown = false
+                    hidConnecting = false
+                    renderConnectionState()
+                }
+                .setOnCancelListener {
+                    deviceChooserShown = false
+                    hidConnecting = false
+                    renderConnectionState()
+                }
                 .show()
 
             deviceChooserShown = true
@@ -4844,8 +4947,7 @@ class MainActivity : Activity() {
                     .apply()
                 runOnUiThread {
                     wifiStatus = "Wi-Fi متصل • $hostAddress"
-                    status.text = "متصل بالتلفزيون"
-                    status.setTextColor(greenColor)
+                    renderConnectionState()
                     ensureCompanionReady()
                     if (!atvRemote.isPaired) showAtvPairingDialog()
                 }
@@ -4881,8 +4983,7 @@ class MainActivity : Activity() {
 
                 runOnUiThread {
                     wifiStatus = "Wi-Fi متصل • $hostAddress"
-                    status.text = "متصل بالتلفزيون"
-                    status.setTextColor(greenColor)
+                    renderConnectionState()
                     ensureCompanionReady()
                     if (!atvRemote.isPaired) showAtvPairingDialog()
                 }
@@ -4960,9 +5061,12 @@ class MainActivity : Activity() {
      * connects alongside for the physical-remote feel.
      */
     private fun connectEverything() {
-        status.text = "جارٍ الاتصال..."
-        status.setTextColor(accentColor)
-        connectButton.text = "جارٍ الاتصال"
+        // The one button always (re)connects Bluetooth HID together
+        // with the companion and every other service.
+        userDisconnected = false
+        hidConnectRequested = true
+        if (!hidConnected()) hidConnecting = true
+        renderConnectionState()
         if (!hidConnected()) {
             if (registered) {
                 deviceChooserShown = false
@@ -5013,9 +5117,8 @@ class MainActivity : Activity() {
                     throw IllegalStateException("المرافق لا يرد")
                 }
                 linkStateText = "المرافق: متصل"
-                status.text = "متصل بالتلفزيون"
-                status.setTextColor(greenColor)
-                connectButton.text = if (hidConnected()) "فصل" else "اتصال"
+                companionConnected = true
+                renderConnectionState()
                 if (!CompanionClient.accessibilityOf(response)) {
                     themedBuilder()
                         .setTitle("خطوة واحدة على الشاشة")
@@ -5031,6 +5134,8 @@ class MainActivity : Activity() {
                 throw cancelled
             } catch (error: Exception) {
                 linkStateText = "المرافق: غير متصل"
+                companionConnected = false
+                renderConnectionState()
                 themedBuilder()
                     .setTitle("تعذر ربط المرافق")
                     .setMessage(
@@ -5050,13 +5155,14 @@ class MainActivity : Activity() {
     private fun handleConnectionButton() {
         val device = host
         if (device != null && hidService?.isConnected(device) == true) {
+            userDisconnected = true
+            hidConnectRequested = false
+            hidConnecting = false
             releaseAllControls()
             hidService?.disconnect(device)
             host = null
             deviceChooserShown = false
-            status.text = "غير متصل"
-            status.setTextColor(mutedColor)
-            connectButton.text = "اتصال"
+            renderConnectionState()
             stopAirMouseSensor()
         } else {
             connectEverything()
