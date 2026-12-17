@@ -360,7 +360,68 @@ class MainActivity : Activity() {
         // Wireless Debugging is a one-time setup: when its pairing is
         // already saved, reconnect silently on entry -- no prompt.
         adbHost()?.let { reconnectWirelessAdb(it, silent = true) }
+        // EShare model: opening the app finds the TV on the local
+        // network by IP automatically and connects silently -- no
+        // button press, no data entry. The connect button remains
+        // only for first setup / manual retry.
+        autoConnectOnOpen()
         handleShareIntent(intent)
+    }
+
+    @Volatile private var lastAutoConnectAt = 0L
+
+    override fun onResume() {
+        super.onResume()
+        if (!companionConnected &&
+            System.currentTimeMillis() - lastAutoConnectAt > 30_000
+        ) {
+            autoConnectOnOpen()
+        }
+    }
+
+    /**
+     * Silent auto-connect on open: network discovery
+     * (_mi-remote._tcp) finds the companion even if the TV IP
+     * changed and remembers the new IP; the last successful IP is
+     * the fallback. A ping confirms the link before the status
+     * shows ready. Never shows a dialog or prompt.
+     */
+    private fun autoConnectOnOpen(retry: Boolean = true) {
+        lastAutoConnectAt = System.currentTimeMillis()
+        discoverCompanionHost { ready ->
+            val target = companionTarget()
+            if (target == null) {
+                if (retry) {
+                    Handler(Looper.getMainLooper()).postDelayed({
+                        if (!companionConnected) {
+                            autoConnectOnOpen(retry = false)
+                        }
+                    }, 6_000)
+                }
+                return@discoverCompanionHost
+            }
+            activityScope.launch {
+                val ok = runCatching {
+                    val response = withContext(Dispatchers.IO) {
+                        CompanionClient.commandWithRetry(
+                            target.first, target.second,
+                            CompanionClient.buildCommand("ping"),
+                            attempts = 1
+                        )
+                    }
+                    CompanionClient.isOk(response)
+                }.getOrDefault(false)
+                companionConnected = ok
+                renderConnectionState()
+                if (!ok && retry) {
+                    Handler(Looper.getMainLooper()).postDelayed({
+                        if (!companionConnected) {
+                            autoConnectOnOpen(retry = false)
+                        }
+                    }, 6_000)
+                }
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent?) {
