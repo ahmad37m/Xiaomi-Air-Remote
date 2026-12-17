@@ -1,7 +1,7 @@
 package com.xiaomi.airremote.companion
 
 import android.content.Context
-import kotlin.random.Random
+import java.security.SecureRandom
 
 object CompanionPrefs {
     private fun prefs(context: Context) =
@@ -9,8 +9,14 @@ object CompanionPrefs {
 
     fun token(context: Context): String {
         val prefs = prefs(context)
-        prefs.getString("token", null)?.let { return it }
-        val token = (100000 + Random.nextInt(900000)).toString()
+        // Strong token only: a short numeric code on a LAN server that
+        // can drive accessibility, files and the mic is brute-forceable.
+        // Old short tokens are rotated automatically; the phone refetches
+        // the new one over its paired ADB setup connection.
+        prefs.getString("token", null)?.takeIf { it.length >= 32 }
+            ?.let { return it }
+        val bytes = ByteArray(24).also { SecureRandom().nextBytes(it) }
+        val token = bytes.joinToString("") { "%02x".format(it) }
         prefs.edit().putString("token", token).apply()
         return token
     }

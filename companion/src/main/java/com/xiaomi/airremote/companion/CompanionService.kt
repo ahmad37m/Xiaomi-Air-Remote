@@ -215,8 +215,17 @@ class CompanionService : Service() {
             val path = requestLine.split(' ').getOrNull(1).orEmpty()
             val queryToken = path.substringAfter("token=", "")
                 .substringBefore('&').ifEmpty { null }
-            val authorized = (headers["x-token"] ?: queryToken) ==
-                CompanionPrefs.token(this)
+            val presented = headers["x-token"] ?: queryToken
+            val tokenMatches = presented != null &&
+                java.security.MessageDigest.isEqual(
+                    presented.toByteArray(Charsets.UTF_8),
+                    CompanionPrefs.token(this).toByteArray(Charsets.UTF_8)
+                )
+            val authorized = tokenMatches &&
+                !authLockedOut(s.inetAddress?.hostAddress)
+            if (!tokenMatches) {
+                recordAuthFailure(s.inetAddress?.hostAddress)
+            }
             if (authorized && path.startsWith("/mic")) {
                 playMicStream(input)
                 return
@@ -276,8 +285,26 @@ class CompanionService : Service() {
         }
     }
 
+    // Per-address failed-auth lockout: even a strong token gets no
+    // unlimited guessing oracle on the LAN.
+    private val authFailures = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, Long>>()
+    private fun authLockedOut(host: String?): Boolean {
+        val (count, until) = authFailures[host ?: "?"] ?: return false
+        return count >= 10 && System.currentTimeMillis() < until
+    }
+    private fun recordAuthFailure(host: String?) {
+        val key = host ?: "?"
+        val now = System.currentTimeMillis()
+        val (count, _) = authFailures[key] ?: (0 to 0L)
+        val next = count + 1
+        authFailures[key] = next to
+            if (next >= 10) now + 5 * 60_000L else 0L
+    }
+
     private fun readBody(input: java.io.InputStream, length: Long): String {
-        if (length <= 0) return ""
+        // Cap command/frame bodies: an unbounded Content-Length must not
+        // OOM the companion (frames are the largest legit body).
+        if (length <= 0 || length > 8L * 1024 * 1024) return ""
         val bytes = ByteArray(length.toInt())
         var read = 0
         while (read < bytes.size) {

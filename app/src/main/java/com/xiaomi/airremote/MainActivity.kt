@@ -3840,8 +3840,8 @@ class MainActivity : Activity() {
         val prefs = getSharedPreferences(
             "xiaomi_air_remote", Context.MODE_PRIVATE
         )
-        val hasToken = !prefs.getString("companion_token", null)
-            .isNullOrBlank()
+        val hasToken = (prefs.getString("companion_token", null)
+            ?.length ?: 0) >= 32
         val manager = getSystemService(
             android.net.nsd.NsdManager::class.java
         )
@@ -5795,8 +5795,8 @@ class MainActivity : Activity() {
         val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
         val host = prefs.getString("companion_host", null)
         val token = prefs.getString("companion_token", null)
-        return if (!host.isNullOrBlank() && !token.isNullOrBlank())
-            host to token else null
+        return if (!host.isNullOrBlank() && (token?.length ?: 0) >= 32)
+            host to token!! else null
     }
 
     private val companionNeededShown = mutableSetOf<String>()

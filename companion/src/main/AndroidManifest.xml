@@ -10,6 +10,7 @@
         android:name=".CompanionApp"
         android:label="Mi Remote Companion"
         android:icon="@android:drawable/sym_def_app_icon"
+        android:allowBackup="false"
         android:usesCleartextTraffic="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <activity
