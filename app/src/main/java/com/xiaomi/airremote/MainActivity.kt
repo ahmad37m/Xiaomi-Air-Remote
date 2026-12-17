@@ -1380,6 +1380,8 @@ class MainActivity : Activity() {
                 var moved = false
                 var downX = 0f
                 var dragDx = 0f
+                var dragFromIndex = -1
+                var dragTargetIndex = -1
                 var longPress: Runnable? = null
                 setOnTouchListener { view, event ->
                     when (event.actionMasked) {
@@ -1388,6 +1390,9 @@ class MainActivity : Activity() {
                             dragDx = 0f
                             dragging = false
                             moved = false
+                            dragFromIndex =
+                                shortcutPackages.indexOf(packageName)
+                            dragTargetIndex = dragFromIndex
                             val runnable = Runnable {
                                 dragging = true
                                 view.parent
@@ -1406,60 +1411,38 @@ class MainActivity : Activity() {
                         }
                         MotionEvent.ACTION_MOVE -> {
                             if (dragging) {
+                                // Visual shift only during the drag;
+                                // removing/re-adding the touched view
+                                // mid-drag cancels the touch stream.
                                 dragDx = event.rawX - downX
                                 view.translationX = dragDx
-                                val itemWidth = dp(80).toFloat()
-                                var index =
-                                    shortcutPackages.indexOf(packageName)
-                                while (dragDx > itemWidth / 2 &&
-                                    index < shortcutPackages.lastIndex
-                                ) {
-                                    val reordered = FavoritesLogic.move(
-                                        shortcutPackages.toList(), index, 1
+                                val itemWidth = dp(82).toFloat()
+                                val target = (dragFromIndex +
+                                    kotlin.math.round(dragDx / itemWidth)
+                                        .toInt())
+                                    .coerceIn(
+                                        0, shortcutPackages.lastIndex
                                     )
-                                    shortcutPackages.clear()
-                                    shortcutPackages.addAll(reordered)
-                                    shortcutStrip.removeView(view)
-                                    shortcutStrip.addView(
-                                        view, index + 1,
-                                        LinearLayout.LayoutParams(
-                                            dp(76), dp(76)
-                                        ).apply {
-                                            setMargins(dp(3), 0, dp(3), 0)
-                                        }
-                                    )
-                                    downX += itemWidth
-                                    dragDx -= itemWidth
-                                    view.translationX = dragDx
-                                    moved = true
-                                    index++
+                                if (target != dragTargetIndex) {
+                                    dragTargetIndex = target
+                                    moved = target != dragFromIndex
                                     view.performHapticFeedback(
                                         HapticFeedbackConstants.KEYBOARD_TAP
                                     )
                                 }
-                                while (dragDx < -itemWidth / 2 && index > 0) {
-                                    val reordered = FavoritesLogic.move(
-                                        shortcutPackages.toList(), index, -1
-                                    )
-                                    shortcutPackages.clear()
-                                    shortcutPackages.addAll(reordered)
-                                    shortcutStrip.removeView(view)
-                                    shortcutStrip.addView(
-                                        view, index - 1,
-                                        LinearLayout.LayoutParams(
-                                            dp(76), dp(76)
-                                        ).apply {
-                                            setMargins(dp(3), 0, dp(3), 0)
-                                        }
-                                    )
-                                    downX -= itemWidth
-                                    dragDx += itemWidth
-                                    view.translationX = dragDx
-                                    moved = true
-                                    index--
-                                    view.performHapticFeedback(
-                                        HapticFeedbackConstants.KEYBOARD_TAP
-                                    )
+                                for (i in 0 until shortcutStrip.childCount) {
+                                    if (i == dragFromIndex) continue
+                                    val sibling =
+                                        shortcutStrip.getChildAt(i)
+                                    sibling.translationX = when {
+                                        dragFromIndex < dragTargetIndex &&
+                                            i in (dragFromIndex + 1)..dragTargetIndex ->
+                                            -itemWidth
+                                        dragTargetIndex < dragFromIndex &&
+                                            i in dragTargetIndex until dragFromIndex ->
+                                            itemWidth
+                                        else -> 0f
+                                    }
                                 }
                             }
                             true
@@ -1472,12 +1455,29 @@ class MainActivity : Activity() {
                             view.scaleX = 1f
                             view.scaleY = 1f
                             view.translationX = 0f
+                            for (i in 0 until shortcutStrip.childCount) {
+                                shortcutStrip.getChildAt(i).translationX = 0f
+                            }
                             when {
-                                dragging && moved -> {
-                                    saveShortcutOrder()
-                                    show("حُفظ ترتيب المفضلة")
+                                dragging && moved &&
+                                    event.actionMasked ==
+                                    MotionEvent.ACTION_UP -> {
+                                    val current =
+                                        shortcutPackages.indexOf(packageName)
+                                    if (current >= 0 &&
+                                        dragTargetIndex in
+                                        shortcutPackages.indices
+                                    ) {
+                                        shortcutPackages.removeAt(current)
+                                        shortcutPackages.add(
+                                            dragTargetIndex, packageName
+                                        )
+                                        saveShortcutOrder()
+                                        show("حُفظ ترتيب المفضلة")
+                                        renderShortcutStrip()
+                                    }
                                 }
-                                dragging ->
+                                dragging && !moved ->
                                     showShortcutOptions(packageName, label)
                                 event.actionMasked == MotionEvent.ACTION_UP ->
                                     launchTvApp(packageName)
@@ -1736,52 +1736,83 @@ class MainActivity : Activity() {
                     setPadding(dp(8), 0, dp(8), 0)
                 }
                 // Drag handle: press and drag vertically to reorder.
-                val handle = makeText("☰", 20f, accentColor, true)
+                // Rows are only shifted visually during the drag and
+                // the order is committed on release: re-rendering the
+                // rows mid-drag destroyed the touched handle and
+                // cancelled the touch stream, so dragging never worked.
+                val handle = makeText("☰", 24f, accentColor, true)
                 var dragStartY = 0f
                 var dragFromIndex = index
+                var dragTargetIndex = index
                 handle.setOnTouchListener { view, event ->
                     when (event.actionMasked) {
                         MotionEvent.ACTION_DOWN -> {
                             dragStartY = event.rawY
                             dragFromIndex =
                                 shortcutPackages.indexOf(packageName)
+                            dragTargetIndex = dragFromIndex
                             row.elevation = dp(8).toFloat()
                             row.alpha = 0.92f
-                            view.parent.requestDisallowInterceptTouchEvent(true)
+                            view.parent
+                                .requestDisallowInterceptTouchEvent(true)
                             true
                         }
                         MotionEvent.ACTION_MOVE -> {
                             val dy = event.rawY - dragStartY
                             row.translationY = dy
                             val target = (dragFromIndex +
-                                (dy / rowHeight).toInt())
+                                kotlin.math.round(dy / rowHeight).toInt())
                                 .coerceIn(0, shortcutPackages.lastIndex)
-                            val current =
-                                shortcutPackages.indexOf(packageName)
-                            if (target != current) {
-                                shortcutPackages.removeAt(current)
-                                shortcutPackages.add(target, packageName)
-                                saveShortcutOrder()
-                                dragFromIndex = target
-                                dragStartY = event.rawY
-                                row.translationY = 0f
-                                renderRows()
+                            if (target != dragTargetIndex) {
+                                dragTargetIndex = target
+                                view.performHapticFeedback(
+                                    HapticFeedbackConstants.KEYBOARD_TAP
+                                )
+                            }
+                            // Shift siblings out of the way visually.
+                            for (i in 0 until rowsContainer.childCount) {
+                                if (i == dragFromIndex) continue
+                                val sibling = rowsContainer.getChildAt(i)
+                                sibling.translationY = when {
+                                    dragFromIndex < dragTargetIndex &&
+                                        i in (dragFromIndex + 1)..dragTargetIndex ->
+                                        -rowHeight.toFloat()
+                                    dragTargetIndex < dragFromIndex &&
+                                        i in dragTargetIndex until dragFromIndex ->
+                                        rowHeight.toFloat()
+                                    else -> 0f
+                                }
                             }
                             true
                         }
                         MotionEvent.ACTION_UP,
                         MotionEvent.ACTION_CANCEL -> {
+                            view.parent
+                                .requestDisallowInterceptTouchEvent(false)
                             row.translationY = 0f
                             row.elevation = 0f
                             row.alpha = 1f
-                            saveShortcutOrder()
+                            if (event.actionMasked ==
+                                MotionEvent.ACTION_UP &&
+                                dragTargetIndex != dragFromIndex
+                            ) {
+                                val current =
+                                    shortcutPackages.indexOf(packageName)
+                                if (current >= 0) {
+                                    shortcutPackages.removeAt(current)
+                                    shortcutPackages.add(
+                                        dragTargetIndex, packageName
+                                    )
+                                    saveShortcutOrder()
+                                }
+                            }
                             renderRows()
                             true
                         }
                         else -> false
                     }
                 }
-                row.addView(handle, LinearLayout.LayoutParams(dp(44), dp(52)))
+                row.addView(handle, LinearLayout.LayoutParams(dp(52), dp(52)))
                 row.addView(
                     appIconView(packageName, 34),
                     LinearLayout.LayoutParams(dp(42), dp(52))
