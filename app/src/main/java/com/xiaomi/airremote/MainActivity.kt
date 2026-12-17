@@ -151,19 +151,16 @@ class MainActivity : Activity() {
         ViewConfiguration.get(this).scaledTouchSlop
     }
 
-    private val backgroundColor get() = surfaceColor(Color.rgb(12, 12, 14))
-    private val cardColor get() = surfaceColor(Color.rgb(30, 30, 34))
-    private val buttonColor get() = surfaceColor(Color.rgb(42, 42, 48))
+    private val backgroundColor = Color.rgb(12, 12, 14)
+    private val cardColor = Color.rgb(30, 30, 34)
+    private val buttonColor = Color.rgb(42, 42, 48)
     private val accentColor = Color.rgb(212, 175, 55)
     private val whiteColor = Color.rgb(245, 240, 230)
     private val mutedColor = Color.rgb(178, 166, 142)
     private val greenColor = Color.rgb(88, 201, 120)
 
-    /** Appearance: charcoal (default) or pitch-black AMOLED. */
-    private var pitchBlack = false
-
-    private fun surfaceColor(charcoal: Int): Int =
-        if (pitchBlack) Color.BLACK else charcoal
+    /** Mini-widget appearance only; the app itself stays charcoal. */
+    private var widgetPitchBlack = false
 
     private fun currentDescriptor(): ByteArray =
         if (shahidMode) {
@@ -357,7 +354,7 @@ class MainActivity : Activity() {
             getSystemService(Context.SENSOR_SERVICE) as SensorManager
         val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
         shahidMode = prefs.getBoolean("shahid_mode", false)
-        pitchBlack = prefs.getBoolean("pitch_black", false)
+        widgetPitchBlack = prefs.getBoolean("widget_pitch_black", false)
         loadSavedShortcuts()
         buildInterface()
         // First run after install: ask directly for every permission
@@ -585,11 +582,7 @@ class MainActivity : Activity() {
     /** Every dialog uses the charcoal/gold identity, no exceptions. */
     private fun themedBuilder(): AlertDialog.Builder =
         AlertDialog.Builder(
-            android.view.ContextThemeWrapper(
-                this,
-                if (pitchBlack) R.style.MiRemoteDialogBlack
-                else R.style.MiRemoteDialog
-            )
+            android.view.ContextThemeWrapper(this, R.style.MiRemoteDialog)
         )
 
     /** Gold slider, never the system cyan. */
@@ -656,7 +649,7 @@ class MainActivity : Activity() {
                 }
             }
         }.apply {
-            background = shape(surfaceColor(Color.rgb(28, 27, 24)), 24, goldStroke())
+            background = shape(Color.rgb(28, 27, 24), 24, goldStroke())
             contentDescription = if (vertical) "تمرير عمودي" else "تمرير أفقي"
         }
     }
@@ -667,17 +660,10 @@ class MainActivity : Activity() {
             clipChildren = false
             clipToPadding = false
             setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = if (pitchBlack) {
-                shape(Color.BLACK, 0)
-            } else {
-                GradientDrawable(
-                    GradientDrawable.Orientation.TL_BR,
-                    intArrayOf(
-                        surfaceColor(Color.rgb(10, 10, 12)), surfaceColor(Color.rgb(20, 19, 18)),
-                        surfaceColor(Color.rgb(12, 12, 14))
-                    )
-                )
-            }
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(Color.rgb(10, 10, 12), Color.rgb(20, 19, 18), Color.rgb(12, 12, 14))
+            )
         }
 
         // Header in two rows so the name and the single connection
@@ -693,7 +679,7 @@ class MainActivity : Activity() {
         }
         val brandMark = makeText("", 20f, accentColor, true).apply {
             background = centeredIconBackground(
-                surfaceColor(Color.rgb(24, 23, 20)), goldStroke(),
+                Color.rgb(24, 23, 20), goldStroke(),
                 remoteIconDrawable(30), radius = 26, iconSize = 30
             )
             contentDescription = "Mi Remote"
@@ -726,7 +712,7 @@ class MainActivity : Activity() {
             textAlignment = View.TEXT_ALIGNMENT_CENTER
             contentDescription = "طاقة"
             background = centeredIconBackground(
-                surfaceColor(Color.rgb(24, 23, 20)), accentColor,
+                Color.rgb(24, 23, 20), accentColor,
                 powerIconDrawable(46), radius = 44, iconSize = 46
             )
             setTextColor(accentColor)
@@ -753,7 +739,7 @@ class MainActivity : Activity() {
             textAlignment = View.TEXT_ALIGNMENT_CENTER
             contentDescription = "مساعد Google"
             background = centeredIconBackground(
-                surfaceColor(Color.rgb(24, 23, 20)), accentColor,
+                Color.rgb(24, 23, 20), accentColor,
                 assistantIconDrawable(46), radius = 44, iconSize = 46
             )
             setTextColor(accentColor)
@@ -849,7 +835,7 @@ class MainActivity : Activity() {
         // stroke, the three cells inside are borderless, so there is
         // no double/clipped border around the active cell.
         val modeSwitch = horizontalRow().apply {
-            background = shape(surfaceColor(Color.rgb(24, 24, 28)), 26, goldStroke())
+            background = shape(Color.rgb(24, 24, 28), 26, goldStroke())
             setPadding(dp(4), dp(4), dp(4), dp(4))
         }
         modeTouchButton = makeButton("اللمس") { setControlMode(ControlMode.TOUCH) }
@@ -913,7 +899,7 @@ class MainActivity : Activity() {
         val calibrateButton = makeButton("◎ معايرة") {
             calibrateAndCenterCursor()
         }.apply {
-            background = shape(surfaceColor(Color.rgb(42, 42, 48)), 20, goldStroke())
+            background = shape(Color.rgb(42, 42, 48), 20, goldStroke())
             setTextColor(accentColor)
         }
         airControlsRow.addView(
@@ -927,7 +913,7 @@ class MainActivity : Activity() {
         val dial = FrameLayout(this).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(surfaceColor(Color.rgb(30, 30, 34)))
+                setColor(Color.rgb(30, 30, 34))
                 setStroke(dp(2), goldStroke())
             }
             elevation = dp(8).toFloat()
@@ -936,7 +922,7 @@ class MainActivity : Activity() {
             return makeText(symbol, 25f, whiteColor, true).apply {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
-                    setColor(surfaceColor(Color.rgb(44, 43, 40)))
+                    setColor(Color.rgb(44, 43, 40))
                     setStroke(dp(1), goldStroke())
                 }
                 elevation = dp(5).toFloat()
@@ -957,7 +943,7 @@ class MainActivity : Activity() {
         dial.addView(dialButton("▼") { sendKey(0x51) }, FrameLayout.LayoutParams(dp(66), dp(66), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
             bottomMargin = dp(12)
         })
-        dial.addView(makeText("OK", 16f, surfaceColor(Color.rgb(24, 20, 10)), true).apply {
+        dial.addView(makeText("OK", 16f, Color.rgb(24, 20, 10), true).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(accentColor)
@@ -1014,7 +1000,7 @@ class MainActivity : Activity() {
         val mediaPanel = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = shape(surfaceColor(Color.rgb(20, 20, 22)), 24, goldStroke())
+            background = shape(Color.rgb(20, 20, 22), 24, goldStroke())
             setPadding(dp(8), dp(8), dp(8), dp(8))
             elevation = dp(3).toFloat()
         }
@@ -1036,7 +1022,7 @@ class MainActivity : Activity() {
                 textSize = 13f
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
-                    setColor(surfaceColor(Color.rgb(24, 23, 20)))
+                    setColor(Color.rgb(24, 23, 20))
                     setStroke(dp(1), accentColor)
                 }
             },
@@ -1097,7 +1083,7 @@ class MainActivity : Activity() {
             })
         volumeLabel = makeText("", 15f, accentColor, true).apply {
             visibility = View.GONE
-            background = shape(surfaceColor(Color.rgb(42, 42, 48)), 16, goldStroke())
+            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
         }
         // volumeLabel is NOT added to this row: appearing/disappearing
         // in the row shifted the +/- buttons. It floats as an overlay
@@ -1350,7 +1336,7 @@ class MainActivity : Activity() {
             toggleShahidMode()
         }.apply {
             background = shape(
-                if (shahidMode) Color.rgb(58, 48, 24) else surfaceColor(Color.rgb(42, 42, 48)),
+                if (shahidMode) Color.rgb(58, 48, 24) else Color.rgb(42, 42, 48),
                 16,
                 if (shahidMode) accentColor else goldStroke()
             )
@@ -1361,23 +1347,29 @@ class MainActivity : Activity() {
         })
 
         val appearanceToggle = makeButton(
-            if (pitchBlack) {
-                "المظهر: أسود قاتم AMOLED — اضغط للفحمي"
+            if (widgetPitchBlack) {
+                "مظهر الويدجت المصغر: أسود قاتم AMOLED — اضغط للفحمي"
             } else {
-                "المظهر: فحمي — اضغط للأسود القاتم AMOLED"
+                "مظهر الويدجت المصغر: فحمي — اضغط للأسود القاتم AMOLED"
             }
         ) {
-            val next = !pitchBlack
-            prefs.edit().putBoolean("pitch_black", next).apply()
+            val next = !widgetPitchBlack
+            widgetPitchBlack = next
+            prefs.edit().putBoolean("widget_pitch_black", next).apply()
+            // The remote app itself stays charcoal; only the mini
+            // widget reads this preference.
+            show(
+                if (next) "الويدجت المصغر: أسود قاتم AMOLED"
+                else "الويدجت المصغر: فحمي"
+            )
             dialog.dismiss()
-            recreate()
         }.apply {
             background = shape(
-                if (pitchBlack) Color.BLACK else Color.rgb(42, 42, 48),
+                if (widgetPitchBlack) Color.BLACK else Color.rgb(42, 42, 48),
                 16,
-                if (pitchBlack) accentColor else goldStroke()
+                if (widgetPitchBlack) accentColor else goldStroke()
             )
-            setTextColor(if (pitchBlack) accentColor else whiteColor)
+            setTextColor(if (widgetPitchBlack) accentColor else whiteColor)
             includeFontPadding = true
         }
         form.addView(
@@ -1410,7 +1402,7 @@ class MainActivity : Activity() {
             )
             show("نُسخ سجل التشخيص، الصقه لنا عند أي عطل")
         }.apply {
-            background = shape(surfaceColor(Color.rgb(42, 42, 48)), 16, goldStroke())
+            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
             setTextColor(accentColor)
             includeFontPadding = true
         }
@@ -1422,7 +1414,7 @@ class MainActivity : Activity() {
             dialog.dismiss()
             showMaintenanceDialog()
         }.apply {
-            background = shape(surfaceColor(Color.rgb(42, 42, 48)), 16, goldStroke())
+            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
             setTextColor(accentColor)
             includeFontPadding = true
         }
@@ -1453,7 +1445,7 @@ class MainActivity : Activity() {
             dialog.dismiss()
             requestMissingPermissions()
         }.apply {
-            background = shape(surfaceColor(Color.rgb(42, 42, 48)), 16, goldStroke())
+            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
             setTextColor(accentColor)
             includeFontPadding = true
         }
@@ -1469,7 +1461,7 @@ class MainActivity : Activity() {
             dialog.dismiss()
             openAppPermissionSettings()
         }.apply {
-            background = shape(surfaceColor(Color.rgb(42, 42, 48)), 16, goldStroke())
+            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
             setTextColor(accentColor)
             includeFontPadding = true
         }
@@ -1484,7 +1476,7 @@ class MainActivity : Activity() {
             dialog.dismiss()
             showShareScreenDialog()
         }.apply {
-            background = shape(surfaceColor(Color.rgb(42, 42, 48)), 16, goldStroke())
+            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
             setTextColor(accentColor)
             includeFontPadding = true
         }
@@ -1539,10 +1531,10 @@ class MainActivity : Activity() {
                 shape(Color.TRANSPARENT, 22)
             }
             button.setTextColor(
-                if (active) surfaceColor(Color.rgb(24, 20, 10)) else whiteColor
+                if (active) Color.rgb(24, 20, 10) else whiteColor
             )
             val iconColor =
-                if (active) surfaceColor(Color.rgb(24, 20, 10)) else accentColor
+                if (active) Color.rgb(24, 20, 10) else accentColor
             button.setCompoundDrawables(
                 modeIconDrawable(mode, iconColor), null, null, null
             )
@@ -1667,7 +1659,7 @@ class MainActivity : Activity() {
         }
         when {
             packageName.contains("netflix", true) -> {
-                tile(intArrayOf(surfaceColor(Color.rgb(28, 28, 28)), Color.BLACK))
+                tile(intArrayOf(Color.rgb(28, 28, 28), Color.BLACK))
                 centeredText(
                     "N", side * 0.52f,
                     textPaint(Color.rgb(229, 9, 20), side * 0.72f)
@@ -1727,7 +1719,7 @@ class MainActivity : Activity() {
                 )
             }
             else -> {
-                tile(intArrayOf(surfaceColor(Color.rgb(42, 42, 48)), surfaceColor(Color.rgb(30, 30, 34))))
+                tile(intArrayOf(Color.rgb(42, 42, 48), Color.rgb(30, 30, 34)))
                 centeredText(
                     label.trim().take(1).uppercase().ifEmpty { "▦" },
                     side * 0.52f,
@@ -1924,7 +1916,7 @@ class MainActivity : Activity() {
             contentDescription = "إضافة تطبيق للمفضلة"
             setOnClickListener { showAddTvAppsDialog() }
             addView(makeText("+", 26f, accentColor, true).apply {
-                background = shape(surfaceColor(Color.rgb(24, 23, 20)), 16, goldStroke())
+                background = shape(Color.rgb(24, 23, 20), 16, goldStroke())
             }, LinearLayout.LayoutParams(dp(58), dp(58)))
             addView(makeText("إضافة", 10f, mutedColor, true),
                 LinearLayout.LayoutParams(dp(66), dp(18)).apply {
@@ -2147,7 +2139,7 @@ class MainActivity : Activity() {
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(8), dp(12), dp(8))
-            setBackgroundColor(surfaceColor(Color.rgb(23, 23, 27)))
+            setBackgroundColor(Color.rgb(23, 23, 27))
         }
         content.addView(
             makeText(
@@ -2168,7 +2160,7 @@ class MainActivity : Activity() {
             shortcutPackages.toList().forEachIndexed { index, packageName ->
                 val row = horizontalRow().apply {
                     gravity = Gravity.CENTER_VERTICAL
-                    background = shape(surfaceColor(Color.rgb(34, 33, 30)), 16, goldStroke())
+                    background = shape(Color.rgb(34, 33, 30), 16, goldStroke())
                     setPadding(dp(8), 0, dp(8), 0)
                 }
                 // Drag handle: press and drag vertically to reorder.
@@ -2274,7 +2266,7 @@ class MainActivity : Activity() {
                     }
                 }.apply {
                     textSize = 18f
-                    background = shape(surfaceColor(Color.rgb(42, 42, 48)), 14, goldStroke())
+                    background = shape(Color.rgb(42, 42, 48), 14, goldStroke())
                     setTextColor(accentColor)
                 }
                 row.addView(
@@ -2291,7 +2283,7 @@ class MainActivity : Activity() {
         }
         renderRows()
         val scroll = ScrollView(this).apply {
-            setBackgroundColor(surfaceColor(Color.rgb(23, 23, 27)))
+            setBackgroundColor(Color.rgb(23, 23, 27))
             addView(content)
         }
         manageDialog = themedBuilder()
@@ -2301,7 +2293,7 @@ class MainActivity : Activity() {
             .create()
         manageDialog.show()
         manageDialog.window?.setBackgroundDrawable(
-            shape(surfaceColor(Color.rgb(23, 23, 27)), 20, goldStroke())
+            shape(Color.rgb(23, 23, 27), 20, goldStroke())
         )
     }
 
@@ -2422,7 +2414,7 @@ class MainActivity : Activity() {
                 recorder?.release()
                 withContext(Dispatchers.IO) { atvRemote.endVoice() }
                 assistantButtonRef?.background = centeredIconBackground(
-                    surfaceColor(Color.rgb(24, 23, 20)), accentColor,
+                    Color.rgb(24, 23, 20), accentColor,
                     assistantIconDrawable(46), radius = 44, iconSize = 46
                 )
                 renderConnectionState()
@@ -3059,7 +3051,7 @@ class MainActivity : Activity() {
                             HapticFeedbackConstants.LONG_PRESS
                         )
                         button.background = shape(accentColor, 18, accentColor)
-                        button.setTextColor(surfaceColor(Color.rgb(24, 20, 10)))
+                        button.setTextColor(Color.rgb(24, 20, 10))
                         show("ضغط مطوّل مسجّل — الزر ما زال مضغوطاً على الشاشة")
                     }
                     longPressFeedback = feedback
@@ -3126,7 +3118,7 @@ class MainActivity : Activity() {
                         )
                         item.background =
                             shape(accentColor, 18, accentColor)
-                        item.setTextColor(surfaceColor(Color.rgb(24, 20, 10)))
+                        item.setTextColor(Color.rgb(24, 20, 10))
                         show("اسحب لترتيب الزر ثم اتركه")
                     }
                     if (dragging) {
@@ -3528,7 +3520,7 @@ class MainActivity : Activity() {
             ).apply {
                 shader = android.graphics.LinearGradient(
                     rect.left, rect.top, rect.right, rect.bottom,
-                    surfaceColor(Color.rgb(34, 33, 30)), surfaceColor(Color.rgb(22, 22, 26)),
+                    Color.rgb(34, 33, 30), Color.rgb(22, 22, 26),
                     android.graphics.Shader.TileMode.CLAMP
                 )
             }
@@ -3745,7 +3737,7 @@ class MainActivity : Activity() {
         form.addView(makeButton("ثبّت/فعّل المرافق على الشاشة") {
             showCompanionSetupDialog("كتابة العربية")
         }.apply {
-            background = shape(surfaceColor(Color.rgb(42, 42, 48)), 16, goldStroke())
+            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
             setTextColor(accentColor)
         }, LinearLayout.LayoutParams(-1, dp(42)).apply {
             bottomMargin = dp(8)
@@ -4133,7 +4125,7 @@ class MainActivity : Activity() {
             topMargin = dp(10)
         })
         val closeButton = makeButton("إغلاق") { dialog.dismiss() }.apply {
-            background = shape(surfaceColor(Color.rgb(42, 42, 48)), 16, goldStroke())
+            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
             includeFontPadding = true
         }
         form.addView(closeButton, LinearLayout.LayoutParams(-1, dp(46)).apply {
@@ -4198,7 +4190,7 @@ class MainActivity : Activity() {
                                 .show()
                         }.apply {
                             background = shape(
-                                surfaceColor(Color.rgb(42, 42, 48)), 16, goldStroke()
+                                Color.rgb(42, 42, 48), 16, goldStroke()
                             )
                             setTextColor(whiteColor)
                             includeFontPadding = true
@@ -4246,14 +4238,14 @@ class MainActivity : Activity() {
         val form = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), dp(12))
-            background = shape(surfaceColor(Color.rgb(23, 23, 27)), 20, goldStroke())
+            background = shape(Color.rgb(23, 23, 27), 20, goldStroke())
         }
         lateinit var dialog: AlertDialog
         fun option(title: String, subtitle: String, action: () -> Unit) {
             val button = makeButton("$title\n$subtitle") {
                 dialog.dismiss(); action()
             }.apply {
-                background = shape(surfaceColor(Color.rgb(42, 42, 48)), 16, goldStroke())
+                background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
                 setTextColor(accentColor)
                 textSize = 14f
                 gravity = Gravity.CENTER
@@ -4294,7 +4286,7 @@ class MainActivity : Activity() {
             "صوتك من الجوال يخرج من سماعات التلفزيون مباشرة"
         ) { requestMicCast() }
         val close = makeButton("إغلاق") { dialog.dismiss() }.apply {
-            background = shape(surfaceColor(Color.rgb(42, 42, 48)), 16, goldStroke())
+            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
             includeFontPadding = true
         }
         form.addView(close, LinearLayout.LayoutParams(-1, dp(46)))
@@ -4304,7 +4296,7 @@ class MainActivity : Activity() {
             .create()
         dialog.show()
         dialog.window?.setBackgroundDrawable(
-            shape(surfaceColor(Color.rgb(23, 23, 27)), 20, goldStroke())
+            shape(Color.rgb(23, 23, 27), 20, goldStroke())
         )
     }
 
@@ -4466,7 +4458,7 @@ class MainActivity : Activity() {
             .create()
         dialog.show()
         dialog.window?.setBackgroundDrawable(
-            shape(surfaceColor(Color.rgb(23, 23, 27)), 20, goldStroke())
+            shape(Color.rgb(23, 23, 27), 20, goldStroke())
         )
         activityScope.launch {
             var done = 0
@@ -4663,7 +4655,7 @@ class MainActivity : Activity() {
                         gravity = Gravity.CENTER_VERTICAL
                         setPadding(dp(8), dp(6), dp(8), dp(6))
                         background = shape(
-                            surfaceColor(Color.rgb(42, 42, 48)), 12, goldStroke()
+                            Color.rgb(42, 42, 48), 12, goldStroke()
                         )
                     }
                     val box = android.widget.CheckBox(this@MainActivity)
@@ -4718,7 +4710,7 @@ class MainActivity : Activity() {
                     .create()
                 dialog.show()
                 dialog.window?.setBackgroundDrawable(
-                    shape(surfaceColor(Color.rgb(23, 23, 27)), 20, goldStroke())
+                    shape(Color.rgb(23, 23, 27), 20, goldStroke())
                 )
             }
         }
@@ -4792,7 +4784,7 @@ class MainActivity : Activity() {
             .create()
         dialog.show()
         dialog.window?.setBackgroundDrawable(
-            shape(surfaceColor(Color.rgb(23, 23, 27)), 20, goldStroke())
+            shape(Color.rgb(23, 23, 27), 20, goldStroke())
         )
         activityScope.launch {
             var done = 0
@@ -6445,12 +6437,12 @@ class MainActivity : Activity() {
             dialog.dismiss()
             connectEverything()
         }.apply {
-            background = shape(surfaceColor(Color.rgb(42, 42, 48)), 16, goldStroke())
+            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
             setTextColor(accentColor)
             visibility = if (host == null) View.VISIBLE else View.GONE
         }
         val closeButton = makeButton("إغلاق") { dialog.dismiss() }.apply {
-            background = shape(surfaceColor(Color.rgb(42, 42, 48)), 16, goldStroke())
+            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
             setTextColor(whiteColor)
         }
         val form = LinearLayout(this).apply {
