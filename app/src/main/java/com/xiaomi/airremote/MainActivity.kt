@@ -17,6 +17,7 @@ import android.graphics.Color
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.widget.HorizontalScrollView
@@ -102,8 +103,8 @@ class MainActivity : Activity() {
     private lateinit var controlArea: FrameLayout
     private lateinit var touchPad: TextView
     private lateinit var touchControlLayout: LinearLayout
-    private lateinit var verticalScrollStrip: TextView
-    private lateinit var horizontalScrollStrip: TextView
+    private lateinit var verticalScrollStrip: View
+    private lateinit var horizontalScrollStrip: View
 
     private var verticalScrollLastY = 0f
     private var horizontalScrollLastX = 0f
@@ -473,6 +474,57 @@ class MainActivity : Activity() {
         includeFontPadding = true
     }
 
+    /**
+     * Scroll strip drawn as gold lines only -- no text, no arrows --
+     * exactly as the approved example: stacked horizontal lines in
+     * the vertical strip, side-by-side vertical lines in the
+     * horizontal strip. Drawn on Canvas (thick, centered) instead of
+     * text glyphs, which rendered tiny and faint at 11sp.
+     */
+    private fun makeScrollLinesView(vertical: Boolean): View {
+        return object : View(this) {
+            private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = accentColor
+                strokeWidth = dp(3).toFloat()
+                strokeCap = Paint.Cap.ROUND
+            }
+
+            override fun onDraw(canvas: Canvas) {
+                super.onDraw(canvas)
+                if (vertical) {
+                    val count = 6
+                    val spacing = dp(26).toFloat()
+                    val halfLength = dp(11).toFloat()
+                    val centerX = width / 2f
+                    val firstY = height / 2f - spacing * (count - 1) / 2f
+                    for (i in 0 until count) {
+                        val y = firstY + i * spacing
+                        canvas.drawLine(
+                            centerX - halfLength, y,
+                            centerX + halfLength, y, linePaint
+                        )
+                    }
+                } else {
+                    val count = 11
+                    val spacing = dp(24).toFloat()
+                    val halfLength = dp(9).toFloat()
+                    val centerY = height / 2f
+                    val firstX = width / 2f - spacing * (count - 1) / 2f
+                    for (i in 0 until count) {
+                        val x = firstX + i * spacing
+                        canvas.drawLine(
+                            x, centerY - halfLength,
+                            x, centerY + halfLength, linePaint
+                        )
+                    }
+                }
+            }
+        }.apply {
+            background = shape(Color.rgb(34, 33, 30), 20, goldStroke())
+            contentDescription = if (vertical) "تمرير عمودي" else "تمرير أفقي"
+        }
+    }
+
     private fun buildInterface() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -670,17 +722,14 @@ class MainActivity : Activity() {
         touchTopRow.addView(touchPad, LinearLayout.LayoutParams(0, -1, 1f).apply {
             setMargins(0, 0, dp(8), dp(8))
         })
-        verticalScrollStrip = makeText("━━\n━━\n━━\n━━\n━━\n━━\n━━\n━━", 11f, accentColor, true).apply {
-            background = shape(Color.rgb(34, 33, 30), 20, goldStroke())
-            setLineSpacing(0f, 1.25f)
+        verticalScrollStrip = makeScrollLinesView(vertical = true).apply {
             setOnTouchListener { view, event -> handleVerticalScroll(view, event) }
         }
         touchTopRow.addView(verticalScrollStrip, LinearLayout.LayoutParams(dp(54), -1).apply {
             setMargins(0, 0, 0, dp(8))
         })
         touchControlLayout.addView(touchTopRow, LinearLayout.LayoutParams(-1, 0, 1f))
-        horizontalScrollStrip = makeText("┃┃┃┃┃┃┃┃┃┃┃┃┃┃┃┃┃┃┃┃┃┃┃┃┃┃┃┃┃┃┃", 13f, accentColor, true).apply {
-            background = shape(Color.rgb(34, 33, 30), 20, goldStroke())
+        horizontalScrollStrip = makeScrollLinesView(vertical = false).apply {
             setOnTouchListener { view, event -> handleHorizontalScroll(view, event) }
         }
         touchControlLayout.addView(
