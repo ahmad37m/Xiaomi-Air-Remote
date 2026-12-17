@@ -195,7 +195,7 @@ class MainActivity : Activity() {
         if (!::status.isInitialized || !::connectButton.isInitialized) return
         if (voiceTalking) return
         val hid = hidConnected()
-        status.text = connectionStatusText()
+        status.text = "● " + connectionStatusText()
         status.setTextColor(
             when {
                 hid -> greenColor
@@ -506,14 +506,15 @@ class MainActivity : Activity() {
      * start edge in RTL instead of centering, which is what Ahmad saw.
      */
     private fun centeredIconBackground(
-        color: Int, stroke: Int, icon: BitmapDrawable
+        color: Int, stroke: Int, icon: BitmapDrawable,
+        radius: Int = 16, iconSize: Int = 26
     ): android.graphics.drawable.LayerDrawable {
         icon.gravity = Gravity.CENTER
         return android.graphics.drawable.LayerDrawable(
-            arrayOf(shape(color, 16, stroke), icon)
+            arrayOf(shape(color, radius, stroke), icon)
         ).apply {
             setLayerGravity(1, Gravity.CENTER)
-            setLayerSize(1, dp(26), dp(26))
+            setLayerSize(1, dp(iconSize), dp(iconSize))
         }
     }
 
@@ -643,7 +644,7 @@ class MainActivity : Activity() {
                 }
             }
         }.apply {
-            background = shape(Color.rgb(34, 33, 30), 20, goldStroke())
+            background = shape(Color.rgb(28, 27, 24), 24, goldStroke())
             contentDescription = if (vertical) "تمرير عمودي" else "تمرير أفقي"
         }
     }
@@ -672,7 +673,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         val brandMark = makeText("◉", 20f, accentColor, true).apply {
-            background = shape(Color.rgb(34, 32, 28), 14, goldStroke())
+            background = shape(Color.rgb(34, 32, 28), 22, goldStroke())
             elevation = dp(4).toFloat()
         }
         headerTop.addView(brandMark, LinearLayout.LayoutParams(dp(44), dp(44)).apply {
@@ -682,12 +683,12 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        titleColumn.addView(makeText("Mi Remote", 17f, whiteColor, true).apply {
+        titleColumn.addView(makeText("Mi Remote", 20f, whiteColor, true).apply {
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
             textAlignment = View.TEXT_ALIGNMENT_VIEW_START
             maxLines = 1
         }, LinearLayout.LayoutParams(-1, dp(26)))
-        status = makeText("غير متصل", 11f, mutedColor, true).apply {
+        status = makeText("● غير متصل", 11f, mutedColor, true).apply {
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
             textAlignment = View.TEXT_ALIGNMENT_VIEW_START
             maxLines = 1
@@ -703,7 +704,8 @@ class MainActivity : Activity() {
             textAlignment = View.TEXT_ALIGNMENT_CENTER
             contentDescription = "طاقة"
             background = centeredIconBackground(
-                Color.rgb(30, 30, 34), goldStroke(), powerIconDrawable()
+                Color.rgb(24, 23, 20), accentColor,
+                powerIconDrawable(36), radius = 40, iconSize = 36
             )
             setTextColor(accentColor)
             setOnLongClickListener {
@@ -711,16 +713,26 @@ class MainActivity : Activity() {
                 true
             }
         }
-        headerActions.addView(powerButton, LinearLayout.LayoutParams(0, dp(44), 1f).apply {
-            setMargins(0, 0, dp(6), 0)
-        })
+        val powerColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+        }
+        powerColumn.addView(powerButton, LinearLayout.LayoutParams(dp(72), dp(72)))
+        powerColumn.addView(
+            makeText("تشغيل / إيقاف", 11f, mutedColor),
+            LinearLayout.LayoutParams(-1, dp(20))
+        )
+        headerActions.addView(
+            powerColumn, LinearLayout.LayoutParams(0, dp(92), 1f)
+        )
         val assistantButton = makeButton("") {}.apply {
             setPadding(0, 0, 0, 0)
             gravity = Gravity.CENTER
             textAlignment = View.TEXT_ALIGNMENT_CENTER
             contentDescription = "مساعد Google"
             background = centeredIconBackground(
-                Color.rgb(30, 30, 34), goldStroke(), assistantIconDrawable()
+                Color.rgb(24, 23, 20), accentColor,
+                assistantIconDrawable(36), radius = 40, iconSize = 36
             )
             setTextColor(accentColor)
             // Tap opens the assistant UI; press-and-hold is push-to-talk:
@@ -755,9 +767,17 @@ class MainActivity : Activity() {
             }
         }
         assistantButtonRef = assistantButton
-        headerActions.addView(assistantButton, LinearLayout.LayoutParams(0, dp(44), 1f).apply {
-            setMargins(0, 0, dp(6), 0)
-        })
+        val assistantColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+        }
+        assistantColumn.addView(
+            assistantButton, LinearLayout.LayoutParams(dp(72), dp(72))
+        )
+        assistantColumn.addView(
+            makeText("المساعد الصوتي", 11f, mutedColor),
+            LinearLayout.LayoutParams(-1, dp(20))
+        )
         connectButton = makeButton("اتصال") { handleConnectionButton() }.apply {
             textSize = 13.5f
             maxLines = 1
@@ -765,32 +785,36 @@ class MainActivity : Activity() {
             background = shape(Color.rgb(58, 48, 24), 16, accentColor)
             setTextColor(accentColor)
         }
-        headerTop.addView(connectButton, LinearLayout.LayoutParams(dp(96), dp(44)))
+        headerActions.addView(connectButton, LinearLayout.LayoutParams(dp(84), dp(40)).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setMargins(dp(4), 0, dp(4), dp(20))
+        })
+        headerActions.addView(
+            assistantColumn, LinearLayout.LayoutParams(0, dp(92), 1f)
+        )
         val shareHeaderButton = makeButton("⧉") { showShareScreenDialog() }.apply {
             textSize = 18f
             setPadding(0, 0, 0, 0)
             contentDescription = "Share Screen / TV Mirror"
-            background = shape(Color.rgb(30, 30, 34), 16, goldStroke())
+            background = null
             setTextColor(accentColor)
         }
-        headerActions.addView(shareHeaderButton, LinearLayout.LayoutParams(0, dp(44), 1f).apply {
-            setMargins(0, 0, dp(6), 0)
-        })
+        headerTop.addView(shareHeaderButton, LinearLayout.LayoutParams(dp(44), dp(44)))
         val settingsButton = makeButton("⚙") { showSettingsDialog() }.apply {
             textSize = 18f
             setPadding(0, 0, 0, 0)
-            background = shape(Color.rgb(30, 30, 34), 16, goldStroke())
+            background = null
             setTextColor(accentColor)
         }
-        headerActions.addView(settingsButton, LinearLayout.LayoutParams(0, dp(44), 1f))
+        headerTop.addView(settingsButton, LinearLayout.LayoutParams(dp(44), dp(44)))
         header.addView(headerTop, LinearLayout.LayoutParams(-1, dp(44)))
-        header.addView(headerActions, LinearLayout.LayoutParams(-1, dp(44)).apply {
-            topMargin = dp(6)
+        header.addView(headerActions, LinearLayout.LayoutParams(-1, dp(92)).apply {
+            topMargin = dp(8)
         })
         root.addView(header)
 
         // TV apps row: always visible, above the mode switch.
-        root.addView(buildShortcutsSection(), LinearLayout.LayoutParams(-1, dp(130)).apply {
+        root.addView(buildShortcutsSection(), LinearLayout.LayoutParams(-1, dp(122)).apply {
             topMargin = dp(6)
             bottomMargin = dp(6)
         })
@@ -803,9 +827,9 @@ class MainActivity : Activity() {
             background = shape(Color.rgb(24, 24, 28), 26, goldStroke())
             setPadding(dp(4), dp(4), dp(4), dp(4))
         }
-        modeTouchButton = makeButton("◎  لمس") { setControlMode(ControlMode.TOUCH) }
-        modeNavButton = makeButton("✥  تنقّل") { setControlMode(ControlMode.NAV) }
-        modeAirButton = makeButton("✣  هوائي") { setControlMode(ControlMode.AIR) }
+        modeTouchButton = makeButton("☝  اللمس") { setControlMode(ControlMode.TOUCH) }
+        modeNavButton = makeButton("✥  التنقّل") { setControlMode(ControlMode.NAV) }
+        modeAirButton = makeButton("✣  الهوائي") { setControlMode(ControlMode.AIR) }
         for (button in listOf(modeTouchButton, modeNavButton, modeAirButton)) {
             button.textSize = 13f
             button.gravity = Gravity.CENTER
@@ -830,12 +854,12 @@ class MainActivity : Activity() {
             setPadding(0, 0, 0, 0)
         }
         val touchTopRow = horizontalRow()
-        touchPad = makeText("◉\n\nلوحة اللمس", 12f, mutedColor, true).apply {
+        touchPad = makeText("◉", 22f, mutedColor, true).apply {
             background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
                 intArrayOf(Color.rgb(40, 39, 36), Color.rgb(28, 28, 32))
             ).apply {
-                cornerRadius = dp(20).toFloat()
+                cornerRadius = dp(24).toFloat()
                 setStroke(dp(1), goldStroke())
             }
             setPadding(dp(16), dp(16), dp(16), dp(16))
@@ -962,7 +986,7 @@ class MainActivity : Activity() {
         val mediaPanel = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = shape(Color.rgb(24, 24, 28), 20, goldStroke())
+            background = shape(Color.rgb(20, 20, 22), 24, goldStroke())
             setPadding(dp(8), dp(8), dp(8), dp(8))
             elevation = dp(3).toFloat()
         }
@@ -973,18 +997,21 @@ class MainActivity : Activity() {
         fun mediaButton(symbol: String, usage: Int): TextView {
             return makeButton(symbol) { sendConsumer(usage) }.apply {
                 textSize = 16f
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(Color.rgb(42, 42, 48))
-                    setStroke(dp(1), goldStroke())
-                }
+                background = null
                 setTextColor(accentColor)
             }
         }
         mediaRow.addView(mediaButton("⏮", 0x00B6), LinearLayout.LayoutParams(dp(52), dp(48)).apply {
             setMargins(dp(2), 0, dp(2), 0)
         })
-        mediaRow.addView(mediaButton("▶ ❚❚", 0x00CD).apply { textSize = 13f },
+        mediaRow.addView(mediaButton("❚❚", 0x00CD).apply {
+                textSize = 13f
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.rgb(24, 23, 20))
+                    setStroke(dp(1), accentColor)
+                }
+            },
             LinearLayout.LayoutParams(dp(60), dp(48)).apply {
                 setMargins(dp(2), 0, dp(2), 0)
             })
@@ -997,7 +1024,7 @@ class MainActivity : Activity() {
         // long-pressing a volume button opens a temporary slider.
         fun volumeStepButton(symbol: String, usage: Int, delta: Int): TextView {
             return makeText(symbol, 20f, accentColor, true).apply {
-                background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
+                background = null
                 isClickable = true
                 isFocusable = true
                 val handler = Handler(Looper.getMainLooper())
@@ -1045,7 +1072,7 @@ class MainActivity : Activity() {
             showVolumeBubble("كتم")
             refreshTvVolume(delayMs = 500)
         }.apply {
-            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
+            background = null
             setTextColor(accentColor)
         }
         mediaRow.addView(mute, LinearLayout.LayoutParams(dp(56), dp(48)).apply {
@@ -1061,7 +1088,7 @@ class MainActivity : Activity() {
 
         // Bottom capsule bar: actions only.
         val bottomBar = horizontalRow().apply {
-            background = shape(Color.rgb(24, 24, 28), 28, goldStroke())
+            background = shape(Color.rgb(20, 20, 22), 24, goldStroke())
             setPadding(dp(6), dp(6), dp(6), dp(6))
             elevation = dp(5).toFloat()
         }
@@ -1095,6 +1122,10 @@ class MainActivity : Activity() {
                 (item.parent as? android.view.ViewGroup)?.removeView(item)
                 item.includeFontPadding = true
                 item.gravity = Gravity.CENTER
+                item.background = null
+                item.setTextColor(
+                    if (id == "home") accentColor else whiteColor
+                )
                 bottomBar.addView(
                     item,
                     LinearLayout.LayoutParams(0, -1, 1f).apply {
@@ -1414,9 +1445,16 @@ class MainActivity : Activity() {
         )
         for ((mode, button) in buttons) {
             val active = mode == controlMode
-            button.background = shape(
-                if (active) accentColor else Color.TRANSPARENT, 22
-            )
+            button.background = if (active) {
+                GradientDrawable(
+                    GradientDrawable.Orientation.LEFT_RIGHT,
+                    intArrayOf(
+                        Color.rgb(240, 214, 130), accentColor
+                    )
+                ).apply { cornerRadius = dp(22).toFloat() }
+            } else {
+                shape(Color.TRANSPARENT, 22)
+            }
             button.setTextColor(
                 if (active) Color.rgb(24, 20, 10) else whiteColor
             )
@@ -1453,25 +1491,19 @@ class MainActivity : Activity() {
     private fun buildShortcutsSection(): LinearLayout {
         val section = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = shape(Color.rgb(24, 24, 28), 22, goldStroke())
-            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setPadding(dp(2), dp(2), dp(2), dp(2))
         }
         val header = horizontalRow().apply { gravity = Gravity.CENTER_VERTICAL }
-        header.addView(makeText("تطبيقات التلفزيون", 12f, whiteColor, true).apply {
+        header.addView(makeText("المفضلة", 14f, whiteColor, true).apply {
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
             textAlignment = View.TEXT_ALIGNMENT_VIEW_START
             maxLines = 1
         }, LinearLayout.LayoutParams(0, dp(30), 1f))
-        header.addView(makeButton("+ إضافة", { showAddTvAppsDialog() }).apply {
-            textSize = 11f
-            background = shape(Color.rgb(58, 48, 24), 15, accentColor)
-        }, LinearLayout.LayoutParams(dp(74), dp(30)).apply {
-            setMargins(dp(4), 0, dp(4), 0)
-        })
-        header.addView(makeButton("ترتيب", { showManageShortcutsDialog() }).apply {
-            textSize = 11f
-            background = shape(Color.rgb(42, 42, 48), 15, goldStroke())
-        }, LinearLayout.LayoutParams(dp(64), dp(30)))
+        header.addView(makeButton("تعديل", { showManageShortcutsDialog() }).apply {
+            textSize = 12f
+            background = null
+            setTextColor(accentColor)
+        }, LinearLayout.LayoutParams(dp(56), dp(30)))
         section.addView(header)
 
         val scroll = HorizontalScrollView(this).apply {
@@ -1607,7 +1639,7 @@ class MainActivity : Activity() {
             val item = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                background = shape(Color.rgb(34, 33, 30), 16, goldStroke())
+                background = null
                 isClickable = true
                 isFocusable = true
                 // Tap opens instantly. Long-press then drag reorders
@@ -1727,7 +1759,7 @@ class MainActivity : Activity() {
                     }
                 }
             }
-            item.addView(appIconView(packageName, 42))
+            item.addView(appIconView(packageName, 54))
             item.addView(makeText(label, 10f, whiteColor, true).apply {
                 maxLines = 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
@@ -1736,6 +1768,24 @@ class MainActivity : Activity() {
                 setMargins(dp(3), 0, dp(3), 0)
             })
         }
+        val addItem = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            isClickable = true
+            isFocusable = true
+            contentDescription = "إضافة تطبيق للمفضلة"
+            setOnClickListener { showAddTvAppsDialog() }
+            addView(makeText("+", 26f, accentColor, true).apply {
+                background = shape(Color.rgb(24, 23, 20), 16, goldStroke())
+            }, LinearLayout.LayoutParams(dp(54), dp(54)))
+            addView(makeText("إضافة", 10f, mutedColor, true),
+                LinearLayout.LayoutParams(dp(72), dp(20)).apply {
+                    topMargin = dp(3)
+                })
+        }
+        shortcutStrip.addView(addItem, LinearLayout.LayoutParams(dp(76), dp(76)).apply {
+            setMargins(dp(3), 0, dp(3), 0)
+        })
     }
 
     private var isLoadingTvApps = false
@@ -2165,7 +2215,8 @@ class MainActivity : Activity() {
         }
         voiceTalking = true
         assistantButtonRef?.background = centeredIconBackground(
-            accentColor, accentColor, assistantIconDrawable()
+            accentColor, accentColor, assistantIconDrawable(36),
+            radius = 40, iconSize = 36
         )
         status.text = "جارٍ الاستماع… تحدث الآن"
         status.setTextColor(accentColor)
@@ -2223,8 +2274,8 @@ class MainActivity : Activity() {
                 recorder?.release()
                 withContext(Dispatchers.IO) { atvRemote.endVoice() }
                 assistantButtonRef?.background = centeredIconBackground(
-                    Color.rgb(30, 30, 34), goldStroke(),
-                    assistantIconDrawable()
+                    Color.rgb(24, 23, 20), accentColor,
+                    assistantIconDrawable(36), radius = 40, iconSize = 36
                 )
                 renderConnectionState()
             }
@@ -2520,7 +2571,7 @@ class MainActivity : Activity() {
         touchPad.text = if (mode == ControlMode.AIR) {
             "✣\n\nوجّه الهاتف وحرّكه لتحريك المؤشر\nوالمس السطح للنقر عند موضع المؤشر"
         } else {
-            "◉\n\nلوحة اللمس"
+            "◉"
         }
         refreshModeSwitch()
     }
@@ -3051,8 +3102,8 @@ class MainActivity : Activity() {
 
 
     /** Power symbol drawn like the original remote: broken circle + stem. */
-    private fun powerIconDrawable(): BitmapDrawable {
-        val size = dp(26)
+    private fun powerIconDrawable(iconDp: Int = 26): BitmapDrawable {
+        val size = dp(iconDp)
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
@@ -3076,8 +3127,8 @@ class MainActivity : Activity() {
      * Google Assistant microphone in Google's four colors, close to the
      * original Xiaomi remote button: colored mic capsule, arc and stand.
      */
-    private fun assistantIconDrawable(): BitmapDrawable {
-        val size = dp(26)
+    private fun assistantIconDrawable(iconDp: Int = 26): BitmapDrawable {
+        val size = dp(iconDp)
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val cx = size / 2f
