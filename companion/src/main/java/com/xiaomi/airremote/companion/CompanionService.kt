@@ -133,6 +133,19 @@ class CompanionService : Service() {
         }
     }
 
+    /** Notice on the TV when the phone pulls a file from it. */
+    private fun notifyFileSent(name: String) {
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            runCatching {
+                android.widget.Toast.makeText(
+                    this,
+                    "أُرسل ملف إلى الجوال: $name ✅",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
     private fun serve() {
         // Retry binding (e.g. port still held by a previous instance) with
         // backoff instead of dying silently; state is shown on the TV UI.
@@ -204,6 +217,19 @@ class CompanionService : Service() {
                 .substringBefore('&').ifEmpty { null }
             val authorized = (headers["x-token"] ?: queryToken) ==
                 CompanionPrefs.token(this)
+            if (authorized && path.startsWith("/mic")) {
+                playMicStream(input)
+                return
+            }
+            if (authorized && path.startsWith("/download")) {
+                streamDownload(
+                    s,
+                    java.net.URLDecoder.decode(
+                        headers["x-file-name"].orEmpty(), "UTF-8"
+                    )
+                )
+                return
+            }
             val (status, payload) = when {
                 !authorized -> 401 to Protocol.errorJson("رمز إقران غير صحيح")
                 path.startsWith("/status") -> 200 to statusJson()
@@ -393,6 +419,170 @@ class CompanionService : Service() {
             500 to Protocol.errorJson(
                 "تعذر حفظ الملف على الشاشة: ${e.message ?: "خطأ"}"
             )
+        }
+    }
+
+    private data class DownloadEntry(
+        val name: String, val size: Long, val mime: String,
+        val uri: android.net.Uri?
+    )
+
+    /** Files the phone can pull: Download and Download/Mi Remote. */
+    private fun downloadEntries(): List<DownloadEntry> {
+        if (android.os.Build.VERSION.SDK_INT < 29) {
+            val dirs = listOf(
+                downloadDir(),
+                android.os.Environment.getExternalStoragePublicDirectory(
+                    android.os.Environment.DIRECTORY_DOWNLOADS
+                )
+            )
+            return dirs.flatMap { dir ->
+                dir.listFiles()?.filter { it.isFile }?.map { file ->
+                    DownloadEntry(
+                        file.name, file.length(),
+                        "application/octet-stream",
+                        android.net.Uri.fromFile(file)
+                    )
+                }.orEmpty()
+            }.distinctBy { it.name }.sortedBy { it.name.lowercase() }
+        }
+        val collection = android.provider.MediaStore.Downloads
+            .getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val entries = mutableListOf<DownloadEntry>()
+        contentResolver.query(
+            collection,
+            arrayOf(
+                android.provider.MediaStore.MediaColumns._ID,
+                android.provider.MediaStore.MediaColumns.DISPLAY_NAME,
+                android.provider.MediaStore.MediaColumns.SIZE,
+                android.provider.MediaStore.MediaColumns.MIME_TYPE,
+                android.provider.MediaStore.MediaColumns.RELATIVE_PATH
+            ),
+            "${android.provider.MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
+            arrayOf("%Download%"), null
+        )?.use { cursor ->
+            while (cursor.moveToNext()) {
+                val rel = cursor.getString(4).orEmpty()
+                if (rel != "Download/" && rel != "Download/Mi Remote/" &&
+                    rel != "Download/Mi Remote"
+                ) continue
+                val name = cursor.getString(1) ?: continue
+                entries += DownloadEntry(
+                    name,
+                    if (cursor.isNull(2)) 0L else cursor.getLong(2),
+                    cursor.getString(3) ?: "application/octet-stream",
+                    android.content.ContentUris.withAppendedId(
+                        collection, cursor.getLong(0)
+                    )
+                )
+            }
+        }
+        return entries.distinctBy { it.name }
+            .sortedBy { it.name.lowercase() }
+    }
+
+    /** TV -> phone: stream one stored file back to the remote app. */
+    private fun streamDownload(socket: Socket, rawName: String) {
+        val name = Protocol.sanitizeFileName(rawName)
+        val entry = downloadEntries().firstOrNull { it.name == name }
+        val out = socket.getOutputStream()
+        if (entry?.uri == null) {
+            val body = Protocol.errorJson(
+                "الملف غير موجود على الشاشة: $name"
+            ).toByteArray(Charsets.UTF_8)
+            out.write(
+                ("HTTP/1.1 404 OK\r\nContent-Type: application/json; " +
+                    "charset=utf-8\r\nContent-Length: ${body.size}\r\n" +
+                    "Connection: close\r\n\r\n").toByteArray(Charsets.UTF_8)
+            )
+            out.write(body); out.flush()
+            return
+        }
+        val input = contentResolver.openInputStream(entry.uri)
+        if (input == null) {
+            val body = Protocol.errorJson(
+                "تعذر قراءة الملف من الشاشة: $name"
+            ).toByteArray(Charsets.UTF_8)
+            out.write(
+                ("HTTP/1.1 500 OK\r\nContent-Type: application/json; " +
+                    "charset=utf-8\r\nContent-Length: ${body.size}\r\n" +
+                    "Connection: close\r\n\r\n").toByteArray(Charsets.UTF_8)
+            )
+            out.write(body); out.flush()
+            return
+        }
+        val encoded = java.net.URLEncoder.encode(name, "UTF-8")
+        out.write(
+            ("HTTP/1.1 200 OK\r\nContent-Type: ${entry.mime}\r\n" +
+                "X-File-Name: $encoded\r\n" +
+                "Content-Length: ${entry.size}\r\n" +
+                "Connection: close\r\n\r\n").toByteArray(Charsets.UTF_8)
+        )
+        input.use { stream ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val n = stream.read(buffer)
+                if (n < 0) break
+                out.write(buffer, 0, n)
+            }
+        }
+        out.flush()
+        notifyFileSent(name)
+    }
+
+    /** Phone microphone live on the TV speakers (PCM16 mono 16 kHz). */
+    private fun playMicStream(input: java.io.InputStream) {
+        val rate = 16_000
+        val minBuffer = android.media.AudioTrack.getMinBufferSize(
+            rate,
+            android.media.AudioFormat.CHANNEL_OUT_MONO,
+            android.media.AudioFormat.ENCODING_PCM_16BIT
+        )
+        val track = android.media.AudioTrack.Builder()
+            .setAudioAttributes(
+                android.media.AudioAttributes.Builder()
+                    .setUsage(
+                        android.media.AudioAttributes.USAGE_MEDIA
+                    )
+                    .setContentType(
+                        android.media.AudioAttributes.CONTENT_TYPE_SPEECH
+                    )
+                    .build()
+            )
+            .setAudioFormat(
+                android.media.AudioFormat.Builder()
+                    .setSampleRate(rate)
+                    .setEncoding(
+                        android.media.AudioFormat.ENCODING_PCM_16BIT
+                    )
+                    .setChannelMask(
+                        android.media.AudioFormat.CHANNEL_OUT_MONO
+                    )
+                    .build()
+            )
+            .setBufferSizeInBytes(maxOf(minBuffer, 16_384))
+            .build()
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            runCatching {
+                android.widget.Toast.makeText(
+                    this, "ميكروفون الجوال يعمل على الشاشة 🎙",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+        try {
+            track.play()
+            val buffer = ByteArray(4096)
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                if (n > 0) track.write(buffer, 0, n)
+            }
+        } catch (e: Exception) {
+            CompanionPrefs.recordError(this, "تشغيل ميكروفون الجوال", e)
+        } finally {
+            runCatching { track.stop() }
+            runCatching { track.release() }
         }
     }
 
@@ -601,6 +791,46 @@ class CompanionService : Service() {
                         "\"exists\":${existingDownload(name) != null}," +
                             "\"name\":\"${Protocol.escape(name)}\""
                     )
+                }
+                "swipe_at" -> {
+                    val service = TypingAccessibilityService.instance
+                        ?: return 503 to Protocol.errorJson(
+                            "فعّل خدمة إمكانية الوصول على الشاشة أولاً"
+                        )
+                    val v = command.text.orEmpty().split(",")
+                        .mapNotNull { it.toFloatOrNull()?.div(1000f) }
+                    if (v.size == 4 && service.swipeBetween(
+                            v[0], v[1], v[2], v[3]
+                        )
+                    ) 200 to Protocol.okJson()
+                    else 500 to Protocol.errorJson("تعذر تنفيذ السحب")
+                }
+                "cast_media" -> {
+                    val url = command.text.orEmpty()
+                    if (url.isBlank()) {
+                        400 to Protocol.errorJson("رابط الوسائط فارغ")
+                    } else {
+                        CastStore.stopped = false
+                        startActivity(
+                            Intent(this, CastActivity::class.java)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                .putExtra("url", url)
+                                .putExtra("mime", command.pkg.orEmpty())
+                        )
+                        200 to Protocol.okJson()
+                    }
+                }
+                "cast_stop" -> {
+                    CastStore.stopped = true
+                    200 to Protocol.okJson()
+                }
+                "file_list" -> {
+                    val files = downloadEntries().joinToString(",") { e ->
+                        "{\"name\":\"${Protocol.escape(e.name)}\"," +
+                            "\"size\":${e.size}," +
+                            "\"mime\":\"${Protocol.escape(e.mime)}\"}"
+                    }
+                    200 to Protocol.okJson("\"files\":[$files]")
                 }
                 else -> 400 to Protocol.errorJson("أمر غير معروف")
             }

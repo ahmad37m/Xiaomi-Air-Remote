@@ -360,6 +360,64 @@ class MainActivity : Activity() {
         // Wireless Debugging is a one-time setup: when its pairing is
         // already saved, reconnect silently on entry -- no prompt.
         adbHost()?.let { reconnectWirelessAdb(it, silent = true) }
+        handleShareIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        if (intent != null) {
+            setIntent(intent)
+            handleShareIntent(intent)
+        }
+    }
+
+    /** Files shared from other apps go straight to the TV. */
+    private fun handleShareIntent(intent: Intent?) {
+        if (intent == null) return
+        if (intent.action != Intent.ACTION_SEND &&
+            intent.action != Intent.ACTION_SEND_MULTIPLE
+        ) return
+        val uris = mutableListOf<android.net.Uri>()
+        @Suppress("DEPRECATION")
+        val single = intent.getParcelableExtra<android.net.Uri>(
+            Intent.EXTRA_STREAM
+        )
+        single?.let { uris += it }
+        @Suppress("DEPRECATION")
+        val multiple = intent.getParcelableArrayListExtra<android.net.Uri>(
+            Intent.EXTRA_STREAM
+        )
+        multiple?.let { uris += it }
+        intent.clipData?.let { clip ->
+            for (i in 0 until clip.itemCount) {
+                clip.getItemAt(i).uri?.let { if (it !in uris) uris += it }
+            }
+        }
+        if (uris.isEmpty()) return
+        show("جارٍ اكتشاف الشاشة لإرسال الملفات المشاركة…")
+        discoverCompanionHost { ready ->
+            if (ready) {
+                sendFilesToTv(uris)
+            } else {
+                showOneTimeSetupDialog()
+            }
+        }
+    }
+
+    private fun showOneTimeSetupDialog() {
+        themedBuilder()
+            .setTitle("إعداد لمرة واحدة")
+            .setMessage(
+                "لم يُعثر على مرافق Mi Remote على الشاشة بعد. " +
+                    "اضغط «اتصال واحد» مرة واحدة لتثبيت المرافق " +
+                    "وضبطه، وبعدها تعمل كل الخدمات مباشرة عبر " +
+                    "الشبكة المحلية دون تصحيح أخطاء في كل مرة."
+            )
+            .setPositiveButton("اتصال واحد") { _, _ ->
+                connectEverything()
+            }
+            .setNegativeButton("لاحقاً", null)
+            .show()
     }
 
     private fun dp(value: Int): Int =
@@ -3502,6 +3560,22 @@ class MainActivity : Activity() {
             "نقل ملفات إلى الشاشة",
             "نسخ ملفات من جوالك إلى تخزين الشاشة Download/Mi Remote"
         ) { requestSendFiles() }
+        option(
+            "استقبال ملفات من الشاشة",
+            "اختيار ملفات من تخزين الشاشة وحفظها في جوالك Download/Mi Remote"
+        ) { requestReceiveFiles() }
+        option(
+            "عرض وسائط على الشاشة",
+            "فيديو أو صورة أو صوت من جوالك مباشرة دون نسخ الملف"
+        ) { requestCastMedia() }
+        option(
+            "كاميرا الجوال على الشاشة",
+            "بث كاميرا جوالك مباشرة إلى التلفزيون"
+        ) { requestCameraCast() }
+        option(
+            "ميكروفون الجوال على الشاشة",
+            "صوتك من الجوال يخرج من سماعات التلفزيون مباشرة"
+        ) { requestMicCast() }
         val close = makeButton("إغلاق") { dialog.dismiss() }.apply {
             background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
             includeFontPadding = true
@@ -3509,7 +3583,7 @@ class MainActivity : Activity() {
         form.addView(close, LinearLayout.LayoutParams(-1, dp(46)))
         dialog = themedBuilder()
             .setTitle("Share Screen / TV Mirror")
-            .setView(form)
+            .setView(ScrollView(this).apply { addView(form) })
             .create()
         dialog.show()
         dialog.window?.setBackgroundDrawable(
@@ -3788,6 +3862,880 @@ class MainActivity : Activity() {
         }
     }
 
+    private data class TvFile(
+        val name: String, val size: Long, val mime: String
+    )
+
+    /**
+     * Reverse direction, same Send Files To TV ease: list the files
+     * stored on the TV (Download + Download/Mi Remote) through the
+     * always-on companion and pull the chosen ones to the phone.
+     * No wireless debugging per transfer.
+     */
+    private fun requestReceiveFiles() {
+        show("جارٍ اكتشاف الشاشة على الشبكة المحلية…")
+        discoverCompanionHost { ready ->
+            if (!ready) {
+                themedBuilder()
+                    .setTitle("إعداد لمرة واحدة")
+                    .setMessage(
+                        "لم يُعثر على مرافق Mi Remote على الشاشة بعد. " +
+                            "اضغط «اتصال واحد» مرة واحدة لتثبيت المرافق " +
+                            "وضبطه، وبعدها تُنقل الملفات بالاتجاهين " +
+                            "مباشرة عبر الشبكة المحلية دون تصحيح " +
+                            "أخطاء في كل مرة."
+                    )
+                    .setPositiveButton("اتصال واحد") { _, _ ->
+                        connectEverything()
+                    }
+                    .setNegativeButton("لاحقاً", null)
+                    .show()
+                return@discoverCompanionHost
+            }
+            val target = companionTarget() ?: return@discoverCompanionHost
+            activityScope.launch {
+                val response = runCatching {
+                    withContext(Dispatchers.IO) {
+                        CompanionClient.commandWithRetry(
+                            target.first, target.second,
+                            CompanionClient.buildCommand("file_list"),
+                            attempts = 1
+                        )
+                    }
+                }.getOrNull()
+                if (response == null || !CompanionClient.isOk(response)) {
+                    show(
+                        "تعذر جلب قائمة ملفات الشاشة؛ حدّث المرافق " +
+                            "من زر الاتصال الواحد ثم أعد المحاولة"
+                    )
+                    return@launch
+                }
+                val files = Regex(
+                    "\"name\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"" +
+                        "\\s*,\\s*\"size\"\\s*:\\s*(\\d+)" +
+                        "\\s*,\\s*\"mime\"\\s*:\\s*" +
+                        "\"((?:\\\\.|[^\"\\\\])*)\""
+                ).findAll(response).map { match ->
+                    TvFile(
+                        match.groupValues[1]
+                            .replace("\\\"", "\"")
+                            .replace("\\\\", "\\"),
+                        match.groupValues[2].toLongOrNull() ?: 0L,
+                        match.groupValues[3]
+                    )
+                }.toList()
+                if (files.isEmpty()) {
+                    themedBuilder()
+                        .setTitle("استقبال ملفات من الشاشة")
+                        .setMessage(
+                            "لا توجد ملفات في Download أو " +
+                                "Download/Mi Remote على الشاشة بعد."
+                        )
+                        .setPositiveButton("حسناً", null)
+                        .show()
+                    return@launch
+                }
+                val checked = BooleanArray(files.size)
+                val list = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(12), dp(8), dp(12), dp(8))
+                }
+                files.forEachIndexed { index, file ->
+                    val row = LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(8), dp(6), dp(8), dp(6))
+                        background = shape(
+                            Color.rgb(42, 42, 48), 12, goldStroke()
+                        )
+                    }
+                    val box = android.widget.CheckBox(this@MainActivity)
+                        .apply {
+                            buttonTintList =
+                                android.content.res.ColorStateList
+                                    .valueOf(accentColor)
+                            setOnCheckedChangeListener { _, isChecked ->
+                                checked[index] = isChecked
+                            }
+                        }
+                    val label = makeText(
+                        "${file.name}\n" +
+                            CompanionClient.formatBytes(file.size),
+                        13f, whiteColor, false
+                    ).apply {
+                        includeFontPadding = true
+                        gravity = Gravity.START
+                    }
+                    row.addView(box)
+                    row.addView(
+                        label, LinearLayout.LayoutParams(0, -2, 1f)
+                    )
+                    row.setOnClickListener { box.isChecked = !box.isChecked }
+                    list.addView(
+                        row, LinearLayout.LayoutParams(-1, -2).apply {
+                            bottomMargin = dp(8)
+                        }
+                    )
+                }
+                val scroll = android.widget.ScrollView(this@MainActivity)
+                    .apply {
+                        addView(list)
+                        layoutParams = LinearLayout.LayoutParams(
+                            -1, dp(380)
+                        )
+                    }
+                val dialog = themedBuilder()
+                    .setTitle("ملفات الشاشة — اختر ما تستقبله")
+                    .setView(scroll)
+                    .setPositiveButton("استقبال المحدد") { _, _ ->
+                        val chosen = files.filterIndexed { i, _ ->
+                            checked[i]
+                        }
+                        if (chosen.isEmpty()) {
+                            show("اختر ملفاً واحداً على الأقل")
+                        } else {
+                            receiveFilesFromTv(chosen)
+                        }
+                    }
+                    .setNegativeButton("إلغاء", null)
+                    .create()
+                dialog.show()
+                dialog.window?.setBackgroundDrawable(
+                    shape(Color.rgb(23, 23, 27), 20, goldStroke())
+                )
+            }
+        }
+    }
+
+    /** Existing phone file in Download/Mi Remote with this name. */
+    private fun phoneExistingDownload(
+        name: String
+    ): android.net.Uri? {
+        if (android.os.Build.VERSION.SDK_INT < 29) {
+            val file = java.io.File(phoneDownloadDir(), name)
+            return if (file.exists()) {
+                android.net.Uri.fromFile(file)
+            } else null
+        }
+        val collection = android.provider.MediaStore.Downloads
+            .getContentUri(
+                android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY
+            )
+        contentResolver.query(
+            collection,
+            arrayOf(android.provider.MediaStore.MediaColumns._ID),
+            "${android.provider.MediaStore.MediaColumns.DISPLAY_NAME}=? " +
+                "AND " +
+                "${android.provider.MediaStore.MediaColumns.RELATIVE_PATH}" +
+                " LIKE ?",
+            arrayOf(name, "%Mi Remote%"), null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                return android.content.ContentUris.withAppendedId(
+                    collection, cursor.getLong(0)
+                )
+            }
+        }
+        return null
+    }
+
+    private fun phoneDownloadDir(): java.io.File =
+        java.io.File(
+            android.os.Environment.getExternalStoragePublicDirectory(
+                android.os.Environment.DIRECTORY_DOWNLOADS
+            ), "Mi Remote"
+        ).apply { mkdirs() }
+
+    private fun receiveFilesFromTv(files: List<TvFile>) {
+        val target = companionTarget() ?: run {
+            show("اتصل بالتلفزيون أولاً بزر الاتصال الواحد"); return
+        }
+        val status = makeText("جارٍ تجهيز الاستقبال…", 14f, whiteColor, true)
+            .apply { includeFontPadding = true }
+        val bar = ProgressBar(
+            this, null, android.R.attr.progressBarStyleHorizontal
+        ).apply {
+            max = 100
+            progress = 0
+            progressTintList = android.content.res.ColorStateList
+                .valueOf(accentColor)
+        }
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(12))
+            addView(status, LinearLayout.LayoutParams(-1, -2).apply {
+                bottomMargin = dp(10)
+            })
+            addView(bar, LinearLayout.LayoutParams(-1, dp(10)))
+        }
+        val dialog = themedBuilder()
+            .setTitle("استقبال ملفات من الشاشة")
+            .setView(form)
+            .setCancelable(false)
+            .create()
+        dialog.show()
+        dialog.window?.setBackgroundDrawable(
+            shape(Color.rgb(23, 23, 27), 20, goldStroke())
+        )
+        activityScope.launch {
+            var done = 0
+            val failures = mutableListOf<String>()
+            for (file in files) {
+                val existing = phoneExistingDownload(file.name)
+                if (existing != null) {
+                    val overwrite =
+                        kotlinx.coroutines.suspendCancellableCoroutine {
+                            cont ->
+                            themedBuilder()
+                                .setTitle("ملف موجود على الجوال")
+                                .setMessage(
+                                    "يوجد ملف بنفس الاسم في " +
+                                        "Download/Mi Remote على " +
+                                        "جوالك:\n${file.name}\n" +
+                                        "هل تستبدله بملف الشاشة؟"
+                                )
+                                .setPositiveButton("استبدال") { _, _ ->
+                                    cont.resume(true)
+                                }
+                                .setNegativeButton("تخطي") { _, _ ->
+                                    cont.resume(false)
+                                }
+                                .setOnCancelListener {
+                                    cont.resume(false)
+                                }
+                                .show()
+                        }
+                    if (!overwrite) continue
+                    runCatching {
+                        contentResolver.delete(existing, null, null)
+                    }
+                }
+                status.text = "جارٍ استقبال ${file.name} " +
+                    "(${CompanionClient.formatBytes(file.size)}) " +
+                    "من الشاشة…"
+                bar.progress = 0
+                var pendingUri: android.net.Uri? = null
+                try {
+                    val error = withContext(Dispatchers.IO) {
+                        CompanionClient.downloadFile(
+                            target.first, target.second, file.name,
+                            openOutput = {
+                                if (
+                                    android.os.Build.VERSION.SDK_INT >= 29
+                                ) {
+                                    val values =
+                                        android.content.ContentValues()
+                                            .apply {
+                                                put(
+                                                    android.provider
+                                                        .MediaStore
+                                                        .MediaColumns
+                                                        .DISPLAY_NAME,
+                                                    file.name
+                                                )
+                                                put(
+                                                    android.provider
+                                                        .MediaStore
+                                                        .MediaColumns
+                                                        .MIME_TYPE,
+                                                    file.mime
+                                                )
+                                                put(
+                                                    android.provider
+                                                        .MediaStore
+                                                        .MediaColumns
+                                                        .RELATIVE_PATH,
+                                                    android.os.Environment
+                                                        .DIRECTORY_DOWNLOADS +
+                                                        "/Mi Remote"
+                                                )
+                                                put(
+                                                    android.provider
+                                                        .MediaStore
+                                                        .MediaColumns
+                                                        .IS_PENDING,
+                                                    1
+                                                )
+                                            }
+                                    val uri = contentResolver.insert(
+                                        android.provider.MediaStore
+                                            .Downloads.getContentUri(
+                                                android.provider.MediaStore
+                                                    .VOLUME_EXTERNAL_PRIMARY
+                                            ), values
+                                    ) ?: throw IllegalStateException(
+                                        "تعذر إنشاء الملف على الجوال"
+                                    )
+                                    pendingUri = uri
+                                    contentResolver.openOutputStream(uri)
+                                        ?: throw IllegalStateException(
+                                            "تعذر فتح الملف على الجوال"
+                                        )
+                                } else {
+                                    java.io.FileOutputStream(
+                                        java.io.File(
+                                            phoneDownloadDir(), file.name
+                                        )
+                                    )
+                                }
+                            },
+                            onProgress = { received ->
+                                if (file.size > 0) {
+                                    val percent = (
+                                        received * 100 / file.size
+                                        ).toInt()
+                                    runOnUiThread {
+                                        bar.progress = percent
+                                        status.text =
+                                            "جارٍ استقبال " +
+                                                "${file.name}: " +
+                                                CompanionClient
+                                                    .formatBytes(received) +
+                                                " من " +
+                                                CompanionClient
+                                                    .formatBytes(file.size) +
+                                                " ($percent٪)"
+                                    }
+                                }
+                            }
+                        )
+                    }
+                    if (error == null) {
+                        pendingUri?.let { uri ->
+                            val values = android.content.ContentValues()
+                                .apply {
+                                    put(
+                                        android.provider.MediaStore
+                                            .MediaColumns.IS_PENDING, 0
+                                    )
+                                }
+                            runCatching {
+                                contentResolver.update(
+                                    uri, values, null, null
+                                )
+                            }
+                        }
+                        done++
+                        bar.progress = 100
+                    } else {
+                        pendingUri?.let { uri ->
+                            runCatching {
+                                contentResolver.delete(uri, null, null)
+                            }
+                        }
+                        failures += "${file.name}: $error"
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    pendingUri?.let { uri ->
+                        runCatching {
+                            contentResolver.delete(uri, null, null)
+                        }
+                    }
+                    failures += "${file.name}: تعذر الاستقبال، تأكد " +
+                        "أن الشاشة متصلة وعلى نفس Wi-Fi ثم أعد المحاولة"
+                }
+            }
+            dialog.dismiss()
+            val summary = buildString {
+                if (done > 0) {
+                    append(
+                        "تم استقبال $done ملف من الشاشة في جوالك " +
+                            "Download/Mi Remote ✅"
+                    )
+                }
+                if (failures.isNotEmpty()) {
+                    if (isNotEmpty()) append("\n")
+                    append("لم يُستقبل:\n" + failures.joinToString("\n"))
+                }
+                if (isEmpty()) append("لم يُستقبل أي ملف")
+            }
+            themedBuilder()
+                .setTitle("استقبال ملفات من الشاشة")
+                .setMessage(summary)
+                .setPositiveButton("حسناً", null)
+                .show()
+        }
+    }
+
+    // ---------- EShare-style extras behind the one connection ----------
+
+    @Volatile private var castServer: java.net.ServerSocket? = null
+    @Volatile private var cameraStreaming = false
+    @Volatile private var micStreaming = false
+
+    private fun localIpAddress(): String? = runCatching {
+        java.net.NetworkInterface.getNetworkInterfaces().toList()
+            .flatMap { it.inetAddresses.toList() }
+            .firstOrNull {
+                it is java.net.Inet4Address && it.isSiteLocalAddress &&
+                    !it.isLoopbackAddress
+            }?.hostAddress
+    }.getOrNull()
+
+    /** Pick a video/image/audio file to play on the TV, no copy. */
+    private fun requestCastMedia() {
+        show("جارٍ اكتشاف الشاشة على الشبكة المحلية…")
+        discoverCompanionHost { ready ->
+            if (!ready) {
+                showOneTimeSetupDialog()
+                return@discoverCompanionHost
+            }
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+                putExtra(
+                    Intent.EXTRA_MIME_TYPES,
+                    arrayOf("video/*", "image/*", "audio/*")
+                )
+            }
+            runCatching { startActivityForResult(intent, 7003) }
+                .onFailure { show("تعذر فتح متصفح الملفات على الجوال") }
+        }
+    }
+
+    /**
+     * Stream the chosen media from the phone over the local network
+     * (HTTP with Range, so video seeking works); the companion plays
+     * it directly. The file is never copied to the TV.
+     */
+    private fun startCastMedia(uri: android.net.Uri) {
+        val target = companionTarget() ?: run {
+            showOneTimeSetupDialog(); return
+        }
+        val ip = localIpAddress() ?: run {
+            show("تعذر معرفة عنوان جوالك على الشبكة؛ تأكد من Wi-Fi")
+            return
+        }
+        val mime = contentResolver.getType(uri)
+            ?: "application/octet-stream"
+        val (name, size) = fileNameAndSize(uri)
+        runCatching { castServer?.close() }
+        val server = runCatching { java.net.ServerSocket(0) }
+            .getOrElse {
+                show("تعذر فتح منفذ البث على الجوال"); return
+            }
+        castServer = server
+        val token = java.util.UUID.randomUUID().toString()
+        kotlin.concurrent.thread(isDaemon = true) {
+            while (!server.isClosed) {
+                val client = runCatching { server.accept() }
+                    .getOrNull() ?: break
+                kotlin.concurrent.thread(isDaemon = true) {
+                    runCatching {
+                        client.use { socket ->
+                            socket.soTimeout = 30_000
+                            val reader = socket.getInputStream()
+                                .bufferedReader(Charsets.UTF_8)
+                            val requestLine = reader.readLine()
+                                .orEmpty()
+                            var rangeStart = 0L
+                            var rangeEnd = -1L
+                            while (true) {
+                                val line = reader.readLine()
+                                if (line.isNullOrEmpty()) break
+                                if (line.lowercase()
+                                        .startsWith("range:")
+                                ) {
+                                    val spec = line.substringAfter("=")
+                                    rangeStart = spec
+                                        .substringBefore("-")
+                                        .trim().toLongOrNull() ?: 0L
+                                    rangeEnd = spec
+                                        .substringAfter("-", "")
+                                        .trim().toLongOrNull() ?: -1L
+                                }
+                            }
+                            val out = socket.getOutputStream()
+                            if (!requestLine.contains(token)) {
+                                out.write(
+                                    ("HTTP/1.1 404 Not Found\r\n" +
+                                        "Content-Length: 0\r\n" +
+                                        "Connection: close\r\n\r\n")
+                                        .toByteArray(Charsets.UTF_8)
+                                )
+                                out.flush()
+                                return@use
+                            }
+                            val total = if (size > 0) size else -1L
+                            val end = when {
+                                rangeEnd >= 0 -> rangeEnd
+                                total > 0 -> total - 1
+                                else -> -1L
+                            }
+                            val length = if (total > 0 && end >= 0) {
+                                end - rangeStart + 1
+                            } else -1L
+                            val head = buildString {
+                                append(
+                                    if (rangeStart > 0) {
+                                        "HTTP/1.1 206 Partial Content\r\n"
+                                    } else {
+                                        "HTTP/1.1 200 OK\r\n"
+                                    }
+                                )
+                                append("Content-Type: $mime\r\n")
+                                append("Accept-Ranges: bytes\r\n")
+                                if (length >= 0) {
+                                    append("Content-Length: $length\r\n")
+                                }
+                                if (total > 0 && end >= 0) {
+                                    append(
+                                        "Content-Range: bytes " +
+                                            "$rangeStart-$end/$total\r\n"
+                                    )
+                                }
+                                append("Connection: close\r\n\r\n")
+                            }
+                            out.write(head.toByteArray(Charsets.UTF_8))
+                            contentResolver.openInputStream(uri)
+                                ?.use { input ->
+                                    var toSkip = rangeStart
+                                    while (toSkip > 0) {
+                                        val skipped = input.skip(toSkip)
+                                        if (skipped <= 0) break
+                                        toSkip -= skipped
+                                    }
+                                    val buffer = ByteArray(64 * 1024)
+                                    var remaining = length
+                                    while (remaining != 0L) {
+                                        val want = if (remaining < 0) {
+                                            buffer.size
+                                        } else {
+                                            minOf(
+                                                buffer.size.toLong(),
+                                                remaining
+                                            ).toInt()
+                                        }
+                                        val n = input.read(buffer, 0, want)
+                                        if (n < 0) break
+                                        out.write(buffer, 0, n)
+                                        if (remaining > 0) remaining -= n
+                                    }
+                                }
+                            out.flush()
+                        }
+                    }
+                }
+            }
+        }
+        val url = "http://$ip:${server.localPort}/cast/$token"
+        activityScope.launch {
+            val (ok, message) = companionCommandSuspend(
+                CompanionClient.buildCommand(
+                    "cast_media", text = url, pkg = mime
+                )
+            )
+            if (!ok) {
+                runCatching { server.close() }
+                show("تعذر العرض على الشاشة: $message")
+                return@launch
+            }
+            themedBuilder()
+                .setTitle("عرض وسائط على الشاشة")
+                .setMessage(
+                    "يعرض الآن على الشاشة مباشرة دون نسخ:\n$name"
+                )
+                .setPositiveButton("⏹ إيقاف العرض") { _, _ ->
+                    runCatching { server.close() }
+                    activityScope.launch {
+                        companionCommandSuspend(
+                            CompanionClient.buildCommand("cast_stop")
+                        )
+                    }
+                }
+                .setNegativeButton("إبقاء العرض", null)
+                .show()
+        }
+    }
+
+    /** Live phone camera on the TV (sequential JPEG frames). */
+    private fun requestCameraCast() {
+        if (checkSelfPermission(Manifest.permission.CAMERA) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(
+                arrayOf(Manifest.permission.CAMERA), 7101
+            )
+            return
+        }
+        show("جارٍ اكتشاف الشاشة على الشبكة المحلية…")
+        discoverCompanionHost { ready ->
+            if (!ready) {
+                showOneTimeSetupDialog()
+                return@discoverCompanionHost
+            }
+            startCameraCast()
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startCameraCast() {
+        val target = companionTarget() ?: run {
+            showOneTimeSetupDialog(); return
+        }
+        if (cameraStreaming) {
+            show("كاميرا الجوال تعمل على الشاشة بالفعل")
+            return
+        }
+        val manager = getSystemService(
+            android.hardware.camera2.CameraManager::class.java
+        ) ?: run {
+            show("الكاميرا غير متاحة على هذا الجوال"); return
+        }
+        val cameraId = runCatching {
+            manager.cameraIdList.firstOrNull { id ->
+                manager.getCameraCharacteristics(id).get(
+                    android.hardware.camera2.CameraCharacteristics
+                        .LENS_FACING
+                ) == android.hardware.camera2.CameraCharacteristics
+                    .LENS_FACING_BACK
+            } ?: manager.cameraIdList.firstOrNull()
+        }.getOrNull() ?: run {
+            show("الكاميرا غير متاحة على هذا الجوال"); return
+        }
+        val thread = android.os.HandlerThread("mi-remote-camera")
+            .apply { start() }
+        val handler = Handler(thread.looper)
+        val reader = android.media.ImageReader.newInstance(
+            640, 480, android.graphics.ImageFormat.JPEG, 2
+        )
+        var lastSent = 0L
+        reader.setOnImageAvailableListener({ r ->
+            val image = runCatching { r.acquireLatestImage() }
+                .getOrNull() ?: return@setOnImageAvailableListener
+            try {
+                val now = System.currentTimeMillis()
+                if (!cameraStreaming || now - lastSent < 250) {
+                    return@setOnImageAvailableListener
+                }
+                lastSent = now
+                val buffer = image.planes[0].buffer
+                val bytes = ByteArray(buffer.remaining())
+                buffer.get(bytes)
+                val base64 = android.util.Base64.encodeToString(
+                    bytes, android.util.Base64.NO_WRAP
+                )
+                kotlin.concurrent.thread(isDaemon = true) {
+                    runCatching {
+                        CompanionClient.postFrame(
+                            target.first, target.second, base64
+                        )
+                    }
+                }
+            } finally {
+                image.close()
+            }
+        }, handler)
+        cameraStreaming = true
+        var cameraDevice: android.hardware.camera2.CameraDevice? = null
+        var session: android.hardware.camera2.CameraCaptureSession? =
+            null
+        fun stopCamera() {
+            cameraStreaming = false
+            runCatching { session?.close() }
+            runCatching { cameraDevice?.close() }
+            runCatching { reader.close() }
+            runCatching { thread.quitSafely() }
+            activityScope.launch {
+                companionCommandSuspend(
+                    CompanionClient.buildCommand("frame_stop")
+                )
+            }
+        }
+        runCatching {
+            manager.openCamera(
+                cameraId,
+                object : android.hardware.camera2.CameraDevice
+                    .StateCallback() {
+                    override fun onOpened(
+                        camera: android.hardware.camera2.CameraDevice
+                    ) {
+                        cameraDevice = camera
+                        @Suppress("DEPRECATION")
+                        camera.createCaptureSession(
+                            listOf(reader.surface),
+                            object : android.hardware.camera2
+                                .CameraCaptureSession.StateCallback() {
+                                override fun onConfigured(
+                                    s: android.hardware.camera2
+                                        .CameraCaptureSession
+                                ) {
+                                    session = s
+                                    val request = camera
+                                        .createCaptureRequest(
+                                            android.hardware.camera2
+                                                .CameraDevice
+                                                .TEMPLATE_PREVIEW
+                                        ).apply {
+                                            addTarget(reader.surface)
+                                            set(
+                                                android.hardware.camera2
+                                                    .CaptureRequest
+                                                    .JPEG_QUALITY,
+                                                70.toByte()
+                                            )
+                                        }.build()
+                                    runCatching {
+                                        s.setRepeatingRequest(
+                                            request, null, handler
+                                        )
+                                    }
+                                }
+
+                                override fun onConfigureFailed(
+                                    s: android.hardware.camera2
+                                        .CameraCaptureSession
+                                ) {
+                                    runOnUiThread {
+                                        show("تعذر بدء كاميرا الجوال")
+                                    }
+                                    stopCamera()
+                                }
+                            },
+                            handler
+                        )
+                    }
+
+                    override fun onDisconnected(
+                        camera: android.hardware.camera2.CameraDevice
+                    ) {
+                        stopCamera()
+                    }
+
+                    override fun onError(
+                        camera: android.hardware.camera2.CameraDevice,
+                        error: Int
+                    ) {
+                        runOnUiThread {
+                            show("تعذر بدء كاميرا الجوال")
+                        }
+                        stopCamera()
+                    }
+                },
+                handler
+            )
+        }.onFailure {
+            cameraStreaming = false
+            show("تعذر بدء كاميرا الجوال")
+            return
+        }
+        themedBuilder()
+            .setTitle("كاميرا الجوال على الشاشة")
+            .setMessage(
+                "كاميرا جوالك تُبث الآن إلى الشاشة مباشرة " +
+                    "(صور متتابعة، ليست فيديو سلساً)."
+            )
+            .setPositiveButton("⏹ إيقاف الكاميرا") { _, _ ->
+                stopCamera()
+            }
+            .setNegativeButton("إبقاء البث", null)
+            .show()
+    }
+
+    /** Live phone microphone on the TV speakers. */
+    private fun requestMicCast() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(
+                arrayOf(Manifest.permission.RECORD_AUDIO), 7102
+            )
+            return
+        }
+        show("جارٍ اكتشاف الشاشة على الشبكة المحلية…")
+        discoverCompanionHost { ready ->
+            if (!ready) {
+                showOneTimeSetupDialog()
+                return@discoverCompanionHost
+            }
+            startMicCast()
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startMicCast() {
+        val target = companionTarget() ?: run {
+            showOneTimeSetupDialog(); return
+        }
+        if (micStreaming) {
+            show("ميكروفون الجوال يعمل على الشاشة بالفعل")
+            return
+        }
+        micStreaming = true
+        kotlin.concurrent.thread(isDaemon = true) {
+            var recorder: android.media.AudioRecord? = null
+            try {
+                val rate = 16_000
+                val minBuffer = android.media.AudioRecord
+                    .getMinBufferSize(
+                        rate,
+                        android.media.AudioFormat.CHANNEL_IN_MONO,
+                        android.media.AudioFormat.ENCODING_PCM_16BIT
+                    )
+                recorder = android.media.AudioRecord(
+                    android.media.MediaRecorder.AudioSource.MIC,
+                    rate,
+                    android.media.AudioFormat.CHANNEL_IN_MONO,
+                    android.media.AudioFormat.ENCODING_PCM_16BIT,
+                    maxOf(minBuffer, 16_384)
+                )
+                java.net.Socket().use { socket ->
+                    socket.connect(
+                        java.net.InetSocketAddress(
+                            target.first, CompanionClient.PORT
+                        ),
+                        5000
+                    )
+                    val out = socket.getOutputStream()
+                    val head = "POST /mic HTTP/1.1\r\n" +
+                        "Host: ${target.first}:" +
+                        "${CompanionClient.PORT}\r\n" +
+                        "X-Token: ${target.second}\r\n" +
+                        "Content-Type: audio/L16;rate=16000\r\n" +
+                        "Connection: close\r\n\r\n"
+                    out.write(head.toByteArray(Charsets.UTF_8))
+                    out.flush()
+                    recorder.startRecording()
+                    val buffer = ByteArray(4096)
+                    while (micStreaming) {
+                        val n = recorder.read(buffer, 0, buffer.size)
+                        if (n > 0) {
+                            out.write(buffer, 0, n)
+                            out.flush()
+                        } else if (n < 0) {
+                            break
+                        }
+                    }
+                }
+            } catch (error: Exception) {
+                if (micStreaming) {
+                    runOnUiThread {
+                        show(
+                            "انقطع بث الميكروفون؛ تأكد أن الشاشة " +
+                                "متصلة وعلى نفس Wi-Fi"
+                        )
+                    }
+                }
+            } finally {
+                micStreaming = false
+                runCatching { recorder?.stop() }
+                runCatching { recorder?.release() }
+            }
+        }
+        themedBuilder()
+            .setTitle("ميكروفون الجوال على الشاشة")
+            .setMessage(
+                "صوتك من الجوال يخرج الآن من سماعات الشاشة مباشرة."
+            )
+            .setPositiveButton("⏹ إيقاف الميكروفون") { _, _ ->
+                micStreaming = false
+            }
+            .setNegativeButton("إبقاء البث", null)
+            .show()
+    }
+
     /** TV -> phone: sequential frames from the companion screenshot. */
     private fun startTvMirror(pkg: String?) {
         val target = companionTarget() ?: run {
@@ -3799,6 +4747,71 @@ class MainActivity : Activity() {
             scaleType = ImageView.ScaleType.FIT_CENTER
             setBackgroundColor(Color.BLACK)
             layoutParams = LinearLayout.LayoutParams(-1, dp(420))
+        }
+        // Direct touch on the mirror controls the TV: tap = click at
+        // that exact spot, drag = swipe between the two points.
+        var downX = 0f
+        var downY = 0f
+        fun mirrorFraction(
+            view: View, x: Float, y: Float
+        ): Pair<Float, Float>? {
+            val drawable = image.drawable
+            val intrinsicW = drawable?.intrinsicWidth ?: 1920
+            val intrinsicH = drawable?.intrinsicHeight ?: 1080
+            if (intrinsicW <= 0 || intrinsicH <= 0) return null
+            val scale = minOf(
+                view.width.toFloat() / intrinsicW,
+                view.height.toFloat() / intrinsicH
+            )
+            val shownW = intrinsicW * scale
+            val shownH = intrinsicH * scale
+            val left = (view.width - shownW) / 2f
+            val top = (view.height - shownH) / 2f
+            val fx = (x - left) / shownW
+            val fy = (y - top) / shownH
+            if (fx < 0f || fx > 1f || fy < 0f || fy > 1f) return null
+            return fx to fy
+        }
+        image.setOnTouchListener { view, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.x; downY = event.y
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    val start = mirrorFraction(view, downX, downY)
+                    val end = mirrorFraction(view, event.x, event.y)
+                    if (start != null && end != null) {
+                        val moved = kotlin.math.hypot(
+                            event.x - downX, event.y - downY
+                        )
+                        activityScope.launch {
+                            if (moved < dp(24)) {
+                                companionCommandSuspend(
+                                    CompanionClient.buildCommand(
+                                        "tap",
+                                        text = "${(end.first * 1000).toInt()}," +
+                                            "${(end.second * 1000).toInt()}"
+                                    )
+                                )
+                            } else {
+                                companionCommandSuspend(
+                                    CompanionClient.buildCommand(
+                                        "swipe_at",
+                                        text = "${(start.first * 1000).toInt()}," +
+                                            "${(start.second * 1000).toInt()}," +
+                                            "${(end.first * 1000).toInt()}," +
+                                            "${(end.second * 1000).toInt()}"
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    view.performClick()
+                    true
+                }
+                else -> true
+            }
         }
         val status = makeText("جارٍ الاتصال بالشاشة…", 13f, mutedColor, true)
             .apply { includeFontPadding = true }
@@ -3845,7 +4858,8 @@ class MainActivity : Activity() {
                         )
                         if (bitmap != null) {
                             image.setImageBitmap(bitmap)
-                            status.text = "متصل ✅ يعرض شاشة التلفزيون " +
+                            status.text = "متصل ✅ المس المرآة للتحكم: " +
+                                "نقرة للاختيار وسحب للتمرير " +
                                 "(صور متتابعة، ليست فيديو سلساً)"
                         }
                     } else {
@@ -3883,6 +4897,11 @@ class MainActivity : Activity() {
         requestCode: Int, resultCode: Int, data: Intent?
     ) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 7003) {
+            if (resultCode != RESULT_OK || data == null) return
+            data.data?.let { startCastMedia(it) }
+            return
+        }
         if (requestCode == 7002) {
             if (resultCode != RESULT_OK || data == null) return
             val uris = mutableListOf<android.net.Uri>()
@@ -4071,6 +5090,20 @@ class MainActivity : Activity() {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
 
+        if (requestCode == 7101) {
+            if (grantResults.firstOrNull() ==
+                PackageManager.PERMISSION_GRANTED
+            ) requestCameraCast()
+            else show("يلزم السماح بالكاميرا لبثها على الشاشة")
+            return
+        }
+        if (requestCode == 7102) {
+            if (grantResults.firstOrNull() ==
+                PackageManager.PERMISSION_GRANTED
+            ) requestMicCast()
+            else show("يلزم السماح بالميكروفون لبثه على الشاشة")
+            return
+        }
         if (requestCode != 100) return
 
         if (hasBluetoothPermissions()) {

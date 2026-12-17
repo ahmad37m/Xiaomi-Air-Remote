@@ -276,6 +276,46 @@ class TypingAccessibilityService : AccessibilityService() {
         return completed
     }
 
+    /** Direct touch on the phone mirror: drag between two points. */
+    fun swipeBetween(
+        x1: Float, y1: Float, x2: Float, y2: Float
+    ): Boolean = runCatching {
+        val metrics = resources.displayMetrics
+        val w = metrics.widthPixels.toFloat()
+        val h = metrics.heightPixels.toFloat()
+        val path = Path().apply {
+            moveTo(x1.coerceIn(0f, 1f) * w, y1.coerceIn(0f, 1f) * h)
+            lineTo(x2.coerceIn(0f, 1f) * w, y2.coerceIn(0f, 1f) * h)
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(
+                GestureDescription.StrokeDescription(path, 0, 280)
+            )
+            .build()
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var completed = false
+        val queued = dispatchGesture(
+            gesture,
+            object : GestureResultCallback() {
+                override fun onCompleted(
+                    gestureDescription: GestureDescription?
+                ) {
+                    completed = true
+                    latch.countDown()
+                }
+                override fun onCancelled(
+                    gestureDescription: GestureDescription?
+                ) {
+                    latch.countDown()
+                }
+            },
+            null
+        )
+        if (!queued) return@runCatching false
+        latch.await(2, java.util.concurrent.TimeUnit.SECONDS)
+        completed
+    }.getOrDefault(false)
+
     private fun tapCenter(): Boolean {
         val metrics = resources.displayMetrics
         val path = Path().apply {
