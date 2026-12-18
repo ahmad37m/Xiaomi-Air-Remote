@@ -58,14 +58,24 @@ class MainActivity : Activity() {
         layout.addView(Button(this).apply {
             text = "إعادة تشغيل خدمة المرافق"
             setOnClickListener {
-                CompanionService.start(this@MainActivity)
+                CompanionService.restart(this@MainActivity)
                 refreshStatus()
             }
         })
         setContentView(ScrollView(this).apply { addView(layout) })
-        // Start after the UI is visible; a failure is shown, never a close.
-        CompanionPrefs.openPairingWindow(this)
-        CompanionService.start(this)
+        // Start after the UI is visible; a failure is shown in Arabic
+        // on this screen, never a silent close.
+        runCatching {
+            CompanionPrefs.openPairingWindow(this)
+            if (!CompanionService.start(this)) {
+                errorView.text = "تعذر بدء خدمة المرافق. اضغط " +
+                    "«إعادة تشغيل خدمة المرافق» بالأسفل."
+            }
+        }.onFailure {
+            CompanionPrefs.recordError(this, "بدء المرافق", it)
+            errorView.text = "تعذر بدء المرافق: ${it.message ?: ""}\n" +
+                "اضغط «إعادة تشغيل خدمة المرافق» بالأسفل."
+        }
         refreshStatus()
     }
 
