@@ -73,6 +73,8 @@ class MainActivity : Activity() {
     // companion success can never mask a missing Bluetooth link (the
     // regression Ahmad reported as "Bluetooth was cancelled").
     private var companionConnected = false
+    // Wi-Fi queued behind Bluetooth: connect the first, then the second.
+    private var wifiQueuedAfterBluetooth = false
     private var hidConnecting = false
     private var hidConnectRequested = false
     private var userDisconnected = false
@@ -213,13 +215,9 @@ class MainActivity : Activity() {
             }
         )
         connectButton.text = "اتصال"
-        // Hidden in the normal connected state so the two large
-        // circles face each other like the approved design; it only
-        // appears when setup or a retry is actually needed.
-        connectButton.visibility =
-            if ((companionConnected || atvRemote.isPaired) &&
-                hidConnected()
-            ) View.GONE else View.VISIBLE
+        // Always visible: pressing it shows the two options
+        // (Bluetooth first, then Wi-Fi), each with its state.
+        connectButton.visibility = View.VISIBLE
     }
 
     private val serviceConnection = object : ServiceConnection {
@@ -268,7 +266,17 @@ class MainActivity : Activity() {
                                 hidConnecting = false
                                 hidConnectRequested = false
                                 host = device
+                                getSharedPreferences(
+                                    "xiaomi_air_remote",
+                                    Context.MODE_PRIVATE
+                                ).edit()
+                                    .putString("saved_tv_address", device.address)
+                                    .apply()
                                 renderConnectionState()
+                                if (wifiQueuedAfterBluetooth) {
+                                    wifiQueuedAfterBluetooth = false
+                                    startWifiConnection()
+                                }
                                 // Sync the estimated cursor with the real
                                 // one from the start, so a companion tap
                                 // lands where the visible cursor is.
@@ -314,7 +322,22 @@ class MainActivity : Activity() {
                         hidConnecting = false
                         deviceChooserShown = false
                         renderConnectionState()
-                        show(message)
+                        when {
+                            message == HidRegistrationPolicy.FINAL_ERROR ->
+                                themedBuilder()
+                                    .setTitle("اتصال بلوتوث")
+                                    .setMessage(message)
+                                    .setPositiveButton("إعادة محاولة التسجيل") { _, _ ->
+                                        hidService?.retryRegistration()
+                                    }
+                                    .setNegativeButton("إغلاق", null)
+                                    .show()
+                            message.contains("صلاحيات الأجهزة القريبة") -> {
+                                show(message)
+                                requestBluetoothPermissions()
+                            }
+                            else -> show(message)
+                        }
                     }
                 }
             })
@@ -418,11 +441,17 @@ class MainActivity : Activity() {
         val now = System.currentTimeMillis()
         if (now - lastBothConnectAt < 10_000) return
         lastBothConnectAt = now
+        // Sequential, no repeated manual steps after first pairing:
+        // Bluetooth first (registration + saved TV auto-connect),
+        // Wi-Fi only once Bluetooth is actually connected. The
+        // queued flag fires startWifiConnection() from the HID
+        // connected callback.
         if (!hidConnected()) {
+            wifiQueuedAfterBluetooth = true
             if (registered) showBondedDevices(autoOnly = true)
             else if (hasBluetoothPermissions()) registerHid()
+            return
         }
-        // Bluetooth data channel to the companion, in parallel.
         if (hasBluetoothPermissions()) {
             BleCompanionClient.ensureConnected(this)
         }
@@ -445,6 +474,17 @@ class MainActivity : Activity() {
     private fun autoConnectOnOpen(retry: Boolean = true) {
         ensureBothConnected()
         lastAutoConnectAt = System.currentTimeMillis()
+        if (!hidConnected()) {
+            // Wi-Fi waits for Bluetooth; the connected callback
+            // starts it. One delayed re-check covers a Bluetooth
+            // link that came up without the callback path.
+            if (retry) {
+                Handler(Looper.getMainLooper()).postDelayed({
+                    autoConnectOnOpen(retry = false)
+                }, 8_000)
+            }
+            return
+        }
         discoverCompanionHost {
             val target = companionTarget()
             if (target == null) {
@@ -6336,6 +6376,13 @@ class MainActivity : Activity() {
                 )
             } else if (registered) {
                 showBondedDevices(autoOnly = !hidConnectRequested)
+            } else {
+                // Service already bound but registration is stuck or
+                // was auto-unregistered in background: ask again
+                // instead of doing nothing.
+                hidService?.startRegistration(
+                    currentDescriptor(), currentSubclass(), !shahidMode
+                )
             }
 
         } catch (e: SecurityException) {
@@ -6378,7 +6425,14 @@ class MainActivity : Activity() {
                 it.address == savedAddress
             }
 
-            if (savedDevice != null) {
+            val autoDevice = savedDevice ?: devices.singleOrNull()
+                ?: devices.firstOrNull { device ->
+                    val name = deviceName(device).lowercase()
+                    "xiaomi" in name || "mi tv" in name ||
+                        "mi box" in name || "android tv" in name
+                }
+            if (autoDevice != null) {
+                val savedDevice = autoDevice
                 host = savedDevice
                 hidConnecting = true
                 renderConnectionState()
@@ -7752,21 +7806,39 @@ class MainActivity : Activity() {
      * connects alongside for the physical-remote feel.
      */
     private fun connectEverything() {
-        // Wi-Fi + companion first, like Google Home; Bluetooth mouse
-        // connects alongside for the touchpad/air mouse only.
-        // Explicit connect is the one action that lifts a revoke.
+        // Order Ahmad set: connect Bluetooth first, then Wi-Fi;
+        // after both complete they work together.
+        allowPairingAgain()
+        startBluetoothThenWifi()
+    }
+
+    /** Step 1: Bluetooth. Wi-Fi starts only after it connects. */
+    private fun startBluetoothThenWifi() {
         allowPairingAgain()
         hidConnectRequested = true
-        if (!hidConnected()) {
-            hidConnecting = true
-            if (registered) {
-                deviceChooserShown = false
-                showBondedDevices()
-            } else {
-                registerHid()
-            }
+        if (hidConnected()) {
+            startWifiConnection()
+            return
+        }
+        wifiQueuedAfterBluetooth = true
+        hidConnecting = true
+        if (registered) {
+            deviceChooserShown = false
+            showBondedDevices()
+        } else {
+            registerHid()
         }
         renderConnectionState()
+    }
+
+    /** Step 2: Wi-Fi (companion discovery + saved ADB reconnect). */
+    private fun startWifiConnection() {
+        if (!ConnectionSequence.wifiMayStart(hidConnected())) {
+            wifiQueuedAfterBluetooth = true
+            startBluetoothThenWifi()
+            return
+        }
+        allowPairingAgain()
         discoverCompanionHost { ready ->
             if (ready) {
                 companionConnected = true
@@ -7776,8 +7848,6 @@ class MainActivity : Activity() {
         val host = adbHost()
         if (host == null) {
             if (atvRemote.isPaired) {
-                // Basic Wi-Fi remote already works; companion pairs
-                // itself automatically once installed on the TV.
                 wifiStatus = "Wi-Fi متصل"
                 renderConnectionState()
                 return
@@ -7786,6 +7856,54 @@ class MainActivity : Activity() {
             return
         }
         reconnectWirelessAdb(host, silent = true)
+    }
+
+    /**
+     * Connect icon: two clear options, Bluetooth first then Wi-Fi,
+     * each showing its own state. They work together once both up.
+     */
+    private fun showConnectionOptions() {
+        val bluetoothState = when {
+            hidConnected() -> "متصل"
+            registered -> "جاهز للإقران"
+            hidConnecting -> "جارٍ التسجيل…"
+            else -> "غير متصل"
+        }
+        val wifiState =
+            if (companionConnected || atvRemote.isPaired) "متصل"
+            else "غير متصل"
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(4))
+        }
+        lateinit var dialog: AlertDialog
+        val bluetoothButton = makeButton(
+            "١ • اتصال بلوتوث — $bluetoothState"
+        ) {
+            dialog.dismiss()
+            startBluetoothThenWifi()
+        }
+        form.addView(
+            bluetoothButton,
+            LinearLayout.LayoutParams(-1, dp(56)).apply {
+                bottomMargin = dp(10)
+            }
+        )
+        val wifiButton = makeButton("٢ • اتصال وايفاي — $wifiState") {
+            dialog.dismiss()
+            if (hidConnected()) {
+                startWifiConnection()
+            } else {
+                show("يتصل الوايفاي بعد البلوتوث")
+                startBluetoothThenWifi()
+            }
+        }
+        form.addView(wifiButton, LinearLayout.LayoutParams(-1, dp(56)))
+        dialog = themedBuilder()
+            .setTitle("الاتصال")
+            .setView(form)
+            .setNegativeButton("إغلاق", null)
+            .show()
     }
 
     /** Install/configure/verify the companion hub automatically via ADB. */
@@ -7869,7 +7987,7 @@ class MainActivity : Activity() {
     }
 
     private fun handleConnectionButton() {
-        connectEverything()
+        showConnectionOptions()
     }
 
     override fun onPause() {

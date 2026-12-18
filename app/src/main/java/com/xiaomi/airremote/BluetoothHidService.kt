@@ -57,19 +57,35 @@ class BluetoothHidService : Service() {
     private var profileRequested = false
     private var registrationPending = false
     private var destroyed = false
-    private var retryCount = 0
+    private var registrationAttempt = 0
     private var connectionRetryCount = 0
     private var registrationRetryScheduled = false
     private var connectionRetryScheduled = false
+    // True while clearing a possibly stale registration before an
+    // attempt: Android allows one registered HID app per phone, and
+    // a stale holder makes registerApp() return true with no
+    // onAppStatusChanged callback (seen stuck on Samsung S24 Ultra
+    // even after toggling Bluetooth and reopening the app).
+    private var clearingStaleRegistration = false
+    private var registrationCycleActive = false
 
-    private val maxRegistrationRetries = 3
     private val maxConnectionRetries = 2
 
     private val profileRequestTimeout = Runnable {
         if (!destroyed && hid == null && profileRequested) {
             profileRequested = false
-            reportError("انتهت مهلة تهيئة Bluetooth HID")
-            scheduleRegistrationRetry()
+            Log.w(TAG, "HID profile proxy timed out; retrying cycle")
+            failRegistrationAttempt()
+        }
+    }
+
+    private val staleClearTimeout = Runnable {
+        if (!destroyed && clearingStaleRegistration) {
+            // No callback: either nothing was registered, or the
+            // stale holder is another app. Register anyway; the
+            // attempt timeout/backoff and final message cover it.
+            clearingStaleRegistration = false
+            descriptor?.let { register(it) }
         }
     }
 
@@ -77,13 +93,11 @@ class BluetoothHidService : Service() {
         if (!destroyed && registrationPending && !registered) {
             registrationPending = false
             switching = false
-            try {
-                hid?.unregisterApp()
-            } catch (e: Exception) {
-                Log.w(TAG, "Unable to clear timed-out HID registration", e)
-            }
-            reportError("لم يستجب النظام لطلب تسجيل HID")
-            scheduleRegistrationRetry()
+            Log.w(
+                TAG,
+                "HID registration attempt $registrationAttempt timed out"
+            )
+            failRegistrationAttempt()
         }
     }
 
@@ -101,11 +115,7 @@ class BluetoothHidService : Service() {
     private val registrationRetry = Runnable {
         registrationRetryScheduled = false
         if (destroyed || registered || registrationPending) return@Runnable
-        if (hid == null) {
-            openHidProfile()
-        } else {
-            descriptor?.let { register(it) }
-        }
+        beginRegistrationAttempt()
     }
 
     private val connectionTimeout = Runnable {
@@ -122,21 +132,99 @@ class BluetoothHidService : Service() {
         attemptConnection(device)
     }
 
-    private fun scheduleRegistrationRetry() {
-        if (destroyed || registered || registrationRetryScheduled ||
-            retryCount >= maxRegistrationRetries
-        ) return
+    /**
+     * One registration attempt failed (timeout, refusal, profile
+     * loss). Clear any stale registration and retry with growing
+     * backoff; only the final failure reaches the user, as one
+     * clear Arabic message with a retry action in the UI.
+     */
+    private fun failRegistrationAttempt() {
+        if (destroyed || registered) return
+        registrationPending = false
+        clearingStaleRegistration = false
+        mainHandler.removeCallbacks(registrationTimeout)
+        mainHandler.removeCallbacks(staleClearTimeout)
+        if (!HidRegistrationPolicy.shouldRetry(registrationAttempt)) {
+            registrationCycleActive = false
+            reportError(HidRegistrationPolicy.FINAL_ERROR)
+            return
+        }
+        if (registrationRetryScheduled) return
         registrationRetryScheduled = true
-        retryCount++
-        mainHandler.postDelayed(registrationRetry, 2500L)
+        mainHandler.postDelayed(
+            registrationRetry,
+            HidRegistrationPolicy.backoffMs(
+                registrationAttempt.coerceAtLeast(1)
+            )
+        )
+    }
+
+    /** Start an attempt: clear stale registration, then register. */
+    private fun beginRegistrationAttempt() {
+        if (destroyed || registered || registrationPending ||
+            clearingStaleRegistration
+        ) return
+        if (!hasHidPermissions()) {
+            registrationCycleActive = false
+            reportError("صلاحيات الأجهزة القريبة غير مكتملة")
+            return
+        }
+        registrationAttempt++
+        val current = hid
+        if (current == null) {
+            openHidProfile()
+            return
+        }
+        clearingStaleRegistration = true
+        val accepted = try {
+            current.unregisterApp()
+        } catch (e: Exception) {
+            Log.w(TAG, "Clearing stale HID registration failed", e)
+            false
+        }
+        mainHandler.removeCallbacks(staleClearTimeout)
+        if (accepted) {
+            // onAppStatusChanged(false) continues immediately; the
+            // timeout covers "nothing was registered".
+            mainHandler.postDelayed(
+                staleClearTimeout,
+                HidRegistrationPolicy.STALE_CLEAR_TIMEOUT_MS
+            )
+        } else {
+            clearingStaleRegistration = false
+            descriptor?.let { register(it) }
+        }
     }
 
     private fun resetRegistrationRetries() {
         mainHandler.removeCallbacks(registrationRetry)
         registrationRetryScheduled = false
         mainHandler.removeCallbacks(registrationTimeout)
-        retryCount = 0
+        mainHandler.removeCallbacks(staleClearTimeout)
+        registrationAttempt = 0
         registrationPending = false
+        clearingStaleRegistration = false
+        registrationCycleActive = false
+    }
+
+    private fun hasHidPermissions(): Boolean {
+        if (Build.VERSION.SDK_INT < 31) return true
+        return checkSelfPermission(
+            Manifest.permission.BLUETOOTH_CONNECT
+        ) == PackageManager.PERMISSION_GRANTED &&
+            checkSelfPermission(
+                Manifest.permission.BLUETOOTH_ADVERTISE
+            ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    /** Manual retry from the UI: fresh attempts, stale cleared. */
+    fun retryRegistration() {
+        runOnMain {
+            if (destroyed || registered) return@runOnMain
+            resetRegistrationRetries()
+            registrationCycleActive = true
+            beginRegistrationAttempt()
+        }
     }
 
     private fun scheduleConnectionTimeout() {
@@ -212,6 +300,13 @@ class BluetoothHidService : Service() {
         ) {
             if (destroyed) return
 
+            if (!isRegistered && clearingStaleRegistration) {
+                clearingStaleRegistration = false
+                mainHandler.removeCallbacks(staleClearTimeout)
+                descriptor?.let { register(it) }
+                return
+            }
+
             if (!isRegistered && switching) {
                 // Expected unregistration while switching descriptors:
                 // register the new descriptor immediately.
@@ -233,6 +328,7 @@ class BluetoothHidService : Service() {
 
             if (isRegistered) {
                 resetRegistrationRetries()
+                registrationCycleActive = false
                 val target = pendingReconnect ?: pendingDevice
                 pendingReconnect = null
                 target?.let {
@@ -242,7 +338,9 @@ class BluetoothHidService : Service() {
                 }
             } else {
                 connectedDevice = null
-                scheduleRegistrationRetry()
+                // Unsolicited unregister (e.g. app left foreground):
+                // re-register automatically with backoff.
+                if (registrationCycleActive) failRegistrationAttempt()
             }
         }
 
@@ -300,7 +398,7 @@ class BluetoothHidService : Service() {
             }
 
             hid = newHid
-            descriptor?.let { register(it) }
+            if (descriptor != null) beginRegistrationAttempt()
         }
 
         override fun onServiceDisconnected(profile: Int) {
@@ -313,8 +411,9 @@ class BluetoothHidService : Service() {
             switching = false
             connectedDevice = null
             hid = null
+            clearingStaleRegistration = false
             listener?.onRegistrationChanged(false)
-            scheduleRegistrationRetry()
+            if (registrationCycleActive) failRegistrationAttempt()
         }
     }
 
@@ -328,11 +427,9 @@ class BluetoothHidService : Service() {
     private fun openHidProfile() {
         if (destroyed || profileRequested || hid != null) return
 
-        if (Build.VERSION.SDK_INT >= 31 &&
-            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            reportError("صلاحية Bluetooth غير متاحة")
+        if (!hasHidPermissions()) {
+            registrationCycleActive = false
+            reportError("صلاحيات الأجهزة القريبة غير مكتملة")
             return
         }
 
@@ -353,16 +450,17 @@ class BluetoothHidService : Service() {
                 mainHandler.removeCallbacks(profileRequestTimeout)
                 mainHandler.postDelayed(profileRequestTimeout, PROFILE_TIMEOUT_MS)
             } else {
-                reportError("ملف Bluetooth HID غير متاح على هذا الهاتف")
-                scheduleRegistrationRetry()
+                Log.w(TAG, "HID profile proxy unavailable")
+                failRegistrationAttempt()
             }
         } catch (e: SecurityException) {
             profileRequested = false
-            reportError("صلاحية Bluetooth غير متاحة")
+            registrationCycleActive = false
+            reportError("صلاحيات الأجهزة القريبة غير مكتملة")
         } catch (e: Exception) {
             profileRequested = false
-            reportError(e.message ?: "تعذر تهيئة Bluetooth")
-            scheduleRegistrationRetry()
+            Log.w(TAG, "HID profile request failed", e)
+            failRegistrationAttempt()
         }
     }
 
@@ -395,7 +493,11 @@ class BluetoothHidService : Service() {
             descriptor = reportDescriptor.copyOf()
             this.subclass = subclass
             this.mouseEnabled = mouseEnabled
-            if (hid == null) openHidProfile() else register(reportDescriptor)
+            if (!registrationCycleActive) {
+                registrationAttempt = 0
+                registrationCycleActive = true
+            }
+            beginRegistrationAttempt()
         }
     }
 
@@ -421,6 +523,7 @@ class BluetoothHidService : Service() {
             val wasRegisteredOrPending = registered || registrationPending
             resetConnectionRetries()
             resetRegistrationRetries()
+            registrationCycleActive = true
             mainHandler.removeCallbacks(registrationRetry)
             registrationRetryScheduled = false
 
@@ -491,17 +594,20 @@ class BluetoothHidService : Service() {
             if (accepted) {
                 registrationPending = true
                 mainHandler.removeCallbacks(registrationTimeout)
-                mainHandler.postDelayed(registrationTimeout, REGISTRATION_TIMEOUT_MS)
+                mainHandler.postDelayed(
+                    registrationTimeout,
+                    HidRegistrationPolicy.timeoutMs(registrationAttempt.coerceAtLeast(1))
+                )
             } else {
-                reportError("رفض النظام طلب تسجيل HID")
-                scheduleRegistrationRetry()
+                Log.w(TAG, "registerApp refused by system")
+                failRegistrationAttempt()
             }
         } catch (e: SecurityException) {
-            reportError("تحقق من صلاحيات Bluetooth")
-            scheduleRegistrationRetry()
+            registrationCycleActive = false
+            reportError("صلاحيات الأجهزة القريبة غير مكتملة")
         } catch (e: Exception) {
-            reportError(e.message ?: "فشل تسجيل HID")
-            scheduleRegistrationRetry()
+            Log.w(TAG, "registerApp failed", e)
+            failRegistrationAttempt()
         }
     }
 
@@ -715,7 +821,6 @@ class BluetoothHidService : Service() {
         const val CHANNEL_ID = "xiaomi_hid_channel_min"
         const val NOTIFICATION_ID = 1001
         const val PROFILE_TIMEOUT_MS = 10000L
-        const val REGISTRATION_TIMEOUT_MS = 10000L
         const val CONNECTION_TIMEOUT_MS = 12000L
         const val UNREGISTER_TIMEOUT_MS = 5000L
     }
