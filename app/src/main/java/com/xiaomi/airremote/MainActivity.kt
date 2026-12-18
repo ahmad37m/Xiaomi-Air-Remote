@@ -234,6 +234,11 @@ class MainActivity : Activity() {
                 override fun onRegistrationChanged(value: Boolean) {
                     runOnUiThread {
                         registered = value
+                        ErrorLog.record(
+                            "تسجيل HID",
+                            if (value) "تم تسجيل الريموت كجهاز بلوتوث"
+                            else "أُلغي تسجيل الريموت كجهاز بلوتوث"
+                        )
                         if (value) {
                             renderConnectionState()
                             if (!switchingHidMode &&
@@ -262,6 +267,9 @@ class MainActivity : Activity() {
                     runOnUiThread {
                         when (state) {
                             BluetoothProfile.STATE_CONNECTED -> {
+                                ErrorLog.record(
+                                    "بلوتوث", "اتصل البلوتوث بالشاشة"
+                                )
                                 switchingHidMode = false
                                 hidConnecting = false
                                 hidConnectRequested = false
@@ -299,6 +307,11 @@ class MainActivity : Activity() {
                             }
 
                             BluetoothProfile.STATE_DISCONNECTED -> {
+                                if (!switchingHidMode) {
+                                    ErrorLog.record(
+                                        "بلوتوث", "انقطع اتصال البلوتوث بالشاشة"
+                                    )
+                                }
                                 if (switchingHidMode) {
                                     // Expected while re-registering HID
                                     // with the other descriptor.
@@ -317,6 +330,7 @@ class MainActivity : Activity() {
                 }
 
                 override fun onError(message: String) {
+                    ErrorLog.record("تسجيل HID", message)
                     runOnUiThread {
                         switchingHidMode = false
                         hidConnecting = false
@@ -384,6 +398,8 @@ class MainActivity : Activity() {
         // Companion TLS/pinning state must exist before any companion
         // traffic (auto-connect below can fire immediately).
         CompanionClient.init(this)
+        ErrorLog.init(this)
+        ErrorLog.record("التطبيق", "فتح التطبيق")
         sensorManager =
             getSystemService(Context.SENSOR_SERVICE) as SensorManager
         val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
@@ -1515,23 +1531,91 @@ class MainActivity : Activity() {
         form.addView(systemStateText, LinearLayout.LayoutParams(-1, -2).apply {
             bottomMargin = dp(8)
         })
-        val copyDiagnostics = makeButton("نسخ سجل التشخيص") {
+        // Error report: last connection/HID/pairing/companion events
+        // with times and clear Arabic reasons. One tap copies the
+        // whole report so Ahmad can paste it to us when a fault
+        // happens; share and clear sit beside it. Sanitized at
+        // record time -- no tokens, codes or addresses.
+        val errorReportTitle = makeText(
+            "تقرير الأخطاء", 15f, accentColor, true
+        ).apply {
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            includeFontPadding = true
+        }
+        form.addView(errorReportTitle, LinearLayout.LayoutParams(-1, -2).apply {
+            bottomMargin = dp(4)
+        })
+        val errorReportText = makeText(
+            ErrorLog.previewText(this), 12.5f, mutedColor, true
+        ).apply {
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            includeFontPadding = true
+            setLineSpacing(0f, 1.2f)
+        }
+        form.addView(errorReportText, LinearLayout.LayoutParams(-1, -2).apply {
+            bottomMargin = dp(8)
+        })
+        fun fullErrorReport(): String = ErrorLog.reportText(
+            this,
+            "الحالة الآن: ${connectionStatusText()}\n" +
+                "حالة الربط: $linkStateText\n" +
+                "حالة نظام الشاشة:\n$lastSystemState"
+        )
+        val copyErrorReport = makeButton("نسخ تقرير الأخطاء") {
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE)
                 as android.content.ClipboardManager
             clipboard.setPrimaryClip(
                 android.content.ClipData.newPlainText(
-                    "Mi Remote diagnostics",
-                    "حالة نظام الشاشة:\n$lastSystemState\n" +
-                        "حالة الربط: $linkStateText"
+                    "Mi Remote error report",
+                    fullErrorReport()
                 )
             )
-            show("نُسخ سجل التشخيص، الصقه لنا عند أي عطل")
+            show("نُسخ تقرير الأخطاء، الصقه لنا عند أي عطل")
+        }.apply {
+            background = shape(accentColor, 16, Color.rgb(240, 214, 130))
+            setTextColor(Color.rgb(24, 20, 8))
+            textSize = 15f
+            includeFontPadding = true
+        }
+        form.addView(copyErrorReport, LinearLayout.LayoutParams(-1, dp(56)).apply {
+            bottomMargin = dp(8)
+        })
+        val errorReportRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        val shareErrorReport = makeButton("مشاركة التقرير") {
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, "تقرير أخطاء Mi Remote")
+                putExtra(Intent.EXTRA_TEXT, fullErrorReport())
+            }
+            startActivity(Intent.createChooser(send, "مشاركة تقرير الأخطاء"))
         }.apply {
             background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
             setTextColor(accentColor)
             includeFontPadding = true
         }
-        form.addView(copyDiagnostics, LinearLayout.LayoutParams(-1, dp(48)).apply {
+        errorReportRow.addView(
+            shareErrorReport,
+            LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+                marginEnd = dp(8)
+            }
+        )
+        val clearErrorReport = makeButton("مسح السجل") {
+            ErrorLog.clear(this)
+            errorReportText.text = ErrorLog.previewText(this)
+            show("مُسح سجل الأخطاء")
+        }.apply {
+            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
+            setTextColor(Color.rgb(232, 120, 110))
+            includeFontPadding = true
+        }
+        errorReportRow.addView(
+            clearErrorReport,
+            LinearLayout.LayoutParams(0, dp(48), 1f)
+        )
+        form.addView(errorReportRow, LinearLayout.LayoutParams(-1, -2).apply {
             bottomMargin = dp(12)
         })
 
@@ -2717,6 +2801,11 @@ class MainActivity : Activity() {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
+                ErrorLog.record(
+                    "الإقران",
+                    "تعذر إقران مساعد Google: " +
+                        (error.message ?: "خطأ غير معروف")
+                )
                 show(
                     "تعذر الإقران: " + (error.message ?: "خطأ غير معروف")
                 )
@@ -4209,6 +4298,9 @@ class MainActivity : Activity() {
 
     /** Internal only: one connection status lives in the header. */
     private fun setLinkState(text: String, ok: Boolean) {
+        if (text != linkStateText) {
+            ErrorLog.record("المرافق/وايفاي", text)
+        }
         linkStateText = text
         companionConnected = text.startsWith("المرافق: متصل")
         renderConnectionState()
@@ -7639,6 +7731,10 @@ class MainActivity : Activity() {
                 ?: discoveredHost?.takeIf { it.isNotBlank() }
                     ?.let { it to "" }
             if (target == null) {
+                ErrorLog.record(
+                    "الإقران",
+                    "تعذر الإقران التلقائي: لم يُعثر على الشاشة على الشبكة"
+                )
                 themedBuilder()
                     .setTitle("تعذر الإقران التلقائي")
                     .setMessage(
@@ -7657,6 +7753,10 @@ class MainActivity : Activity() {
                 val code = fetchPairingCodeFromCompanion()
                 runOnUiThread {
                     if (code == null) {
+                        ErrorLog.record(
+                            "الإقران",
+                            "تعذر الإقران التلقائي: رمز الإقران لم يظهر على الشاشة"
+                        )
                         themedBuilder()
                             .setTitle("تعذر الإقران التلقائي")
                             .setMessage(
@@ -7743,6 +7843,11 @@ class MainActivity : Activity() {
 
     /** Arabic guidance with retry/manual-entry actions; no stack trace. */
     private fun showAdbPairingError(error: Throwable) {
+        ErrorLog.record(
+            "الإقران",
+            "تعذر الإقران عبر Wi-Fi: " +
+                (error.message ?: "خطأ غير معروف")
+        )
         themedBuilder()
             .setTitle("تعذر الإقران عبر Wi-Fi")
             .setMessage(AdbPairingInput.failureGuidance(error.message))
@@ -7966,6 +8071,11 @@ class MainActivity : Activity() {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
+                ErrorLog.record(
+                    "المرافق",
+                    "تعذر ربط المرافق: " +
+                        (error.message ?: "خطأ غير معروف")
+                )
                 linkStateText = "المرافق: غير متصل"
                 companionConnected = false
                 renderConnectionState()
