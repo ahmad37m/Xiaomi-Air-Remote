@@ -54,6 +54,7 @@ class RemoteWidgetProvider : AppWidgetProvider() {
     }
 
     private fun handleAction(context: Context, name: String) {
+        runCatching { CompanionClient.init(context) }
         val prefs = context.getSharedPreferences(
             "xiaomi_air_remote", Context.MODE_PRIVATE
         )

@@ -123,6 +123,12 @@ object SecureChannel {
         return context
     }
 
+    // Trust is not CA-based: the peer certificate fingerprint is
+    // pinned and verified right after the handshake, before any
+    // request is sent or executed.
+    @android.annotation.SuppressLint(
+        "CustomX509TrustManager", "TrustAllX509TrustManager"
+    )
     private fun acceptAnyTrustManager(): X509TrustManager =
         object : X509TrustManager {
             override fun checkClientTrusted(

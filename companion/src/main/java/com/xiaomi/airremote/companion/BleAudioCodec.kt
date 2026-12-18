@@ -25,8 +25,8 @@ package com.xiaomi.airremote.companion
 object BleAudioCodec {
     const val HEADER_SIZE = 10
     const val FLAG_STREAM_START = 0x01
-    private const val MAGIC0 = 0xAD.toByte()
-    private const val MAGIC1 = 0x50.toByte()
+    private val MAGIC0: Byte = 0xAD.toByte()
+    private val MAGIC1: Byte = 0x50.toByte()
 
     private val INDEX_TABLE = intArrayOf(
         -1, -1, -1, -1, 2, 4, 6, 8,

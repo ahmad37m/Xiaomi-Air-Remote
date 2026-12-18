@@ -6118,7 +6118,11 @@ class MainActivity : Activity() {
             checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE) ==
                 PackageManager.PERMISSION_GRANTED
 
-        return connectGranted && advertiseGranted
+        val scanGranted =
+            checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) ==
+                PackageManager.PERMISSION_GRANTED
+
+        return connectGranted && advertiseGranted && scanGranted
     }
 
     private fun requestBluetoothPermissions() {
@@ -6126,7 +6130,8 @@ class MainActivity : Activity() {
 
         val permissions = mutableListOf(
             Manifest.permission.BLUETOOTH_CONNECT,
-            Manifest.permission.BLUETOOTH_ADVERTISE
+            Manifest.permission.BLUETOOTH_ADVERTISE,
+            Manifest.permission.BLUETOOTH_SCAN
         )
 
         if (Build.VERSION.SDK_INT >= 33) {
