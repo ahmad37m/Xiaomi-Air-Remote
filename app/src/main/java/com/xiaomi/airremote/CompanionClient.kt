@@ -1,11 +1,31 @@
 package com.xiaomi.airremote
 
-import java.net.InetSocketAddress
+import android.content.Context
 import java.net.Socket
 
-/** Client for the TV companion app (local network, pairing token). */
+/**
+ * Client for the TV companion app: mutual TLS on port 8765 with
+ * pinned certificates (see SecureChannel). The pairing token is
+ * received once from /pair during the pairing window and is never
+ * sent again; every request is authenticated with a random nonce
+ * plus an HMAC signature derived from the token.
+ */
 object CompanionClient {
     const val PORT = 8765
+
+    /**
+     * Must be called once before any other function, e.g. from
+     * MainActivity.onCreate: CompanionClient.init(this).
+     * The TLS client identity and the pinned TV fingerprint live in
+     * SharedPreferences / AndroidKeyStore, which need a Context.
+     */
+    fun init(context: Context) = SecureChannel.init(context)
+
+    /** Forget the pinned TV certificate locally (after unpair). */
+    fun clearPairing() = SecureChannel.clearPairing()
+
+    /** Pinned companion certificate fingerprint, for display. */
+    fun pinnedFingerprint(): String? = SecureChannel.pinnedFingerprint()
 
     /** Monotonic sequence id: every command expects an ACK echoing it. */
     private val sequence = java.util.concurrent.atomic.AtomicLong(0)
@@ -16,14 +36,45 @@ object CompanionClient {
     fun ackOf(response: String): Long? =
         Regex("\"ack\"\\s*:\\s*(\\d+)").find(response)
             ?.groupValues?.get(1)?.toLongOrNull()
+    fun idOf(body: String): String? = stringField(body, "id")
+    fun tsOf(body: String): Long? = longField(body, "ts")
 
+    /**
+     * Every command carries seq (ACK matching), a unique id (the
+     * companion dedupes retries / cross-channel resends by it) and
+     * ts (the companion rejects commands outside a 5-minute window).
+     */
     fun buildCommand(cmd: String, text: String? = null,
                      percent: Int? = null, pkg: String? = null): String {
-        val parts = mutableListOf("\"cmd\":\"${escape(cmd)}\"", "\"seq\":${nextSeq()}")
+        val parts = mutableListOf(
+            "\"cmd\":\"${escape(cmd)}\"",
+            "\"seq\":${nextSeq()}",
+            "\"id\":\"${java.util.UUID.randomUUID()}\"",
+            "\"ts\":${System.currentTimeMillis()}",
+        )
         text?.let { parts += "\"text\":\"${escape(it)}\"" }
         percent?.let { parts += "\"percent\":$it" }
         pkg?.let { parts += "\"package\":\"${escape(it)}\"" }
         return "{" + parts.joinToString(",") + "}"
+    }
+
+    /**
+     * BLE authentication: HMAC over (id, cmd, ts) derived from the
+     * token. The token itself must never be put in the BLE payload.
+     */
+    fun bleSignature(token: String, body: String): String? {
+        val id = idOf(body) ?: return null
+        val cmd = stringField(body, "cmd") ?: return null
+        val ts = tsOf(body) ?: return null
+        return HmacAuth.bleSignature(token, id, cmd, ts)
+    }
+
+    /** Return [body] with its BLE "sig" field injected. */
+    fun signBleCommand(body: String, token: String): String {
+        val sig = bleSignature(token, body) ?: return body
+        val trimmed = body.trimEnd()
+        if (!trimmed.endsWith("}")) return body
+        return trimmed.dropLast(1) + ",\"sig\":\"$sig\"}"
     }
 
     fun escape(value: String): String = buildString {
@@ -54,68 +105,101 @@ object CompanionClient {
     }
 
     /**
-     * Blocking; call from IO dispatcher. Throws on transport failure.
-     * Raw socket HTTP to the companion hub on the home network: the
-     * Socket API is not subject to the cleartext policy that blocked
-     * HttpURLConnection ("Cleartext HTTP traffic to ... not permitted"),
-     * so no manifest cleartext opt-in is needed.
-     */
-    /**
      * Automatic pairing after manual install: while the companion
      * app is open on the TV its pairing window returns the strong
-     * token to the phone app. No code entry, no ADB involved.
-     * Blocking; call from IO.
+     * token to the phone app, inside mutual TLS, and both sides pin
+     * each other's certificate fingerprint. No code entry, no ADB.
+     * Blocking; call from IO. Returns null when the window is closed.
      */
     fun autoPair(host: String): String? {
         val response = runCatching {
-            Socket().use { socket ->
-                socket.connect(InetSocketAddress(host, PORT), 3000)
-                socket.soTimeout = 5000
-                val head = "GET /pair HTTP/1.1\r\n" +
-                    "Host: $host:$PORT\r\nConnection: close\r\n\r\n"
-                socket.getOutputStream().apply {
-                    write(head.toByteArray(Charsets.UTF_8)); flush()
+            SecureChannel.connect(host, PORT, 3000, pairing = true)
+                .use { socket ->
+                    socket.soTimeout = 5000
+                    val head = "GET /pair HTTP/1.1\r\n" +
+                        "Host: $host:$PORT\r\nConnection: close\r\n\r\n"
+                    socket.getOutputStream().apply {
+                        write(head.toByteArray(Charsets.UTF_8)); flush()
+                    }
+                    socket.getInputStream().readBytes()
+                        .toString(Charsets.UTF_8)
                 }
-                socket.getInputStream().readBytes().toString(Charsets.UTF_8)
-            }
         }.getOrNull() ?: return null
         val body = response.substringAfter("\r\n\r\n", response)
-        return stringField(body, "token")?.takeIf { it.length >= 32 }
+        val token = stringField(body, "token")?.takeIf { it.length >= 32 }
+        if (token != null) SecureChannel.confirmPairingPin()
+        return token
     }
 
     fun command(host: String, token: String, body: String): String =
         post(host, "/command", token, body, "application/json")
 
+    /** Signed companion state request (no command execution). */
+    fun status(host: String, token: String): String =
+        request(host, "GET", "/status", token, null, null)
+
+    /**
+     * Unpair: the companion wipes its token and the pinned phone
+     * fingerprint; on success the pinned TV fingerprint is forgotten
+     * locally too. The caller must also drop its stored token.
+     * Blocking; call from IO.
+     */
+    fun unpair(host: String, token: String): String {
+        val response = commandWithRetry(host, token, buildCommand("unpair"))
+        if (isOk(response)) clearPairing()
+        return response
+    }
+
     private fun post(
         host: String, path: String, token: String,
         body: String, contentType: String
+    ): String = request(
+        host, "POST", path, token,
+        body.toByteArray(Charsets.UTF_8), contentType
+    )
+
+    /**
+     * One signed request over mutual TLS. Headers carry a fresh
+     * nonce and HMAC(nonce, path, body-hash); the token never
+     * leaves the phone. Blocking; call from IO dispatcher.
+     */
+    private fun request(
+        host: String, method: String, path: String, token: String,
+        body: ByteArray?, contentType: String?
     ): String {
-        val bytes = body.toByteArray(Charsets.UTF_8)
-        Socket().use { socket ->
-            socket.connect(InetSocketAddress(host, PORT), 3000)
-            socket.soTimeout = 5000
-            val head = "POST $path HTTP/1.1\r\n" +
-                "Host: $host:$PORT\r\n" +
-                "X-Token: $token\r\n" +
-                "Content-Type: $contentType\r\n" +
-                "Content-Length: ${bytes.size}\r\n" +
-                "Connection: close\r\n\r\n"
-            socket.getOutputStream().apply {
-                write(head.toByteArray(Charsets.UTF_8))
-                write(bytes)
-                flush()
+        val nonce = HmacAuth.newNonce()
+        val sig = HmacAuth.requestSignature(
+            token, nonce, path,
+            body?.let { HmacAuth.bodyHash(it) } ?: HmacAuth.EMPTY_BODY_HASH
+        )
+        SecureChannel.connect(host, PORT, 3000, pairing = false)
+            .use { socket ->
+                socket.soTimeout = 5000
+                val head = "$method $path HTTP/1.1\r\n" +
+                    "Host: $host:$PORT\r\n" +
+                    "X-Nonce: $nonce\r\n" +
+                    "X-Sig: $sig\r\n" +
+                    (contentType?.let { "Content-Type: $it\r\n" } ?: "") +
+                    "Content-Length: ${body?.size ?: 0}\r\n" +
+                    "Connection: close\r\n\r\n"
+                socket.getOutputStream().apply {
+                    write(head.toByteArray(Charsets.UTF_8))
+                    body?.let { write(it) }
+                    flush()
+                }
+                val response = socket.getInputStream().readBytes()
+                    .toString(Charsets.UTF_8)
+                return response.substringAfter("\r\n\r\n", response)
             }
-            val response = socket.getInputStream().readBytes()
-                .toString(Charsets.UTF_8)
-            return response.substringAfter("\r\n\r\n", response)
-        }
     }
 
     /**
      * Reliable send: waits for the companion ACK echoing this command's
      * sequence id and re-sends on transport failure / missing ACK with
-     * backoff. A definitive companion error (ok:false) is returned as-is
-     * without retrying, so the real reason reaches the user.
+     * backoff. Each attempt uses a fresh nonce; the command id stays
+     * the same, so the companion executes it at most once and returns
+     * the cached result for a retry. A definitive companion error
+     * (ok:false) is returned as-is without retrying.
      * Blocking; call from IO dispatcher.
      */
     fun commandWithRetry(
@@ -141,7 +225,7 @@ object CompanionClient {
         throw lastError ?: IllegalStateException("تعذر الاتصال بالمرافق")
     }
 
-    const val EXPECTED_COMPANION_VERSION = "1.0.8"
+    const val EXPECTED_COMPANION_VERSION = "1.0.9"
 
     fun stringField(response: String, key: String): String? =
         Regex("\"" + Regex.escape(key) + "\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")
@@ -157,6 +241,36 @@ object CompanionClient {
     fun postFrame(host: String, token: String, base64Jpeg: String): String =
         post(host, "/frame", token, base64Jpeg, "text/plain")
 
+    /**
+     * Open the signed TLS microphone stream (PCM16 mono 16 kHz):
+     * headers are already written; the caller writes audio bytes and
+     * closes the socket to end the stream. Replaces the old raw
+     * socket + X-Token head. Blocking; call from IO.
+     */
+    fun openMicStream(host: String, token: String): Socket {
+        val nonce = HmacAuth.newNonce()
+        val sig = HmacAuth.requestSignature(
+            token, nonce, "/mic", HmacAuth.EMPTY_BODY_HASH
+        )
+        val socket = SecureChannel.connect(host, PORT, 5000, pairing = false)
+        try {
+            socket.soTimeout = 0
+            val head = "POST /mic HTTP/1.1\r\n" +
+                "Host: $host:$PORT\r\n" +
+                "X-Nonce: $nonce\r\n" +
+                "X-Sig: $sig\r\n" +
+                "Content-Type: audio/L16;rate=16000\r\n" +
+                "Connection: close\r\n\r\n"
+            socket.getOutputStream().apply {
+                write(head.toByteArray(Charsets.UTF_8)); flush()
+            }
+            return socket
+        } catch (error: Exception) {
+            runCatching { socket.close() }
+            throw error
+        }
+    }
+
     /** Human-readable Arabic file size, e.g. "١٫٥ ميغابايت" style digits. */
     fun formatBytes(bytes: Long): String = when {
         bytes < 1024 -> "$bytes بايت"
@@ -168,8 +282,9 @@ object CompanionClient {
 
     /**
      * Stream one file to the companion hub, which saves it under
-     * Download/Mi Remote on the TV internal storage. Reports progress
-     * bytes; throws on transport failure. Blocking; call from IO.
+     * Download/Mi Remote on the TV internal storage. The signature
+     * covers the file name. Reports progress bytes; throws on
+     * transport failure. Blocking; call from IO.
      */
     fun uploadFile(
         host: String, token: String, name: String, mimeType: String,
@@ -177,116 +292,126 @@ object CompanionClient {
         openStream: () -> java.io.InputStream,
         onProgress: (Long) -> Unit
     ): String {
-        Socket().use { socket ->
-            socket.connect(InetSocketAddress(host, PORT), 5000)
-            socket.soTimeout = 120_000
-            val encodedName = java.net.URLEncoder.encode(name, "UTF-8")
-            val head = "POST /upload HTTP/1.1\r\n" +
-                "Host: $host:$PORT\r\n" +
-                "X-Token: $token\r\n" +
-                "X-File-Name: $encodedName\r\n" +
-                "X-Overwrite: ${if (overwrite) 1 else 0}\r\n" +
-                "Content-Type: $mimeType\r\n" +
-                "Content-Length: $size\r\n" +
-                "Connection: close\r\n\r\n"
-            val out = socket.getOutputStream()
-            out.write(head.toByteArray(Charsets.UTF_8))
-            var sent = 0L
-            openStream().use { input ->
-                val buffer = ByteArray(64 * 1024)
-                while (true) {
-                    val n = input.read(buffer)
-                    if (n < 0) break
-                    out.write(buffer, 0, n)
-                    sent += n
-                    onProgress(sent)
+        SecureChannel.connect(host, PORT, 5000, pairing = false)
+            .use { socket ->
+                socket.soTimeout = 120_000
+                val encodedName = java.net.URLEncoder.encode(name, "UTF-8")
+                val nonce = HmacAuth.newNonce()
+                val sig = HmacAuth.requestSignature(
+                    token, nonce, "/upload", name
+                )
+                val head = "POST /upload HTTP/1.1\r\n" +
+                    "Host: $host:$PORT\r\n" +
+                    "X-Nonce: $nonce\r\n" +
+                    "X-Sig: $sig\r\n" +
+                    "X-File-Name: $encodedName\r\n" +
+                    "X-Overwrite: ${if (overwrite) 1 else 0}\r\n" +
+                    "Content-Type: $mimeType\r\n" +
+                    "Content-Length: $size\r\n" +
+                    "Connection: close\r\n\r\n"
+                val out = socket.getOutputStream()
+                out.write(head.toByteArray(Charsets.UTF_8))
+                var sent = 0L
+                openStream().use { input ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        out.write(buffer, 0, n)
+                        sent += n
+                        onProgress(sent)
+                    }
                 }
+                out.flush()
+                val response = socket.getInputStream().readBytes()
+                    .toString(Charsets.UTF_8)
+                return response.substringAfter("\r\n\r\n", response)
             }
-            out.flush()
-            val response = socket.getInputStream().readBytes()
-                .toString(Charsets.UTF_8)
-            return response.substringAfter("\r\n\r\n", response)
-        }
     }
 
     /**
      * TV -> phone: stream one file stored on the TV back to the phone.
-     * Returns null on success, or the companion error text. Blocking;
-     * call from IO dispatcher.
+     * The signature covers the file name. Returns null on success, or
+     * the companion error text. Blocking; call from IO dispatcher.
      */
     fun downloadFile(
         host: String, token: String, name: String,
         openOutput: (Long) -> java.io.OutputStream,
         onProgress: (Long) -> Unit
     ): String? {
-        Socket().use { socket ->
-            socket.connect(InetSocketAddress(host, PORT), 5000)
-            socket.soTimeout = 120_000
-            val encodedName = java.net.URLEncoder.encode(name, "UTF-8")
-            val head = "POST /download HTTP/1.1\r\n" +
-                "Host: $host:$PORT\r\n" +
-                "X-Token: $token\r\n" +
-                "X-File-Name: $encodedName\r\n" +
-                "Content-Length: 0\r\n" +
-                "Connection: close\r\n\r\n"
-            socket.getOutputStream().apply {
-                write(head.toByteArray(Charsets.UTF_8)); flush()
-            }
-            val input = java.io.BufferedInputStream(
-                socket.getInputStream()
-            )
-            val headerBytes = java.io.ByteArrayOutputStream()
-            var matched = 0
-            while (matched < 4) {
-                val b = input.read()
-                if (b < 0) return "انقطع الاتصال بالشاشة"
-                headerBytes.write(b)
-                matched = when {
-                    matched == 0 && b == '\r'.code -> 1
-                    matched == 1 && b == '\n'.code -> 2
-                    matched == 2 && b == '\r'.code -> 3
-                    matched == 3 && b == '\n'.code -> 4
-                    b == '\r'.code -> 1
-                    else -> 0
+        SecureChannel.connect(host, PORT, 5000, pairing = false)
+            .use { socket ->
+                socket.soTimeout = 120_000
+                val encodedName = java.net.URLEncoder.encode(name, "UTF-8")
+                val nonce = HmacAuth.newNonce()
+                val sig = HmacAuth.requestSignature(
+                    token, nonce, "/download", name
+                )
+                val head = "POST /download HTTP/1.1\r\n" +
+                    "Host: $host:$PORT\r\n" +
+                    "X-Nonce: $nonce\r\n" +
+                    "X-Sig: $sig\r\n" +
+                    "X-File-Name: $encodedName\r\n" +
+                    "Content-Length: 0\r\n" +
+                    "Connection: close\r\n\r\n"
+                socket.getOutputStream().apply {
+                    write(head.toByteArray(Charsets.UTF_8)); flush()
                 }
-                if (headerBytes.size() > 16_384) {
-                    return "رد غير مفهوم من الشاشة"
+                val input = java.io.BufferedInputStream(
+                    socket.getInputStream()
+                )
+                val headerBytes = java.io.ByteArrayOutputStream()
+                var matched = 0
+                while (matched < 4) {
+                    val b = input.read()
+                    if (b < 0) return "انقطع الاتصال بالشاشة"
+                    headerBytes.write(b)
+                    matched = when {
+                        matched == 0 && b == '\r'.code -> 1
+                        matched == 1 && b == '\n'.code -> 2
+                        matched == 2 && b == '\r'.code -> 3
+                        matched == 3 && b == '\n'.code -> 4
+                        b == '\r'.code -> 1
+                        else -> 0
+                    }
+                    if (headerBytes.size() > 16_384) {
+                        return "رد غير مفهوم من الشاشة"
+                    }
                 }
-            }
-            val lines = headerBytes.toString("UTF-8").split("\r\n")
-            val status = lines.firstOrNull()?.split(' ')
-                ?.getOrNull(1)?.toIntOrNull() ?: 0
-            val headers = lines.drop(1).mapNotNull { line ->
-                val i = line.indexOf(':')
-                if (i <= 0) null
-                else line.substring(0, i).trim().lowercase() to
-                    line.substring(i + 1).trim()
-            }.toMap()
-            val length = headers["content-length"]?.toLongOrNull() ?: -1L
-            if (status != 200) {
-                val body = input.readBytes().toString(Charsets.UTF_8)
-                return errorOf(body) ?: "رفضت الشاشة إرسال الملف"
-            }
-            var received = 0L
-            openOutput(length).use { out ->
-                val buffer = ByteArray(64 * 1024)
-                while (length < 0 || received < length) {
-                    val want = if (length < 0) buffer.size else
-                        minOf(buffer.size.toLong(), length - received)
-                            .toInt()
-                    if (want <= 0) break
-                    val n = input.read(buffer, 0, want)
-                    if (n < 0) break
-                    out.write(buffer, 0, n)
-                    received += n
-                    onProgress(received)
+                val lines = headerBytes.toString("UTF-8").split("\r\n")
+                val status = lines.firstOrNull()?.split(' ')
+                    ?.getOrNull(1)?.toIntOrNull() ?: 0
+                val headers = lines.drop(1).mapNotNull { line ->
+                    val i = line.indexOf(':')
+                    if (i <= 0) null
+                    else line.substring(0, i).trim().lowercase() to
+                        line.substring(i + 1).trim()
+                }.toMap()
+                val length = headers["content-length"]?.toLongOrNull() ?: -1L
+                if (status != 200) {
+                    val body = input.readBytes().toString(Charsets.UTF_8)
+                    return errorOf(body) ?: "رفضت الشاشة إرسال الملف"
                 }
+                var received = 0L
+                openOutput(length).use { out ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (length < 0 || received < length) {
+                        val want = if (length < 0) buffer.size else
+                            minOf(buffer.size.toLong(), length - received)
+                                .toInt()
+                        if (want <= 0) break
+                        val n = input.read(buffer, 0, want)
+                        if (n < 0) break
+                        out.write(buffer, 0, n)
+                        received += n
+                        onProgress(received)
+                    }
+                }
+                if (length >= 0 && received != length) {
+                    return "انقطع النقل قبل اكتمال الملف؛ أعد المحاولة"
+                }
+                return null
             }
-            if (length >= 0 && received != length) {
-                return "انقطع النقل قبل اكتمال الملف؛ أعد المحاولة"
-            }
-            return null
-        }
     }
 
     /** Companion state from a ping/status response, for the link bar. */

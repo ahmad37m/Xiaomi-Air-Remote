@@ -5,6 +5,7 @@ import android.content.Intent
 import android.media.AudioManager
 import java.net.ServerSocket
 import java.net.Socket
+import javax.net.ssl.SSLSocket
 import kotlin.concurrent.thread
 
 /**
@@ -166,7 +167,8 @@ class CompanionService private constructor(private val appContext: Context) {
         var delayMs = 1_000L
         while (running) {
             try {
-                ServerSocket(Protocol.PORT).use { server ->
+                SecureChannel.serverSocket(appContext, Protocol.PORT)
+                    .use { server ->
                     serverSocket = server
                     state = "الخدمة تعمل وتستقبل أوامر الريموت"
                     CompanionPrefs.clearError(appContext)
@@ -196,9 +198,32 @@ class CompanionService private constructor(private val appContext: Context) {
         }
     }
 
+    private fun respond(socket: Socket, status: Int, payload: String) {
+        val bytes = payload.toByteArray(Charsets.UTF_8)
+        val head = "HTTP/1.1 $status OK\r\n" +
+            "Content-Type: application/json; charset=utf-8\r\n" +
+            "Content-Length: ${bytes.size}\r\n" +
+            "Connection: close\r\n\r\n"
+        socket.getOutputStream().apply {
+            write(head.toByteArray(Charsets.UTF_8))
+            write(bytes); flush()
+        }
+    }
+
     private fun handle(socket: Socket) {
-        socket.use { s ->
-            s.soTimeout = 60_000
+        socket.use { raw ->
+            // Mutual TLS only: a plain-HTTP probe (discovery scan,
+            // old app version) fails the handshake and is dropped
+            // silently, without an auth-failure record.
+            val s = raw as? SSLSocket ?: return
+            s.soTimeout = 15_000
+            try {
+                s.startHandshake()
+            } catch (error: Exception) {
+                return
+            }
+            val peerFingerprint = SecureChannel.peerFingerprint(s)
+            val address = s.inetAddress?.hostAddress ?: "?"
             val input = java.io.BufferedInputStream(s.getInputStream())
             // Read headers byte-wise so a binary upload body stays intact.
             val headerBytes = java.io.ByteArrayOutputStream()
@@ -227,71 +252,138 @@ class CompanionService private constructor(private val appContext: Context) {
             }.toMap()
             val contentLength = headers["content-length"]?.toLongOrNull() ?: 0L
             val path = requestLine.split(' ').getOrNull(1).orEmpty()
-            val queryToken = path.substringAfter("token=", "")
-                .substringBefore('&').ifEmpty { null }
-            val presented = headers["x-token"] ?: queryToken
-            val tokenMatches = presented != null &&
-                java.security.MessageDigest.isEqual(
-                    presented.toByteArray(Charsets.UTF_8),
-                    CompanionPrefs.token(appContext).toByteArray(Charsets.UTF_8)
-                )
-            val authorized = tokenMatches &&
-                !authLockedOut(s.inetAddress?.hostAddress)
-            if (path.startsWith("/pair")) {
-                val (status, payload) =
-                    if (CompanionPrefs.pairingWindowOpen(appContext) &&
-                        !authLockedOut(s.inetAddress?.hostAddress)
-                    ) {
-                        CompanionPrefs.markPaired(appContext)
-                        200 to "{\"ok\":true,\"token\":\"" +
+                .substringBefore('?')
+            val now = System.currentTimeMillis()
+            if (!rateLimiter.allow(address, now)) {
+                respond(s, 429, Protocol.errorJson("طلبات كثيرة؛ انتظر قليلاً"))
+                return
+            }
+            if (path == "/pair") {
+                // The only place the token is ever sent: inside TLS,
+                // only while the pairing window is open. The phone
+                // certificate fingerprint is pinned at this moment.
+                if (peerFingerprint != null &&
+                    CompanionPrefs.pairingWindowOpen(appContext) &&
+                    pairRateLimiter.allow(address, now) &&
+                    !authLockedOut(address)
+                ) {
+                    SecureChannel.pinClient(appContext, peerFingerprint)
+                    CompanionPrefs.markPaired(appContext)
+                    SecureChannel.audit(appContext, address, "pair", "")
+                    respond(
+                        s, 200,
+                        "{\"ok\":true,\"token\":\"" +
                             CompanionPrefs.token(appContext) + "\"}"
-                    } else {
-                        recordAuthFailure(s.inetAddress?.hostAddress)
-                        403 to Protocol.errorJson(
+                    )
+                } else {
+                    recordAuthFailure(address)
+                    respond(
+                        s, 403, Protocol.errorJson(
                             "افتح تطبيق المرافق على الشاشة أولاً للإقران التلقائي"
                         )
-                    }
-                val bytes = payload.toByteArray(Charsets.UTF_8)
-                val head = "HTTP/1.1 $status OK\r\n" +
-                    "Content-Type: application/json; charset=utf-8\r\n" +
-                    "Content-Length: ${bytes.size}\r\n" +
-                    "Connection: close\r\n\r\n"
-                s.getOutputStream().apply {
-                    write(head.toByteArray(Charsets.UTF_8))
-                    write(bytes); flush()
+                    )
                 }
                 return
             }
-            if (!tokenMatches) {
-                recordAuthFailure(s.inetAddress?.hostAddress)
+            if (authLockedOut(address)) {
+                respond(
+                    s, 429,
+                    Protocol.errorJson("محاولات فاشلة كثيرة؛ انتظر قليلاً")
+                )
+                return
             }
-            if (authorized && path.startsWith("/mic")) {
+            // Mutual authentication, step 1: pinned phone certificate.
+            val pinned = SecureChannel.pinnedClientFingerprint(appContext)
+            if (peerFingerprint == null ||
+                (pinned != null && pinned != peerFingerprint)
+            ) {
+                recordAuthFailure(address)
+                respond(
+                    s, 403,
+                    Protocol.errorJson("شهادة الجوال غير مقترنة بهذه الشاشة")
+                )
+                return
+            }
+            // Command/frame bodies are read (bounded) before auth
+            // because the signature covers their hash. Upload and
+            // mic bodies are only consumed after auth succeeds.
+            var bodyBytes = ByteArray(0)
+            if (path == "/command" || path == "/frame") {
+                bodyBytes = readBodyBytes(input, contentLength) ?: run {
+                    respond(s, 413, Protocol.errorJson("الطلب كبير جداً"))
+                    return
+                }
+            }
+            val fileName = java.net.URLDecoder.decode(
+                headers["x-file-name"].orEmpty(), "UTF-8"
+            )
+            // Mutual authentication, step 2: nonce + HMAC signature.
+            // The token itself is never accepted on the wire.
+            val material = when (path) {
+                "/command", "/frame" -> HmacAuth.bodyHash(bodyBytes)
+                "/upload", "/download" -> fileName
+                else -> HmacAuth.EMPTY_BODY_HASH
+            }
+            val nonce = headers["x-nonce"].orEmpty()
+            val expectedSig = HmacAuth.requestSignature(
+                CompanionPrefs.token(appContext), nonce, path, material
+            )
+            if (nonce.isBlank() ||
+                !HmacAuth.verify(expectedSig, headers["x-sig"])
+            ) {
+                recordAuthFailure(address)
+                respond(s, 401, Protocol.errorJson("توقيع طلب غير صحيح"))
+                return
+            }
+            if (!replayGuard.checkAndRecord(nonce, now)) {
+                respond(s, 401, Protocol.errorJson("طلب مكرر مرفوض"))
+                return
+            }
+            if (pinned == null) {
+                // One-time migration: a phone that already holds the
+                // token from the pre-TLS version pins its certificate
+                // on its first validly signed request. After unpair
+                // pinRequired blocks this; pairing is the only way.
+                if (SecureChannel.pinRequired(appContext)) {
+                    respond(
+                        s, 403, Protocol.errorJson(
+                            "افتح تطبيق المرافق على الشاشة أولاً للإقران التلقائي"
+                        )
+                    )
+                    return
+                }
+                SecureChannel.pinClient(appContext, peerFingerprint)
+            }
+            authFailures.remove(address)
+            s.soTimeout = 60_000
+            if (path == "/mic") {
                 playMicStream(input)
                 return
             }
-            if (authorized && path.startsWith("/download")) {
-                streamDownload(
-                    s,
-                    java.net.URLDecoder.decode(
-                        headers["x-file-name"].orEmpty(), "UTF-8"
-                    )
+            if (path == "/download") {
+                SecureChannel.audit(
+                    appContext, address, "download",
+                    Protocol.sanitizeFileName(fileName)
                 )
+                streamDownload(s, fileName)
                 return
             }
-            val (status, payload) = when {
-                !authorized -> 401 to Protocol.errorJson("رمز إقران غير صحيح")
-                path.startsWith("/status") -> 200 to statusJson()
-                path.startsWith("/upload") -> receiveUpload(
-                    input, contentLength,
-                    java.net.URLDecoder.decode(
-                        headers["x-file-name"].orEmpty(), "UTF-8"
-                    ),
+            val (status, payload) = when (path) {
+                "/status" -> 200 to statusJson()
+                "/upload" -> receiveUpload(
+                    input, contentLength, fileName,
                     headers["x-overwrite"] == "1",
                     headers["content-type"] ?: "application/octet-stream"
-                )
-                path.startsWith("/frame") -> {
-                    val body = readBody(input, contentLength)
-                    FrameStore.base64 = body.trim()
+                ).also { result ->
+                    SecureChannel.audit(
+                        appContext, address, "upload",
+                        "${Protocol.sanitizeFileName(fileName)} " +
+                            "bytes=$contentLength status=${result.first}"
+                    )
+                }
+                "/frame" -> {
+                    FrameStore.base64 =
+                        bodyBytes.toString(Charsets.UTF_8).trim()
                     FrameStore.version++
                     val wasStopped = FrameStore.stopped
                     FrameStore.stopped = false
@@ -305,22 +397,38 @@ class CompanionService private constructor(private val appContext: Context) {
                     }
                     200 to Protocol.okJson()
                 }
-                path.startsWith("/command") -> {
-                    val body = readBody(input, contentLength)
-                    val (code, result) = execute(body)
-                    code to Protocol.withAck(
-                        result, Protocol.parseCommand(body)?.seq
-                    )
+                "/command" -> {
+                    val body = bodyBytes.toString(Charsets.UTF_8)
+                    val command = Protocol.parseCommand(body)
+                    when {
+                        command == null ->
+                            400 to Protocol.errorJson("أمر غير صالح")
+                        command.id.isNullOrBlank() ->
+                            400 to Protocol.errorJson("أمر بلا معرّف")
+                        !HmacAuth.isTimestampFresh(command.ts, now) ->
+                            400 to Protocol.errorJson(
+                                "وقت الأمر خارج النافذة المسموحة"
+                            )
+                        else -> {
+                            val result = commandDedupe.execute(
+                                command.id, now
+                            ) {
+                                val executed = execute(body)
+                                auditSensitive(
+                                    appContext, address, command,
+                                    executed.first
+                                )
+                                executed
+                            }
+                            result.first to Protocol.withAck(
+                                result.second, command.seq
+                            )
+                        }
+                    }
                 }
                 else -> 404 to Protocol.errorJson("غير معروف")
             }
-            val bytes = payload.toByteArray(Charsets.UTF_8)
-            val head = "HTTP/1.1 $status OK\r\nContent-Type: application/json; " +
-                "charset=utf-8\r\nContent-Length: ${bytes.size}\r\n" +
-                "Connection: close\r\n\r\n"
-            s.getOutputStream().apply {
-                write(head.toByteArray(Charsets.UTF_8)); write(bytes); flush()
-            }
+            respond(s, status, payload)
         }
     }
 
@@ -340,10 +448,16 @@ class CompanionService private constructor(private val appContext: Context) {
             if (next >= 10) now + 5 * 60_000L else 0L
     }
 
-    private fun readBody(input: java.io.InputStream, length: Long): String {
-        // Cap command/frame bodies: an unbounded Content-Length must not
-        // OOM the companion (frames are the largest legit body).
-        if (length <= 0 || length > 8L * 1024 * 1024) return ""
+    /**
+     * Raw command/frame body bytes (the HMAC covers exactly these),
+     * or null when the declared length exceeds the cap: an unbounded
+     * Content-Length must not OOM the companion (frames are the
+     * largest legit body).
+     */
+    private fun readBodyBytes(
+        input: java.io.InputStream, length: Long
+    ): ByteArray? {
+        if (length < 0 || length > 8L * 1024 * 1024) return null
         val bytes = ByteArray(length.toInt())
         var read = 0
         while (read < bytes.size) {
@@ -351,7 +465,7 @@ class CompanionService private constructor(private val appContext: Context) {
             if (n < 0) break
             read += n
         }
-        return String(bytes, 0, read, Charsets.UTF_8)
+        return bytes.copyOf(read)
     }
 
     /** Existing received file with this name, if any (Downloads/Mi Remote). */
@@ -688,7 +802,7 @@ class CompanionService private constructor(private val appContext: Context) {
             ) == 1
         }.getOrDefault(false)
         return Protocol.okJson(
-            "\"app\":\"mi-remote-companion\",\"version\":\"1.0.7\"," +
+            "\"app\":\"mi-remote-companion\",\"version\":\"1.0.9\"," +
                 "\"model\":\"${Protocol.escape(
                     android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL
                 )}\"," +
@@ -996,6 +1110,20 @@ class CompanionService private constructor(private val appContext: Context) {
                     }
                     200 to Protocol.okJson("\"files\":[$files]")
                 }
+                "unpair" -> {
+                    // Wipe the pairing secret and the pinned phone
+                    // certificate. The next token() call mints a
+                    // fresh token; re-pairing needs the window.
+                    appContext.getSharedPreferences(
+                        "companion", Context.MODE_PRIVATE
+                    ).edit()
+                        .remove("token")
+                        .remove("paired")
+                        .remove("pair_until")
+                        .apply()
+                    SecureChannel.clearPairingPins(appContext)
+                    200 to Protocol.okJson()
+                }
                 else -> 400 to Protocol.errorJson("أمر غير معروف")
             }
         } catch (e: Exception) {
@@ -1028,28 +1156,75 @@ class CompanionService private constructor(private val appContext: Context) {
             CompanionPrefs.recordError(context, "طلب بدء خدمة المرافق", it)
         }.getOrDefault(false)
 
+        // Shared protocol guards: Wi-Fi and BLE dedupe/replay/rate
+        // state is one, so the same command id executes at most once
+        // across both channels.
+        private val commandDedupe = CommandDedupe()
+        private val replayGuard = ReplayGuard()
+        // Generous: cursor moves / share-screen frames are frequent.
+        private val rateLimiter = RateLimiter(60_000L, 6_000)
+        private val pairRateLimiter = RateLimiter(60_000L, 30)
+
+        /** Audit-log a sensitive command (never its typed content). */
+        internal fun auditSensitive(
+            context: Context, source: String,
+            command: Protocol.Command, status: Int
+        ) {
+            if (command.cmd !in Protocol.SENSITIVE_COMMANDS) return
+            val detail = when (command.cmd) {
+                "launch" -> command.pkg.orEmpty()
+                "type" -> "len=${command.text?.length ?: 0}"
+                "tap", "cursor_tap" -> command.text.orEmpty()
+                "cast_media" -> runCatching {
+                    val uri = java.net.URI(command.text.orEmpty())
+                    uri.host?.let { host -> "${uri.scheme}://$host" } ?: ""
+                }.getOrDefault("")
+                "upload_small" -> command.pkg.orEmpty()
+                else -> ""
+            }
+            SecureChannel.audit(
+                context, source, command.cmd, "$detail status=$status"
+            )
+        }
+
         /**
-         * Bluetooth-channel command: same command set as Wi-Fi, but
-         * the paired token travels inside the JSON and is verified
-         * before anything executes.
+         * Bluetooth-channel command: same command set and guards as
+         * Wi-Fi. Authentication is "sig" = HMAC over (id, cmd, ts)
+         * derived from the pairing token; the token itself is never
+         * accepted on this channel. The command id doubles as the
+         * replay key through the shared dedupe.
          */
         fun executeBleCommand(context: Context, body: String): String {
-            val presented = Regex("\"token\"\\s*:\\s*\"([^\"]*)\"")
-                .find(body)?.groupValues?.get(1).orEmpty()
-            val expected = CompanionPrefs.token(context)
-            val ok = presented.isNotEmpty() &&
-                java.security.MessageDigest.isEqual(
-                    presented.toByteArray(Charsets.UTF_8),
-                    expected.toByteArray(Charsets.UTF_8)
-                )
-            if (!ok) return Protocol.errorJson("رمز إقران غير صحيح")
+            val command = Protocol.parseCommand(body)
+                ?: return Protocol.errorJson("أمر غير صالح")
+            val id = command.id
+            val ts = command.ts
+            val now = System.currentTimeMillis()
+            if (id.isNullOrBlank() ||
+                !HmacAuth.isTimestampFresh(ts, now)
+            ) {
+                return Protocol.errorJson("أمر بلا معرّف أو خارج النافذة")
+            }
+            val expected = HmacAuth.bleSignature(
+                CompanionPrefs.token(context), id, command.cmd, ts!!
+            )
+            if (!HmacAuth.verify(expected, command.sig)) {
+                return Protocol.errorJson("توقيع غير صحيح")
+            }
+            if (!rateLimiter.allow("ble", now)) {
+                return Protocol.errorJson("طلبات كثيرة؛ انتظر قليلاً")
+            }
             val server = instance ?: synchronized(this) {
                 instance ?: CompanionService(
                     context.applicationContext
                 ).also { instance = it }
             }
             server.startServer()
-            return server.execute(body).second
+            return commandDedupe.execute(id, now) {
+                val executed = server.execute(body)
+                auditSensitive(context, "ble", command, executed.first)
+                executed
+            }.second
         }
 
         @Volatile private var micTrack: android.media.AudioTrack? = null

@@ -24,7 +24,9 @@ import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.ScrollView
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.security.MessageDigest
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.hardware.SensorManager
@@ -53,6 +55,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 import kotlin.math.abs
 
@@ -355,6 +358,9 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Companion TLS/pinning state must exist before any companion
+        // traffic (auto-connect below can fire immediately).
+        CompanionClient.init(this)
         sensorManager =
             getSystemService(Context.SENSOR_SERVICE) as SensorManager
         val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
@@ -1563,6 +1569,17 @@ class MainActivity : Activity() {
             bottomMargin = dp(12)
         })
 
+        val unpairButton = makeButton("إبطال الاقتران") {
+            dialog.dismiss()
+            confirmUnpair()
+        }.apply {
+            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
+            setTextColor(Color.rgb(232, 120, 110))
+            includeFontPadding = true
+        }
+        form.addView(unpairButton, LinearLayout.LayoutParams(-1, dp(52)).apply {
+            bottomMargin = dp(12)
+        })
 
         for (button in listOf(connectAllButton, shahidToggle)) {
             button.includeFontPadding = true
@@ -1577,6 +1594,92 @@ class MainActivity : Activity() {
             .setPositiveButton("إغلاق", null)
             .create()
         dialog.show()
+    }
+
+    /**
+     * Revoke pairing: tell the companion (best effort, same routed
+     * command path), then erase every local pairing secret -- token,
+     * addresses and pinned fingerprints -- and stay unpaired until
+     * the user explicitly connects again. Without the revoked flag
+     * the silent auto-discovery would re-pair within seconds.
+     */
+    private fun confirmUnpair() {
+        themedBuilder()
+            .setTitle("إبطال الاقتران")
+            .setMessage(
+                "سيُلغى اقتران هذا الجوال بالشاشة: يُرسل أمر الإبطال " +
+                    "إلى المرافق إن أمكن، وتُمسح بيانات الاقتران " +
+                    "المحلية (الرمز والعنوان والبصمات المثبتة). " +
+                    "لن يعيد التطبيق الاقتران تلقائياً؛ ستحتاج إلى " +
+                    "«اتصال واحد» من جديد عند رغبتك. متابعة؟"
+            )
+            .setPositiveButton("إبطال الاقتران") { _, _ -> unpairNow() }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    private fun unpairNow() {
+        activityScope.launch {
+            var companionAcked = false
+            if (companionTarget() != null) {
+                show("جارٍ إبطال الاقتران…")
+                val result = withTimeoutOrNull(6_000) {
+                    companionCommandSuspend(
+                        CompanionClient.buildCommand("unpair")
+                    )
+                }
+                companionAcked = result?.first == true
+            }
+            clearPairingData()
+            show(
+                if (companionAcked) {
+                    "أُبطل الاقتران على الشاشة والجوال ✅"
+                } else {
+                    "أُبطل الاقتران على الجوال ومُسحت بياناته ✅ " +
+                        "لم يؤكد المرافق الاستلام؛ إن بقي مقترناً " +
+                        "على الشاشة فسيُرفض رمزه القديم من هذا الجوال"
+                }
+            )
+        }
+    }
+
+    /** Erases local pairing secrets and blocks silent re-pairing. */
+    private fun clearPairingData() {
+        val prefs = getSharedPreferences(
+            "xiaomi_air_remote", Context.MODE_PRIVATE
+        )
+        val editor = prefs.edit()
+        for (key in listOf(
+            "companion_token", "companion_host",
+            "wifi_host", "wifi_adb_paired",
+            "atv_voice_paired", "atv_voice_host",
+            "atv_voice_cert_sha256",
+            "companion_signing_sha256", "companion_apk_sha256"
+        )) {
+            editor.remove(key)
+        }
+        // Any pinned fingerprint a channel stored under its own key.
+        for (key in prefs.all.keys) {
+            if (key.contains("fingerprint") ||
+                key.contains("cert_sha256") ||
+                key.startsWith("companion_tls")
+            ) {
+                editor.remove(key)
+            }
+        }
+        editor.putBoolean("pairing_revoked", true).apply()
+        runCatching { CompanionClient.clearPairing() }
+        companionConnected = false
+        userDisconnected = true
+        linkStateText = "المرافق: أُبطل الاقتران"
+        renderConnectionState()
+    }
+
+    /** Explicit user connect/install re-allows pairing after revoke. */
+    private fun allowPairingAgain() {
+        getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
+            .edit().remove("pairing_revoked").apply()
+        userDisconnected = false
     }
 
     private fun applyShahidModeUi() {
@@ -4441,6 +4544,13 @@ class MainActivity : Activity() {
         val prefs = getSharedPreferences(
             "xiaomi_air_remote", Context.MODE_PRIVATE
         )
+        // After «إبطال الاقتران» discovery must not silently
+        // re-pair or re-save the address; only an explicit connect
+        // (allowPairingAgain) lifts this.
+        if (prefs.getBoolean("pairing_revoked", false)) {
+            onDone(false)
+            return
+        }
         val hasToken = (prefs.getString("companion_token", null)
             ?.length ?: 0) >= 32
         activityScope.launch {
@@ -4600,7 +4710,8 @@ class MainActivity : Activity() {
                     val mime = contentResolver.getType(uri)
                         ?: "application/octet-stream"
                     val response = if (
-                        size <= 256 * 1024 &&
+                        CommandRouter.fileRoute(size).primary ==
+                        CommandRouter.Channel.BLE &&
                         BleCompanionClient.isConnected
                     ) {
                         // Small file: Bluetooth data channel.
@@ -5088,6 +5199,13 @@ class MainActivity : Activity() {
     @Volatile private var cameraStreaming = false
     @Volatile private var micStreaming = false
 
+    /**
+     * After a BLE mic write failure the channel counts as unstable
+     * for a minute, so the next voice session starts on Wi-Fi
+     * instead of failing again mid-sentence.
+     */
+    @Volatile private var bleMicUnstableUntilMs = 0L
+
     private fun localIpAddress(): String? = runCatching {
         java.net.NetworkInterface.getNetworkInterfaces().toList()
             .flatMap { it.inetAddresses.toList() }
@@ -5504,7 +5622,20 @@ class MainActivity : Activity() {
                     android.media.AudioFormat.ENCODING_PCM_16BIT,
                     maxOf(minBuffer, 16_384)
                 )
-                if (BleCompanionClient.isConnected) {
+                // Voice channel is chosen once, before any audio is
+                // sent: BLE only when connected and stable, else
+                // Wi-Fi automatically. Never switch mid-stream --
+                // replaying over Wi-Fi what BLE already played would
+                // execute the same audio twice. A BLE write failure
+                // ends this session and marks BLE unstable, so the
+                // next session starts on Wi-Fi.
+                val voiceChannel = CommandRouter.voiceChannel(
+                    bleReady = BleCompanionClient.isConnected,
+                    bleStable = BleCompanionClient.bleAudioStable &&
+                        System.currentTimeMillis() >=
+                        bleMicUnstableUntilMs
+                )
+                if (voiceChannel == CommandRouter.Channel.BLE) {
                     recorder.startRecording()
                     val buffer = ByteArray(2048)
                     while (micStreaming) {
@@ -5513,29 +5644,31 @@ class MainActivity : Activity() {
                             if (!BleCompanionClient.sendMicChunk(
                                     buffer.copyOf(n)
                                 )
-                            ) break
+                            ) {
+                                bleMicUnstableUntilMs =
+                                    System.currentTimeMillis() + 60_000
+                                if (micStreaming) {
+                                    runOnUiThread {
+                                        show(
+                                            "انقطع صوت البلوتوث؛ " +
+                                                "المحاولة التالية " +
+                                                "ستكون عبر الوايفاي " +
+                                                "تلقائياً"
+                                        )
+                                    }
+                                }
+                                break
+                            }
                         } else if (n < 0) {
                             break
                         }
                     }
                     return@thread
                 }
-                java.net.Socket().use { socket ->
-                    socket.connect(
-                        java.net.InetSocketAddress(
-                            target.first, CompanionClient.PORT
-                        ),
-                        5000
-                    )
+                CompanionClient.openMicStream(
+                    target.first, target.second
+                ).use { socket ->
                     val out = socket.getOutputStream()
-                    val head = "POST /mic HTTP/1.1\r\n" +
-                        "Host: ${target.first}:" +
-                        "${CompanionClient.PORT}\r\n" +
-                        "X-Token: ${target.second}\r\n" +
-                        "Content-Type: audio/L16;rate=16000\r\n" +
-                        "Connection: close\r\n\r\n"
-                    out.write(head.toByteArray(Charsets.UTF_8))
-                    out.flush()
                     recorder.startRecording()
                     val buffer = ByteArray(4096)
                     while (micStreaming) {
@@ -5861,42 +5994,109 @@ class MainActivity : Activity() {
         show("أُوقفت مشاركة الشاشة")
     }
 
+    /**
+     * One owner per command (see [CommandRouter]): BLE carries
+     * typing, favorites, real volume, tap/scroll, small files, media
+     * casting, TV state and maintenance; Wi-Fi alone carries
+     * sharing/mirror/camera, large files and screenshots. The
+     * fallback channel takes over only when the primary was not
+     * ready, failed before execution, or produced no ACK -- and then
+     * only with the identical body, so the same seq/command id is
+     * reused and the companion deduplicates instead of executing
+     * twice. A definitive companion answer (ok or error) is final.
+     */
     private suspend fun companionCommandSuspend(
         body: String
     ): Pair<Boolean, String> {
         val target = companionTarget()
             ?: return false to "المرافق غير مضبوط"
-        // Bluetooth data channel is primary for typing, favorites,
-        // volume, tap/scroll, media casting, TV state/maintenance
-        // and small files. Wi-Fi assists with sharing/mirror/camera
-        // and large files, and carries commands when BLE is down.
-        val cmd = Regex("\"cmd\"\\s*:\\s*\"([a-z_]+)\"")
-            .find(body)?.groupValues?.get(1).orEmpty()
-        val wifiOnly = cmd in setOf(
-            "screenshot", "frame_stop", "file_list"
+        val route = CommandRouter.route(
+            CommandRouter.commandName(body)
         )
-        if (!wifiOnly && BleCompanionClient.isConnected) {
-            val bleResponse = withContext(Dispatchers.IO) {
-                BleCompanionClient.command(body, target.second)
+        // The retry below reuses this exact body, hence the same seq.
+        val sameCommandId = CompanionClient.seqOf(body) != null
+        var channel: CommandRouter.Channel? = route.primary
+        var lastError = "تعذر الاتصال بالمرافق"
+        while (channel != null) {
+            val attempted = channel
+            val outcome: CommandRouter.Outcome
+            when (attempted) {
+                CommandRouter.Channel.BLE -> {
+                    if (!BleCompanionClient.isConnected) {
+                        if (hasBluetoothPermissions()) {
+                            BleCompanionClient.ensureConnected(this)
+                        }
+                        outcome = CommandRouter.Outcome.NOT_READY
+                        lastError = "قناة البلوتوث غير جاهزة"
+                    } else {
+                        val bleResponse = withContext(Dispatchers.IO) {
+                            BleCompanionClient.command(body, target.second)
+                        }
+                        if (bleResponse == null) {
+                            // Write failure or missing ACK: the command
+                            // may already have run, so fallback needs
+                            // the same command id (checked below).
+                            outcome = CommandRouter.Outcome.NO_ACK
+                            lastError = "لم يصل تأكيد المرافق عبر البلوتوث"
+                        } else if (
+                            sameCommandId &&
+                            CompanionClient.ackOf(bleResponse) !=
+                            CompanionClient.seqOf(body)
+                        ) {
+                            outcome = CommandRouter.Outcome.NO_ACK
+                            lastError = "لم يصل تأكيد المرافق عبر البلوتوث"
+                        } else {
+                            return CompanionClient.isOk(bleResponse) to
+                                (CompanionClient.errorOf(bleResponse)
+                                    ?: bleResponse)
+                        }
+                    }
+                }
+                CommandRouter.Channel.WIFI -> {
+                    try {
+                        val response = withContext(Dispatchers.IO) {
+                            CompanionClient.commandWithRetry(
+                                target.first, target.second, body
+                            )
+                        }
+                        if (
+                            sameCommandId &&
+                            CompanionClient.isOk(response) &&
+                            CompanionClient.ackOf(response) !=
+                            CompanionClient.seqOf(body)
+                        ) {
+                            outcome = CommandRouter.Outcome.NO_ACK
+                            lastError = "لم يصل تأكيد المرافق عبر الوايفاي"
+                        } else {
+                            return CompanionClient.isOk(response) to
+                                (CompanionClient.errorOf(response)
+                                    ?: response)
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        // Connect failure and missing ACK look alike
+                        // here; treat as NO_ACK so a fallback retry
+                        // requires the same command id.
+                        outcome = CommandRouter.Outcome.NO_ACK
+                        lastError = error.message
+                            ?: "تعذر الاتصال بالمرافق"
+                    }
+                }
+                CommandRouter.Channel.HID -> {
+                    // HID-owned functions are sent as HID reports by
+                    // their callers, never as companion commands; if
+                    // one arrives here, only its companion fallback
+                    // may carry it.
+                    outcome = CommandRouter.Outcome.NOT_READY
+                    lastError = "قناة البلوتوث الأساسية غير متاحة"
+                }
             }
-            if (bleResponse != null) {
-                return CompanionClient.isOk(bleResponse) to
-                    (CompanionClient.errorOf(bleResponse) ?: bleResponse)
-            }
-        } else if (!wifiOnly && hasBluetoothPermissions()) {
-            BleCompanionClient.ensureConnected(this)
+            channel = CommandRouter.nextChannel(
+                route, attempted, outcome, sameCommandId
+            )
         }
-        return try {
-            val response = withContext(Dispatchers.IO) {
-                CompanionClient.commandWithRetry(target.first, target.second, body)
-            }
-            CompanionClient.isOk(response) to
-                (CompanionClient.errorOf(response) ?: response)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            false to (error.message ?: "تعذر الاتصال بالمرافق")
-        }
+        return false to lastError
     }
 
     private suspend fun adbShellSuspend(command: String): String {
@@ -6707,6 +6907,128 @@ class MainActivity : Activity() {
         return false
     }
 
+    /**
+     * Copies the embedded companion APK to a temp file and verifies
+     * it *before anything is sent to the TV*: SHA-256 of the file,
+     * the expected package name, and the signing certificate(s) via
+     * GET_SIGNING_CERTIFICATES. The signature must match this app's
+     * own signing certificate or the fingerprint pinned on first
+     * verified install; a different signature is rejected outright.
+     * The APK hash itself legitimately changes on every update, so
+     * it is recorded (not pinned) once the signature passes.
+     * Throws IllegalStateException with a clear Arabic message.
+     */
+    private suspend fun verifiedCompanionApkFile(): File =
+        withContext(Dispatchers.IO) {
+            val dir = File(cacheDir, "companion_verify")
+                .apply { mkdirs() }
+            val file = File(dir, "companion.apk")
+            fun reject(message: String): Nothing {
+                file.delete()
+                throw IllegalStateException(message)
+            }
+            val digest = MessageDigest.getInstance("SHA-256")
+            assets.open("companion.apk").use { input ->
+                FileOutputStream(file).use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        digest.update(buffer, 0, read)
+                        output.write(buffer, 0, read)
+                    }
+                    output.fd.sync()
+                }
+            }
+            if (file.length() <= 0L) {
+                reject(
+                    "رُفض تثبيت المرافق: ملف المرافق المضمّن فارغ أو " +
+                        "تالف، ولم يُرسل أي شيء إلى الشاشة."
+                )
+            }
+            val apkSha256 = digest.digest()
+                .joinToString("") { "%02x".format(it) }
+            val archive = packageManager.getPackageArchiveInfo(
+                file.absolutePath,
+                PackageManager.GET_SIGNING_CERTIFICATES
+            ) ?: reject(
+                "رُفض تثبيت المرافق: تعذر قراءة ملف المرافق أو " +
+                    "التحقق من توقيعه، ولم يُرسل أي شيء إلى الشاشة."
+            )
+            if (archive.packageName !=
+                TvAppsManager.COMPANION_PACKAGE
+            ) {
+                reject(
+                    "رُفض تثبيت المرافق: الملف المضمّن ليس تطبيق " +
+                        "المرافق المتوقع، ولم يُرسل أي شيء إلى الشاشة."
+                )
+            }
+            val companionCerts =
+                signingFingerprints(archive.signingInfo)
+            if (companionCerts.isEmpty()) {
+                reject(
+                    "رُفض تثبيت المرافق: ملف المرافق بلا توقيع " +
+                        "قابل للتحقق، ولم يُرسل أي شيء إلى الشاشة."
+                )
+            }
+            val currentCerts = runCatching {
+                packageManager.getPackageInfo(
+                    packageName,
+                    PackageManager.GET_SIGNING_CERTIFICATES
+                ).signingInfo
+            }.getOrNull()?.let { signingFingerprints(it) }
+                ?: emptySet()
+            val prefs = getSharedPreferences(
+                "xiaomi_air_remote", Context.MODE_PRIVATE
+            )
+            val pinned = prefs.getString(
+                "companion_signing_sha256", null
+            )?.split(",")?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }?.toSet().orEmpty()
+            val trusted = when {
+                // Same signer as this app: always trusted, and the
+                // pin follows it (covers a deliberate key change
+                // shipped together with a new app build).
+                companionCerts.intersect(currentCerts)
+                    .isNotEmpty() -> true
+                // A fingerprint was pinned before: exact match only.
+                pinned.isNotEmpty() -> companionCerts == pinned
+                // First verified install: pin this fingerprint.
+                else -> true
+            }
+            if (!trusted) {
+                reject(
+                    "رُفض تثبيت المرافق: توقيع ملف المرافق مختلف " +
+                        "عن التوقيع الموثوق لهذا التطبيق، ولم يُرسل " +
+                        "أي شيء إلى الشاشة. حدّث التطبيق من مصدره " +
+                        "الأصلي ثم أعد المحاولة."
+                )
+            }
+            prefs.edit()
+                .putString(
+                    "companion_signing_sha256",
+                    companionCerts.sorted().joinToString(",")
+                )
+                .putString("companion_apk_sha256", apkSha256)
+                .apply()
+            file
+        }
+
+    /** SHA-256 fingerprints of every signer in [info]. */
+    private fun signingFingerprints(
+        info: android.content.pm.SigningInfo?
+    ): Set<String> {
+        if (info == null) return emptySet()
+        val signers = info.apkContentsSigners?.toList()
+            .orEmpty()
+            .ifEmpty { info.signingCertificateHistory?.toList().orEmpty() }
+        return signers.map { cert ->
+            MessageDigest.getInstance("SHA-256")
+                .digest(cert.toByteArray())
+                .joinToString("") { "%02x".format(it) }
+        }.toSet()
+    }
+
     /** One-tap companion install: embedded APK -> ADB push -> pm install. */
     private fun installCompanionFromPhone(
         onSuccess: (() -> Unit)? = null,
@@ -6717,13 +7039,21 @@ class MainActivity : Activity() {
             if (onError != null) onError(message) else show(message)
             return
         }
+        // Explicit install/update is a deliberate pairing action.
+        allowPairingAgain()
         if (onSuccess == null) show("جارٍ تثبيت المرافق على الشاشة…")
         activityScope.launch {
             try {
-                val apk = withContext(Dispatchers.IO) {
-                    assets.open("companion.apk")
+                // Verified (hash + signature) before any byte is
+                // sent to the TV; a bad signature aborts here.
+                val apkFile = verifiedCompanionApkFile()
+                try {
+                    TvAppsManager(this@MainActivity).installCompanion(
+                        host, FileInputStream(apkFile)
+                    )
+                } finally {
+                    apkFile.delete()
                 }
-                TvAppsManager(this@MainActivity).installCompanion(host, apk)
                 autoConfigureCompanion(host)
                 if (onSuccess != null) {
                     onSuccess()
@@ -7327,7 +7657,8 @@ class MainActivity : Activity() {
     private fun connectEverything() {
         // Wi-Fi + companion first, like Google Home; Bluetooth mouse
         // connects alongside for the touchpad/air mouse only.
-        userDisconnected = false
+        // Explicit connect is the one action that lifts a revoke.
+        allowPairingAgain()
         hidConnectRequested = true
         if (!hidConnected()) {
             hidConnecting = true
@@ -7362,6 +7693,11 @@ class MainActivity : Activity() {
 
     /** Install/configure/verify the companion hub automatically via ADB. */
     private fun ensureCompanionReady(silent: Boolean = false) {
+        // Automatic setup must never undo «إبطال الاقتران».
+        if (getSharedPreferences(
+                "xiaomi_air_remote", Context.MODE_PRIVATE
+            ).getBoolean("pairing_revoked", false)
+        ) return
         val host = adbHost() ?: return
         activityScope.launch {
             try {
@@ -7371,10 +7707,17 @@ class MainActivity : Activity() {
                 if (state == TvAppsManager.CompanionState.NOT_INSTALLED ||
                     state == TvAppsManager.CompanionState.UNKNOWN
                 ) {
-                    val apk = withContext(Dispatchers.IO) {
-                        assets.open("companion.apk")
+                    // Same pre-send hash/signature verification as
+                    // the manual install button.
+                    val apkFile = verifiedCompanionApkFile()
+                    try {
+                        TvAppsManager(this@MainActivity)
+                            .installCompanion(
+                                host, FileInputStream(apkFile)
+                            )
+                    } finally {
+                        apkFile.delete()
                     }
-                    TvAppsManager(this@MainActivity).installCompanion(host, apk)
                 }
                 if (!autoConfigureCompanion(host)) {
                     throw IllegalStateException("لم يرد المرافق بعد التثبيت")

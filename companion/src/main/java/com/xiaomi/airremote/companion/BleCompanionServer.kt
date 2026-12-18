@@ -27,9 +27,12 @@ import kotlin.concurrent.thread
  *
  * Wire format: JSON command bytes chunked over the command
  * characteristic, terminated by a single 0x00 byte; the JSON response
- * returns the same way over notifications. Mic PCM streams over its
- * own write characteristic. Every command must carry the paired
- * companion token, exactly like the Wi-Fi channel.
+ * returns the same way over notifications. Commands are HMAC-signed
+ * ("sig", verified in CompanionService.executeBleCommand); the
+ * pairing token itself never travels over BLE. Mic voice streams
+ * over its own write characteristic as sequenced IMA-ADPCM packets
+ * (see BleAudioCodec), decoded and reordered here before playback;
+ * legacy raw-PCM writes are still accepted for older phone builds.
  */
 @android.annotation.SuppressLint("MissingPermission")
 object BleCompanionServer {
@@ -49,6 +52,15 @@ object BleCompanionServer {
     private var responseChar: BluetoothGattCharacteristic? = null
     private val buffers = mutableMapOf<String, ByteArrayOutputStream>()
     private val mtus = mutableMapOf<String, Int>()
+    private val micBuffers = mutableMapOf<String, MicReorderBuffer>()
+
+    /** ADPCM mic packets declared lost after reordering, all phones. */
+    @Volatile var micLostPackets: Long = 0
+        private set
+
+    /** ADPCM mic packets dropped as late/duplicate, all phones. */
+    @Volatile var micLatePackets: Long = 0
+        private set
 
     fun start(context: Context) {
         if (started) return
@@ -114,6 +126,7 @@ object BleCompanionServer {
                 if (newState != BluetoothGatt.STATE_CONNECTED) {
                     buffers.remove(device.address)
                     mtus.remove(device.address)
+                    micBuffers.remove(device.address)?.reset()
                     CompanionService.stopMicStream()
                 }
             }
@@ -151,7 +164,7 @@ object BleCompanionServer {
                     )
                 }
                 when (characteristic.uuid) {
-                    MIC_UUID -> CompanionService.playMicChunk(value)
+                    MIC_UUID -> onMicWrite(device.address, value)
                     COMMAND_UUID -> {
                         val buffer = buffers.getOrPut(device.address) {
                             ByteArrayOutputStream()
@@ -207,6 +220,30 @@ object BleCompanionServer {
                 }
             }
         )
+    }
+
+    /**
+     * One mic write: ADPCM packets are decoded and reordered
+     * (late frames dropped, gaps counted as lost) before playback;
+     * anything without the ADPCM magic is legacy raw PCM from an
+     * older phone build and plays as-is.
+     */
+    private fun onMicWrite(address: String, value: ByteArray) {
+        if (!BleAudioCodec.isAdpcmPacket(value)) {
+            CompanionService.playMicChunk(value)
+            return
+        }
+        val buffer = synchronized(micBuffers) {
+            micBuffers.getOrPut(address) { MicReorderBuffer() }
+        }
+        val lostBefore = buffer.lostPackets
+        val lateBefore = buffer.latePackets
+        val ready = buffer.offer(value)
+        micLostPackets += buffer.lostPackets - lostBefore
+        micLatePackets += buffer.latePackets - lateBefore
+        for (pcm in ready) {
+            CompanionService.playMicChunk(pcm)
+        }
     }
 
     private fun notifyResponse(device: BluetoothDevice, reply: String) {
