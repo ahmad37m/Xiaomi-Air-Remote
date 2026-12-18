@@ -9,8 +9,7 @@ plugins {
 // uninstall (and losing pairing/data) for each test version. The
 // keystore is stored base64-encoded so it can live in the repo as
 // text; it is a personal sideload key, not a store key.
-val fixedKeystore = layout.buildDirectory.file("fixed-signing.p12").get().asFile
-fixedKeystore.parentFile.mkdirs()
+val fixedKeystore = file("fixed-signing.p12")
 fixedKeystore.writeBytes(
     java.util.Base64.getMimeDecoder().decode(
         rootProject.file("keystore/mi-remote.p12.b64").readText()
@@ -30,12 +29,17 @@ android {
     // Same fixed key as the phone app (see app/build.gradle.kts):
     // updates install over the previous companion without uninstall.
     signingConfigs {
+        getByName("debug") {
+            storeFile = fixedKeystore
+            storePassword = "mi-remote-fixed-signing"
+            keyAlias = "mi-remote"
+            keyPassword = "mi-remote-fixed-signing"
+        }
         create("fixed") {
             storeFile = fixedKeystore
             storePassword = "mi-remote-fixed-signing"
             keyAlias = "mi-remote"
             keyPassword = "mi-remote-fixed-signing"
-            storeType = "PKCS12"
         }
     }
     buildTypes {
