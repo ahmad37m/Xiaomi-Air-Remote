@@ -24,6 +24,7 @@ import java.util.concurrent.TimeUnit
  * media casting, TV state and maintenance. Wi-Fi assists with
  * screen sharing/mirror, camera and large files. Both together.
  */
+@android.annotation.SuppressLint("MissingPermission")
 object BleCompanionClient {
     private val SERVICE_UUID: UUID =
         UUID.fromString("6d697265-6d6f-7465-0001-000000000001")
