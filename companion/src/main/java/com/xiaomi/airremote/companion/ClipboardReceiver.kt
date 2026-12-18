@@ -14,11 +14,31 @@ import android.util.Base64
  * KEYCODE_PASTE. The result code/data confirm success to the phone
  * instead of failing silently. Text travels base64-encoded so Arabic,
  * spaces and quotes survive the shell.
+ *
+ * Exported only behind android.permission.DUMP (see manifest): the
+ * ADB shell holds it, ordinary apps cannot obtain it, so no other
+ * app on the TV can overwrite the clipboard through this receiver.
+ * exported=false would also block the shell and break Arabic
+ * typing over ADB, which is the receiver's only caller.
  */
 class ClipboardReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action !=
+            "com.xiaomi.airremote.companion.SET_CLIPBOARD"
+        ) {
+            resultCode = 0
+            resultData = "bad-action"
+            return
+        }
         val encoded = intent.getStringExtra("text_b64")
+        // Cap the payload (~75k chars of text): typing needs far
+        // less, and an oversized extra must not wedge the receiver.
+        if (encoded != null && encoded.length > 100_000) {
+            resultCode = 0
+            resultData = "too-large"
+            return
+        }
         val text = try {
             if (encoded.isNullOrEmpty()) null
             else String(Base64.decode(encoded, Base64.DEFAULT), Charsets.UTF_8)

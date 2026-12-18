@@ -104,19 +104,49 @@ object CompanionClient {
         return AdbCommands.VolumeLevel(index, max)
     }
 
+    /** Outcome of one companion pairing attempt. */
+    sealed interface AutoPairResult {
+        /** Paired; [token] is the strong pairing token to store. */
+        data class Paired(val token: String) : AutoPairResult
+
+        /**
+         * The companion requires the short confirmation code shown
+         * on the TV screen. Ask the user for it and retry with
+         * [autoPair] passing the code; never prompt before this.
+         */
+        data object NeedsCode : AutoPairResult
+
+        /** Pairing window closed, wrong code, or unreachable. */
+        data object Failed : AutoPairResult
+    }
+
     /**
      * Automatic pairing after manual install: while the companion
      * app is open on the TV its pairing window returns the strong
      * token to the phone app, inside mutual TLS, and both sides pin
-     * each other's certificate fingerprint. No code entry, no ADB.
-     * Blocking; call from IO. Returns null when the window is closed.
+     * each other's certificate fingerprint. No ADB. Blocking; call
+     * from IO.
+     *
+     * Assumed companion interface (to be matched on the companion
+     * side): plain `GET /pair` pairs directly while the window is
+     * open. If the companion instead requires the confirmation code
+     * displayed on the TV, it answers with a JSON body such as
+     * {"ok":false,"error":"code_required"} (also accepted:
+     * "needs_code" / "pairing_code_required", or a boolean
+     * "code_required":true field), and the phone retries once as
+     * `GET /pair?code=XXXXXX` with the code the user typed. A wrong
+     * code is answered the same way, so the caller may re-prompt.
      */
-    fun autoPair(host: String): String? {
+    fun autoPair(host: String, code: String? = null): AutoPairResult {
+        val path = if (code.isNullOrBlank()) "/pair"
+            else "/pair?code=" + java.net.URLEncoder.encode(
+                code.trim(), "UTF-8"
+            )
         val response = runCatching {
             SecureChannel.connect(host, PORT, 3000, pairing = true)
                 .use { socket ->
                     socket.soTimeout = 5000
-                    val head = "GET /pair HTTP/1.1\r\n" +
+                    val head = "GET $path HTTP/1.1\r\n" +
                         "Host: $host:$PORT\r\nConnection: close\r\n\r\n"
                     socket.getOutputStream().apply {
                         write(head.toByteArray(Charsets.UTF_8)); flush()
@@ -124,11 +154,26 @@ object CompanionClient {
                     socket.getInputStream().readBytes()
                         .toString(Charsets.UTF_8)
                 }
-        }.getOrNull() ?: return null
+        }.getOrNull() ?: return AutoPairResult.Failed
         val body = response.substringAfter("\r\n\r\n", response)
         val token = stringField(body, "token")?.takeIf { it.length >= 32 }
-        if (token != null) SecureChannel.confirmPairingPin()
-        return token
+        if (token != null) {
+            SecureChannel.confirmPairingPin()
+            return AutoPairResult.Paired(token)
+        }
+        val error = errorOf(body)?.lowercase().orEmpty()
+        // Only an explicit marker prompts for a code: a bare
+        // 401/403 also means "pairing window closed" today, and
+        // must never make the user type a code that cannot work.
+        val codeRequired = boolField(body, "code_required") ||
+            boolField(body, "needs_code") ||
+            (error.contains("code") && (
+                error.contains("required") || error.contains("needs") ||
+                    error.contains("wrong") ||
+                    error.contains("invalid")
+                ))
+        return if (codeRequired) AutoPairResult.NeedsCode
+            else AutoPairResult.Failed
     }
 
     fun command(host: String, token: String, body: String): String =

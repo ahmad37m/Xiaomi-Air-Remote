@@ -32,6 +32,10 @@ class CompanionService private constructor(private val appContext: Context) {
 
     @Volatile private var running = false
     private var serverSocket: ServerSocket? = null
+    // Bounded pool for accepted connections: no thread per socket,
+    // and a flood queues/rejects instead of exhausting the TV.
+    @Volatile private var connectionExecutor:
+        java.util.concurrent.ThreadPoolExecutor? = null
     private var nsdManager: android.net.nsd.NsdManager? = null
     private var nsdListener: android.net.nsd.NsdManager.RegistrationListener? =
         null
@@ -43,6 +47,21 @@ class CompanionService private constructor(private val appContext: Context) {
             running = true
         }
         state = "جارٍ بدء خادم المرافق…"
+        if (connectionExecutor == null ||
+            connectionExecutor?.isShutdown == true
+        ) {
+            connectionExecutor =
+                java.util.concurrent.ThreadPoolExecutor(
+                    4, 8, 60L, java.util.concurrent.TimeUnit.SECONDS,
+                    java.util.concurrent.ArrayBlockingQueue(32),
+                    { runnable ->
+                        Thread(runnable, "companion-conn").apply {
+                            isDaemon = true
+                        }
+                    },
+                    java.util.concurrent.ThreadPoolExecutor.AbortPolicy()
+                )
+        }
         runCatching { advertiseOnLocalNetwork() }
             .onFailure {
                 CompanionPrefs.recordError(appContext, "إعلان المرافق على الشبكة", it)
@@ -55,10 +74,16 @@ class CompanionService private constructor(private val appContext: Context) {
     fun stopServer() {
         running = false
         runCatching { serverSocket?.close() }
+        serverSocket = null
         runCatching {
             nsdListener?.let { nsdManager?.unregisterService(it) }
         }
         nsdListener = null
+        // BLE channel too: close the GATT server, stop advertising
+        // and drop authenticated mic sessions, not just Wi-Fi.
+        runCatching { BleCompanionServer.stop() }
+        connectionExecutor?.shutdownNow()
+        connectionExecutor = null
         state = "خدمة المرافق متوقفة"
     }
 
@@ -181,13 +206,27 @@ class CompanionService private constructor(private val appContext: Context) {
                     while (running) {
                         val client = runCatching { server.accept() }.getOrNull()
                             ?: break
-                        thread(isDaemon = true) {
-                            runCatching { handle(client) }
-                                .onFailure {
-                                    CompanionPrefs.recordError(
-                                        appContext, "معالجة أمر من الريموت", it,
-                                    )
+                        val executor = connectionExecutor
+                        try {
+                            if (executor == null) {
+                                runCatching { client.close() }
+                            } else {
+                                executor.execute {
+                                    runCatching { handle(client) }
+                                        .onFailure {
+                                            CompanionPrefs.recordError(
+                                                appContext,
+                                                "معالجة أمر من الريموت", it,
+                                            )
+                                        }
                                 }
+                            }
+                        } catch (
+                            _: java.util.concurrent.RejectedExecutionException
+                        ) {
+                            // Pool + queue full: refuse the extra
+                            // connection instead of spawning a thread.
+                            runCatching { client.close() }
                         }
                     }
                 }
@@ -256,8 +295,18 @@ class CompanionService private constructor(private val appContext: Context) {
                     line.substring(i + 1).trim()
             }.toMap()
             val contentLength = headers["content-length"]?.toLongOrNull() ?: 0L
-            val path = requestLine.split(' ').getOrNull(1).orEmpty()
-                .substringBefore('?')
+            val target = requestLine.split(' ').getOrNull(1).orEmpty()
+            val path = target.substringBefore('?')
+            val query = target.substringAfter('?', "")
+                .split('&').mapNotNull { pair ->
+                    val i = pair.indexOf('=')
+                    if (i <= 0) null
+                    else pair.substring(0, i) to runCatching {
+                        java.net.URLDecoder.decode(
+                            pair.substring(i + 1), "UTF-8"
+                        )
+                    }.getOrDefault("")
+                }.toMap()
             val now = System.currentTimeMillis()
             if (!rateLimiter.allow(address, now)) {
                 respond(s, 429, Protocol.errorJson("طلبات كثيرة؛ انتظر قليلاً"))
@@ -265,28 +314,93 @@ class CompanionService private constructor(private val appContext: Context) {
             }
             if (path == "/pair") {
                 // The only place the token is ever sent: inside TLS,
-                // only while the pairing window is open. The phone
-                // certificate fingerprint is pinned at this moment.
-                if (peerFingerprint != null &&
-                    CompanionPrefs.pairingWindowOpen(appContext) &&
-                    pairRateLimiter.allow(address, now) &&
-                    !authLockedOut(address)
+                // only while the pairing window is open AND the
+                // caller presents the short confirmation code shown
+                // on the TV screen (typed on the phone), so the
+                // first LAN device to reach /pair cannot take over
+                // pairing. Code via ?code=XXXXXX or X-Pair-Code
+                // header. The phone certificate fingerprint is
+                // pinned at this moment.
+                if (peerFingerprint == null ||
+                    !CompanionPrefs.pairingWindowOpen(appContext) ||
+                    !pairRateLimiter.allow(address, now) ||
+                    authLockedOut(address)
                 ) {
-                    SecureChannel.pinClient(appContext, peerFingerprint)
-                    CompanionPrefs.markPaired(appContext)
-                    SecureChannel.audit(appContext, address, "pair", "")
-                    respond(
-                        s, 200,
-                        "{\"ok\":true,\"token\":\"" +
-                            CompanionPrefs.token(appContext) + "\"}"
-                    )
-                } else {
                     recordAuthFailure(address)
                     respond(
                         s, 403, Protocol.errorJson(
-                            "افتح تطبيق المرافق على الشاشة أولاً للإقران التلقائي"
+                            "افتح تطبيق المرافق على الشاشة أولاً للإقران"
                         )
                     )
+                    return
+                }
+                val presentedCode = query["code"]
+                    ?: headers["x-pair-code"]
+                when (CompanionPrefs.verifyPairCode(
+                    appContext, presentedCode
+                )) {
+                    CompanionPrefs.PairCodeResult.OK -> {
+                        SecureChannel.pinClient(
+                            appContext, peerFingerprint
+                        )
+                        CompanionPrefs.markPaired(appContext)
+                        SecureChannel.audit(
+                            appContext, address, "pair", ""
+                        )
+                        respond(
+                            s, 200,
+                            "{\"ok\":true,\"token\":\"" +
+                                CompanionPrefs.token(appContext) + "\"}"
+                        )
+                    }
+                    CompanionPrefs.PairCodeResult.REQUIRED ->
+                        // No code yet: tell the phone to ask the user
+                        // for the code on the TV. Not an auth failure
+                        // and burns no attempt.
+                        respond(
+                            s, 403,
+                            "{\"ok\":false,\"error\":\"code_required\"," +
+                                "\"code_required\":true,\"message\":\"" +
+                                Protocol.escape(
+                                    "أدخل رمز الاقتران الظاهر على الشاشة"
+                                ) + "\"}"
+                        )
+                    CompanionPrefs.PairCodeResult.WRONG -> {
+                        recordAuthFailure(address)
+                        SecureChannel.audit(
+                            appContext, address, "pair_wrong_code", ""
+                        )
+                        respond(
+                            s, 403,
+                            "{\"ok\":false,\"error\":\"wrong_code\"," +
+                                "\"code_required\":true," +
+                                "\"attemptsRemaining\":" +
+                                CompanionPrefs.pairAttemptsRemaining(
+                                    appContext
+                                ) + ",\"message\":\"" +
+                                Protocol.escape(
+                                    "رمز الاقتران غير صحيح؛ " +
+                                        "تحقق من الرمز على الشاشة"
+                                ) + "\"}"
+                        )
+                    }
+                    CompanionPrefs.PairCodeResult.LOCKED,
+                    CompanionPrefs.PairCodeResult.CLOSED -> {
+                        recordAuthFailure(address)
+                        SecureChannel.audit(
+                            appContext, address, "pair_locked", ""
+                        )
+                        respond(
+                            s, 403,
+                            "{\"ok\":false,\"error\":\"pairing_locked\"," +
+                                "\"message\":\"" +
+                                Protocol.escape(
+                                    "أُغلق الاقتران لكثرة المحاولات؛ " +
+                                        "افتح تطبيق المرافق على الشاشة " +
+                                        "لرمز جديد"
+                                ) + "\"}"
+                        )
+                    }
                 }
                 return
             }
@@ -515,6 +629,25 @@ class CompanionService private constructor(private val appContext: Context) {
     ): Pair<Int, String> {
         val name = Protocol.sanitizeFileName(rawName)
         if (length <= 0) return 400 to Protocol.errorJson("الملف فارغ")
+        // Hard cap, rejected before creating/writing anything: an
+        // unbounded Content-Length must not fill the TV storage.
+        if (length > Protocol.MAX_UPLOAD_BYTES) {
+            return 413 to Protocol.errorJson(
+                "الملف أكبر من الحد الأقصى " +
+                    "(${Protocol.MAX_UPLOAD_BYTES / (1024 * 1024)} ميغابايت)"
+            )
+        }
+        val freeBytes = runCatching {
+            android.os.StatFs(
+                android.os.Environment.getDataDirectory().path
+            ).availableBytes
+        }.getOrDefault(Long.MAX_VALUE)
+        // Keep a reserve so an upload cannot wedge the TV at 0 free.
+        if (length > freeBytes - 256L * 1024 * 1024) {
+            return 507 to Protocol.errorJson(
+                "مساحة الشاشة غير كافية لهذا الملف"
+            )
+        }
         val existing = existingDownload(name)
         if (existing != null && !overwrite) {
             return 409 to Protocol.errorJson(
@@ -1125,6 +1258,8 @@ class CompanionService private constructor(private val appContext: Context) {
                         .remove("token")
                         .remove("paired")
                         .remove("pair_until")
+                        .remove("pair_code")
+                        .remove("pair_attempts")
                         .apply()
                     SecureChannel.clearPairingPins(appContext)
                     200 to Protocol.okJson()
@@ -1192,14 +1327,33 @@ class CompanionService private constructor(private val appContext: Context) {
             )
         }
 
+        // Authenticated BLE device addresses (recent valid signed
+        // command). The unsigned mic characteristic is gated on this.
+        private val bleAuthSessions = BleAuthSessions()
+
+        /** True while [address] may stream mic audio over BLE. */
+        fun isBleAuthenticated(address: String?): Boolean =
+            bleAuthSessions.isAuthenticated(
+                address, System.currentTimeMillis()
+            )
+
+        fun clearBleAuthSession(address: String?) =
+            bleAuthSessions.clear(address)
+
+        fun clearBleAuthSessions() = bleAuthSessions.clearAll()
+
         /**
          * Bluetooth-channel command: same command set and guards as
          * Wi-Fi. Authentication is "sig" = HMAC over (id, cmd, ts)
          * derived from the pairing token; the token itself is never
          * accepted on this channel. The command id doubles as the
-         * replay key through the shared dedupe.
+         * replay key through the shared dedupe. A valid signature
+         * also (re)authenticates [deviceAddress] for the unsigned
+         * mic characteristic for BleAuthSessions.DEFAULT_TTL_MS.
          */
-        fun executeBleCommand(context: Context, body: String): String {
+        fun executeBleCommand(
+            context: Context, body: String, deviceAddress: String?
+        ): String {
             val command = Protocol.parseCommand(body)
                 ?: return Protocol.errorJson("أمر غير صالح")
             val id = command.id
@@ -1216,6 +1370,10 @@ class CompanionService private constructor(private val appContext: Context) {
             if (!HmacAuth.verify(expected, command.sig)) {
                 return Protocol.errorJson("توقيع غير صحيح")
             }
+            // Signature proven: this device address may now use the
+            // unsigned mic characteristic until the session expires
+            // or it disconnects.
+            bleAuthSessions.recordAuthenticated(deviceAddress, now)
             if (!rateLimiter.allow("ble", now)) {
                 return Protocol.errorJson("طلبات كثيرة؛ انتظر قليلاً")
             }

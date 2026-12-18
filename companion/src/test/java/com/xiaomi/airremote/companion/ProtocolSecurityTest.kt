@@ -131,6 +131,43 @@ class ProtocolSecurityTest {
         assertTrue(limiter.allow("10.0.0.2", 60_001L))
     }
 
+    @Test fun bleAuthSessionGatesMicByAddressAndExpiry() {
+        val sessions = BleAuthSessions(ttlMs = 300_000L)
+        // No signed command yet: mic packets must be dropped.
+        assertFalse(sessions.isAuthenticated("AA:BB", 1_000L))
+        sessions.recordAuthenticated("AA:BB", 1_000L)
+        assertTrue(sessions.isAuthenticated("AA:BB", 2_000L))
+        // A different (unpaired) device gains nothing.
+        assertFalse(sessions.isAuthenticated("CC:DD", 2_000L))
+        assertFalse(sessions.isAuthenticated(null, 2_000L))
+        // Expires without a fresh signed command.
+        assertFalse(sessions.isAuthenticated("AA:BB", 301_001L))
+        // Refresh extends; disconnect clears immediately.
+        sessions.recordAuthenticated("AA:BB", 400_000L)
+        assertTrue(sessions.isAuthenticated("AA:BB", 699_999L))
+        sessions.clear("AA:BB")
+        assertFalse(sessions.isAuthenticated("AA:BB", 401_000L))
+    }
+
+    @Test fun pairingCodeGenerateNormalizeMatch() {
+        assertEquals("000042", PairingCode.generate { 42 })
+        assertEquals("123456", PairingCode.generate { 123456 })
+        assertTrue(PairingCode.matches("123456", "123456"))
+        assertTrue(PairingCode.matches("123456", "123 456"))
+        assertTrue(PairingCode.matches("123456", "١٢٣٤٥٦"))
+        assertFalse(PairingCode.matches("123456", "123457"))
+        assertFalse(PairingCode.matches("123456", ""))
+        assertFalse(PairingCode.matches("123456", null))
+        assertFalse(PairingCode.matches(null, "123456"))
+        assertTrue(PairingCode.isWellFormed("123-456"))
+        assertFalse(PairingCode.isWellFormed("12345"))
+        assertEquals(5, PairingCode.MAX_ATTEMPTS)
+    }
+
+    @Test fun uploadCapIsTwoGiB() {
+        assertEquals(2L * 1024 * 1024 * 1024, Protocol.MAX_UPLOAD_BYTES)
+    }
+
     @Test fun parseCommandReadsIdTsSig() {
         val command = Protocol.parseCommand(
             "{\"cmd\":\"launch\",\"seq\":7,\"id\":\"abc-123\"," +

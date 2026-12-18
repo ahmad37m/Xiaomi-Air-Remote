@@ -4564,19 +4564,111 @@ class MainActivity : Activity() {
                     .apply()
                 if (!hasToken && found.viaCompanion) {
                     // Companion installed manually and open on the TV:
-                    // it pairs itself automatically, no code, no ADB.
-                    val token = withContext(Dispatchers.IO) {
+                    // it pairs itself automatically, no ADB. A short
+                    // confirmation code is asked for only if the
+                    // companion explicitly requires the one shown on
+                    // the TV screen (see CompanionClient.autoPair).
+                    when (val result = withContext(Dispatchers.IO) {
                         CompanionClient.autoPair(found.host)
-                    }
-                    if (token != null) {
-                        prefs.edit()
-                            .putString("companion_token", token)
-                            .apply()
+                    }) {
+                        is CompanionClient.AutoPairResult.Paired ->
+                            prefs.edit()
+                                .putString(
+                                    "companion_token", result.token
+                                )
+                                .apply()
+                        CompanionClient.AutoPairResult.NeedsCode -> {
+                            promptCompanionPairingCode(found.host) {
+                                onDone(companionTarget() != null)
+                            }
+                            return@launch
+                        }
+                        CompanionClient.AutoPairResult.Failed -> Unit
                     }
                 }
             }
             onDone(companionTarget() != null)
         }
+    }
+
+    /**
+     * Ask for the short confirmation code shown on the TV screen.
+     * Shown only after the companion answered that a code is
+     * required; a wrong code re-prompts, up to 3 entries total.
+     * [onDone] runs exactly once with whether pairing succeeded.
+     */
+    private fun promptCompanionPairingCode(
+        host: String,
+        attempt: Int = 1,
+        onDone: (Boolean) -> Unit
+    ) {
+        if (isFinishing || isDestroyed) {
+            onDone(false); return
+        }
+        val input = EditText(this).styleGold().apply {
+            hint = "رمز التأكيد"
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            gravity = Gravity.CENTER
+            setSingleLine(true)
+            filters = arrayOf(
+                android.text.InputFilter.LengthFilter(8)
+            )
+        }
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(10), dp(20), dp(4))
+            addView(input, LinearLayout.LayoutParams(-1, -2))
+        }
+        themedBuilder()
+            .setTitle("رمز تأكيد الاقتران")
+            .setMessage(
+                if (attempt == 1)
+                    "أدخل رمز التأكيد الظاهر على شاشة التلفزيون " +
+                        "لإتمام اقتران المرافق."
+                else
+                    "الرمز غير صحيح. أدخل رمز التأكيد الظاهر " +
+                        "على شاشة التلفزيون."
+            )
+            .setView(form)
+            .setPositiveButton("تأكيد") { _, _ ->
+                val code = input.text.toString().trim()
+                if (code.isEmpty()) {
+                    onDone(false); return@setPositiveButton
+                }
+                activityScope.launch {
+                    when (val result = withContext(Dispatchers.IO) {
+                        CompanionClient.autoPair(host, code)
+                    }) {
+                        is CompanionClient.AutoPairResult.Paired -> {
+                            getSharedPreferences(
+                                "xiaomi_air_remote",
+                                Context.MODE_PRIVATE
+                            ).edit()
+                                .putString(
+                                    "companion_token", result.token
+                                )
+                                .apply()
+                            onDone(true)
+                        }
+                        CompanionClient.AutoPairResult.NeedsCode ->
+                            if (attempt < 3) {
+                                promptCompanionPairingCode(
+                                    host, attempt + 1, onDone
+                                )
+                            } else {
+                                show("تعذر اقتران المرافق بالرمز المدخل")
+                                onDone(false)
+                            }
+                        CompanionClient.AutoPairResult.Failed -> {
+                            show("تعذر اقتران المرافق")
+                            onDone(false)
+                        }
+                    }
+                }
+            }
+            .setNegativeButton("إلغاء") { _, _ -> onDone(false) }
+            .setOnCancelListener { onDone(false) }
+            .show()
     }
 
     /** Pick files on the phone to copy to the TV internal storage. */

@@ -61,20 +61,90 @@ tasks.configureEach {
     }
 }
 
-// Embed the companion APK inside the phone app so Ahmad can install it
+// Embed the companion APK inside the phone app so it can be installed
 // on the TV with one tap over the existing Wireless ADB connection,
-// instead of transferring a file to the TV and fighting Play Protect.
-val companionApkDir = layout.buildDirectory.dir("generated/companionApk")
-val copyCompanionApk = tasks.register<Copy>("copyCompanionApk") {
+// instead of transferring a file to the TV manually.
+//
+// The embedded companion must match the phone build type: a Debug
+// phone build embeds companion-debug.apk and a Release phone build
+// embeds the companion Release APK. Each copy task feeds only its own
+// build type's assets source set, and only that variant's
+// merge*Assets task depends on it, so CI's assembleDebug never builds
+// the companion Release and bundleRelease never embeds the Debug APK.
+//
+// Release signing is not configured yet (no signingConfig in either
+// module). Until it is, :companion:assembleRelease produces
+// companion-release-unsigned.apk, and that unsigned file is what a
+// Release phone build embeds. An unsigned APK cannot be installed on
+// the TV, and the phone app's pre-install signature verification
+// rejects it (no signing certificate), so a Release build cannot
+// install/update the companion until BOTH modules get a release
+// signingConfig using the same key -- the verification expects the
+// companion signature to match the phone app's own (or the pinned
+// fingerprint). Once signing is configured the output is named
+// companion-release.apk instead; the copy task accepts either name,
+// so no build-script change is needed then. CI bundleRelease still
+// succeeds either way (it produces an unsigned bundle).
+val companionDebugApkDir =
+    layout.buildDirectory.dir("generated/companionApk/debug")
+val companionReleaseApkDir =
+    layout.buildDirectory.dir("generated/companionApk/release")
+
+val copyCompanionDebugApk = tasks.register<Copy>("copyCompanionDebugApk") {
     dependsOn(":companion:assembleDebug")
     from(
         project(":companion").layout.buildDirectory
             .file("outputs/apk/debug/companion-debug.apk")
     )
-    into(companionApkDir)
+    into(companionDebugApkDir)
     rename { "companion.apk" }
+    doLast {
+        val embedded = companionDebugApkDir.get().asFile
+            .resolve("companion.apk")
+        check(embedded.isFile && embedded.length() > 0) {
+            "companion-debug.apk was not embedded into the Debug build"
+        }
+    }
 }
-android.sourceSets.getByName("main").assets.srcDir(companionApkDir)
+
+val copyCompanionReleaseApk =
+    tasks.register<Copy>("copyCompanionReleaseApk") {
+        dependsOn(":companion:assembleRelease")
+        from(
+            project(":companion").layout.buildDirectory
+                .dir("outputs/apk/release")
+        ) {
+            // Signed name once a release signingConfig exists,
+            // unsigned name until then (see note above). Both
+            // present at once means a stale output from before a
+            // signing change: fail instead of embedding either one
+            // unpredictably; a clean build resolves it.
+            include(
+                "companion-release.apk",
+                "companion-release-unsigned.apk"
+            )
+            rename { "companion.apk" }
+        }
+        into(companionReleaseApkDir)
+        duplicatesStrategy = DuplicatesStrategy.FAIL
+        doLast {
+            val embedded = companionReleaseApkDir.get().asFile
+                .resolve("companion.apk")
+            check(embedded.isFile && embedded.length() > 0) {
+                "companion Release APK was not embedded into the " +
+                    "Release build"
+            }
+        }
+    }
+
+android.sourceSets.getByName("debug").assets
+    .srcDir(companionDebugApkDir)
+android.sourceSets.getByName("release").assets
+    .srcDir(companionReleaseApkDir)
+
 tasks.configureEach {
-    if (name == "preBuild") dependsOn(copyCompanionApk)
+    when (name) {
+        "mergeDebugAssets" -> dependsOn(copyCompanionDebugApk)
+        "mergeReleaseAssets" -> dependsOn(copyCompanionReleaseApk)
+    }
 }

@@ -4,6 +4,14 @@ package com.xiaomi.airremote.companion
 object Protocol {
     const val PORT = 8765
 
+    /**
+     * Hard cap for one Wi-Fi file upload (2 GiB): generous for APKs
+     * and videos, but a paired/buggy client can never fill the TV's
+     * storage with a single unbounded Content-Length. Uploads above
+     * this are rejected with 413 before anything is written.
+     */
+    const val MAX_UPLOAD_BYTES: Long = 2L * 1024 * 1024 * 1024
+
     data class Command(
         val cmd: String,
         val seq: Long? = null,
@@ -324,5 +332,117 @@ class RateLimiter(
         if (queue.size >= maxRequests) return false
         queue.addLast(nowMs)
         return true
+    }
+}
+
+/**
+ * Authenticated BLE sessions, keyed by the phone's Bluetooth device
+ * address. The MIC characteristic carries raw audio with no room for
+ * a signature, so mic packets are only accepted from an address that
+ * recently executed a correctly HMAC-signed BLE command (see
+ * CompanionService.executeBleCommand). Sessions expire after
+ * [ttlMs] without a new signed command and are dropped on
+ * disconnect, so an unpaired nearby device cannot play audio on the
+ * TV speakers, and a spoofed address gains nothing once the real
+ * phone disconnects.
+ */
+class BleAuthSessions(
+    private val ttlMs: Long = DEFAULT_TTL_MS,
+    private val maxEntries: Int = 16,
+) {
+    private val expiryByAddress = HashMap<String, Long>()
+
+    /** Record/refresh authentication for [address] after a valid signature. */
+    @Synchronized
+    fun recordAuthenticated(address: String?, nowMs: Long) {
+        if (address.isNullOrBlank()) return
+        purgeLocked(nowMs)
+        if (expiryByAddress.size >= maxEntries &&
+            address !in expiryByAddress
+        ) {
+            // Evict the session expiring soonest; never grow unbounded.
+            expiryByAddress.entries.minByOrNull { it.value }?.key
+                ?.let { expiryByAddress.remove(it) }
+        }
+        expiryByAddress[address] = nowMs + ttlMs
+    }
+
+    /** True only while [address] holds an unexpired authenticated session. */
+    @Synchronized
+    fun isAuthenticated(address: String?, nowMs: Long): Boolean {
+        if (address.isNullOrBlank()) return false
+        val expiry = expiryByAddress[address] ?: return false
+        if (nowMs >= expiry) {
+            expiryByAddress.remove(address)
+            return false
+        }
+        return true
+    }
+
+    /** Drop one device's session (BLE disconnect). */
+    @Synchronized
+    fun clear(address: String?) {
+        if (!address.isNullOrBlank()) expiryByAddress.remove(address)
+    }
+
+    @Synchronized
+    fun clearAll() = expiryByAddress.clear()
+
+    private fun purgeLocked(nowMs: Long) {
+        expiryByAddress.entries.removeAll { it.value <= nowMs }
+    }
+
+    companion object {
+        /**
+         * 5 minutes from the last signed BLE command. The phone must
+         * send a signed command (e.g. ping) right before starting the
+         * mic and at least once per TTL during a long mic stream;
+         * mic packets themselves never refresh the session.
+         */
+        const val DEFAULT_TTL_MS: Long = 5 * 60_000L
+    }
+}
+
+/**
+ * Short on-screen pairing confirmation code. Opening the companion
+ * shows a fresh 6-digit code on the TV; /pair only hands out the
+ * token to a caller that presents that code, so the first device on
+ * the LAN to reach /pair during the window no longer wins. Wrong
+ * codes are attempt-limited (see CompanionPrefs): after
+ * [MAX_ATTEMPTS] the window closes and the code is destroyed, and
+ * only reopening the companion on the TV mints a new one.
+ */
+object PairingCode {
+    const val LENGTH = 6
+    const val MAX_ATTEMPTS = 5
+
+    /** [nextInt] must be a CSPRNG bounded-int source (SecureRandom). */
+    fun generate(nextInt: (Int) -> Int): String =
+        nextInt(1_000_000).coerceIn(0, 999_999)
+            .toString().padStart(LENGTH, '0')
+
+    /** Accept the code as typed: spaces/dashes and Arabic digits ok. */
+    fun normalize(presented: String?): String =
+        presented.orEmpty()
+            .map { c ->
+                when (c) {
+                    in '٠'..'٩' -> '0' + (c - '٠')
+                    in '۰'..'۹' -> '0' + (c - '۰')
+                    else -> c
+                }
+            }
+            .filter { it.isDigit() }
+            .joinToString("")
+
+    fun isWellFormed(presented: String?): Boolean =
+        normalize(presented).length == LENGTH
+
+    /** Constant-time comparison of the normalized presented code. */
+    fun matches(expected: String?, presented: String?): Boolean {
+        if (expected.isNullOrBlank()) return false
+        return java.security.MessageDigest.isEqual(
+            expected.toByteArray(Charsets.UTF_8),
+            normalize(presented).toByteArray(Charsets.UTF_8)
+        )
     }
 }
