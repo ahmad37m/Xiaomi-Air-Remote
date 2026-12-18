@@ -156,7 +156,7 @@ object BleCompanionServer {
                         val buffer = buffers.getOrPut(device.address) {
                             ByteArrayOutputStream()
                         }
-                        val end = value.indexOf(0)
+                        val end = value.indexOf(0.toByte())
                         if (end >= 0) {
                             buffer.write(value, 0, end)
                             val body = buffer.toString("UTF-8")
