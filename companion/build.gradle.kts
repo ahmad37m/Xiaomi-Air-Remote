@@ -2,6 +2,21 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+
+// One fixed signing key for every CI build. CI runners are fresh
+// machines, so the default debug keystore was regenerated each run
+// and every new APK conflicted with the installed one, forcing an
+// uninstall (and losing pairing/data) for each test version. The
+// keystore is stored base64-encoded so it can live in the repo as
+// text; it is a personal sideload key, not a store key.
+val fixedKeystore = layout.buildDirectory.file("fixed-signing.p12").get().asFile
+fixedKeystore.parentFile.mkdirs()
+fixedKeystore.writeBytes(
+    java.util.Base64.getMimeDecoder().decode(
+        rootProject.file("keystore/mi-remote.p12.b64").readText()
+    )
+)
+
 android {
     namespace = "com.xiaomi.airremote.companion"
     compileSdk = 36
@@ -9,14 +24,27 @@ android {
         applicationId = "com.xiaomi.airremote.companion"
         minSdk = 28
         targetSdk = 36
-        versionCode = 9
+        versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 9
         versionName = "1.0.9"
     }
-    // No release signingConfig yet: assembleRelease produces
-    // companion-release-unsigned.apk, which the phone Release build
-    // embeds (see app/build.gradle.kts). It cannot be installed on
-    // the TV until both modules share a release signing key.
-    buildTypes { release { isMinifyEnabled = false } }
+    // Same fixed key as the phone app (see app/build.gradle.kts):
+    // updates install over the previous companion without uninstall.
+    signingConfigs {
+        create("fixed") {
+            storeFile = fixedKeystore
+            storePassword = "mi-remote-fixed-signing"
+            keyAlias = "mi-remote"
+            keyPassword = "mi-remote-fixed-signing"
+            storeType = "PKCS12"
+        }
+    }
+    buildTypes {
+        debug { signingConfig = signingConfigs.getByName("fixed") }
+        release {
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("fixed")
+        }
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

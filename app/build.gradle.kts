@@ -3,6 +3,21 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+
+// One fixed signing key for every CI build. CI runners are fresh
+// machines, so the default debug keystore was regenerated each run
+// and every new APK conflicted with the installed one, forcing an
+// uninstall (and losing pairing/data) for each test version. The
+// keystore is stored base64-encoded so it can live in the repo as
+// text; it is a personal sideload key, not a store key.
+val fixedKeystore = layout.buildDirectory.file("fixed-signing.p12").get().asFile
+fixedKeystore.parentFile.mkdirs()
+fixedKeystore.writeBytes(
+    java.util.Base64.getMimeDecoder().decode(
+        rootProject.file("keystore/mi-remote.p12.b64").readText()
+    )
+)
+
 android {
     namespace = "com.xiaomi.airremote"
     compileSdk = 36
@@ -11,12 +26,28 @@ android {
         applicationId = "com.xiaomi.airremote"
         minSdk = 28
         targetSdk = 36
-        versionCode = 2
+        // Increases every CI run so each test build installs over the
+        // previous one as an update, keeping pairing and data.
+        versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 2
         versionName = "1.1.0"
     }
 
+    signingConfigs {
+        create("fixed") {
+            storeFile = fixedKeystore
+            storePassword = "mi-remote-fixed-signing"
+            keyAlias = "mi-remote"
+            keyPassword = "mi-remote-fixed-signing"
+            storeType = "PKCS12"
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("fixed")
+        }
         release {
+            signingConfig = signingConfigs.getByName("fixed")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -72,19 +103,11 @@ tasks.configureEach {
 // merge*Assets task depends on it, so CI's assembleDebug never builds
 // the companion Release and bundleRelease never embeds the Debug APK.
 //
-// Release signing is not configured yet (no signingConfig in either
-// module). Until it is, :companion:assembleRelease produces
-// companion-release-unsigned.apk, and that unsigned file is what a
-// Release phone build embeds. An unsigned APK cannot be installed on
-// the TV, and the phone app's pre-install signature verification
-// rejects it (no signing certificate), so a Release build cannot
-// install/update the companion until BOTH modules get a release
-// signingConfig using the same key -- the verification expects the
-// companion signature to match the phone app's own (or the pinned
-// fingerprint). Once signing is configured the output is named
-// companion-release.apk instead; the copy task accepts either name,
-// so no build-script change is needed then. CI bundleRelease still
-// succeeds either way (it produces an unsigned bundle).
+// Both modules share the one fixed signing key above (debug and
+// release), so :companion:assembleRelease produces a signed
+// companion-release.apk whose signature matches the phone app, as
+// the pre-install verification expects. The copy task also accepts
+// the old unsigned name for stale local outputs.
 val companionDebugApkDir =
     layout.buildDirectory.dir("generated/companionApk/debug")
 val companionReleaseApkDir =
