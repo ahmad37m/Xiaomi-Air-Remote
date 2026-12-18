@@ -1276,9 +1276,13 @@ class MainActivity : Activity() {
             )
             list += Triple(
                 Manifest.permission.BLUETOOTH_ADVERTISE,
-                Manifest.permission.BLUETOOTH_SCAN,
                 "Bluetooth — الإعلان",
                 "ليظهر جوالك للتلفزيون كجهاز ريموت يقترن به"
+            )
+            list += Triple(
+                Manifest.permission.BLUETOOTH_SCAN,
+                "Bluetooth — البحث",
+                "لاكتشاف قناة بيانات المرافق على الشاشة"
             )
         }
         if (Build.VERSION.SDK_INT >= 33) {
