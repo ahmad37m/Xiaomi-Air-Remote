@@ -10,7 +10,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -282,6 +281,4 @@ object TvDiscovery {
         }.getOrNull()
     }
 
-    /** Small delay helper kept for callers pacing retries. */
-    suspend fun pause(ms: Long) = delay(ms)
 }

@@ -185,13 +185,13 @@ class MainActivity : Activity() {
     private fun connectionStatusText(): String {
         // Wi-Fi + companion is the primary connection, like Google
         // Home; Bluetooth only carries the mouse/air/touchpad.
+        val wifi = companionConnected || atvRemote.isPaired
+        val bluetooth = hidConnected()
         return when {
-            companionConnected && hidConnected() ->
-                "متصل • Wi-Fi والبلوتوث"
-            companionConnected -> "متصل • Wi-Fi"
-            hidConnected() -> "البلوتوث متصل • Wi-Fi غير متصل"
-            adbHost() != null -> "جارٍ اتصال Wi-Fi..."
-            else -> "Wi-Fi غير متصل"
+            wifi && bluetooth -> "Wi-Fi والبلوتوث متصلان معاً"
+            wifi -> "Wi-Fi متصل • البلوتوث غير متصل"
+            bluetooth -> "البلوتوث متصل • Wi-Fi غير متصل"
+            else -> "Wi-Fi والبلوتوث غير متصلين"
         }
     }
 
@@ -201,8 +201,10 @@ class MainActivity : Activity() {
         status.text = "● " + connectionStatusText()
         status.setTextColor(
             when {
-                companionConnected -> greenColor
-                hidConnected() || adbHost() != null -> accentColor
+                (companionConnected || atvRemote.isPaired) &&
+                    hidConnected() -> greenColor
+                companionConnected || atvRemote.isPaired ||
+                    hidConnected() -> accentColor
                 else -> mutedColor
             }
         )
@@ -211,7 +213,9 @@ class MainActivity : Activity() {
         // circles face each other like the approved design; it only
         // appears when setup or a retry is actually needed.
         connectButton.visibility =
-            if (companionConnected) View.GONE else View.VISIBLE
+            if ((companionConnected || atvRemote.isPaired) &&
+                hidConnected()
+            ) View.GONE else View.VISIBLE
     }
 
     private val serviceConnection = object : ServiceConnection {
@@ -395,7 +399,40 @@ class MainActivity : Activity() {
      * the fallback. A ping confirms the link before the status
      * shows ready. Never shows a dialog or prompt.
      */
+
+    /**
+     * Wi-Fi and Bluetooth always connect together in parallel, each
+     * reconnecting automatically on its own; neither substitutes for
+     * the other in setup.
+     */
+    private var lastBothConnectAt = 0L
+    private fun ensureBothConnected() {
+        if (userDisconnected) return
+        val now = System.currentTimeMillis()
+        if (now - lastBothConnectAt < 10_000) return
+        lastBothConnectAt = now
+        if (!hidConnected()) {
+            if (registered) showBondedDevices(autoOnly = true)
+            else if (hasBluetoothPermissions()) registerHid()
+        }
+        if (!companionConnected) {
+            discoverCompanionHost { ready ->
+                if (ready) {
+                    companionConnected = true
+                    renderConnectionState()
+                }
+            }
+        }
+        if (atvRemote.isPaired) {
+            activityScope.launch(Dispatchers.IO) {
+                runCatching { atvRemote.ensureConnected() }
+                runOnUiThread { renderConnectionState() }
+            }
+        }
+    }
+
     private fun autoConnectOnOpen(retry: Boolean = true) {
+        ensureBothConnected()
         lastAutoConnectAt = System.currentTimeMillis()
         discoverCompanionHost {
             val target = companionTarget()
@@ -3959,6 +3996,7 @@ class MainActivity : Activity() {
     private fun startCompanionHeartbeat() {
         activityScope.launch {
             while (true) {
+                ensureBothConnected()
                 val target = companionTarget()
                 if (target == null) {
                     setLinkState("المرافق: غير مضبوط بعد", false)
