@@ -148,13 +148,9 @@ tasks.configureEach {
     // them, or Gradle's implicit-dependency validation fails the
     // build.
     when {
-        name == "mergeDebugAssets" ||
-            name.startsWith("lint") && name.endsWith("Debug") ||
-            name == "packageDebug" ->
+        name.contains("Debug") && name != "copyCompanionDebugApk" ->
             dependsOn(copyCompanionDebugApk)
-        name == "mergeReleaseAssets" ||
-            name.startsWith("lint") && name.endsWith("Release") ||
-            name == "packageRelease" ->
+        name.contains("Release") && name != "copyCompanionReleaseApk" ->
             dependsOn(copyCompanionReleaseApk)
     }
 }
