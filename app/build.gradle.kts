@@ -143,8 +143,18 @@ android.sourceSets.getByName("release").assets
     .srcDir(companionReleaseApkDir)
 
 tasks.configureEach {
-    when (name) {
-        "mergeDebugAssets" -> dependsOn(copyCompanionDebugApk)
-        "mergeReleaseAssets" -> dependsOn(copyCompanionReleaseApk)
+    // Every task that reads a variant's assets (merge, lint, package)
+    // must declare its dependency on the copy task that generates
+    // them, or Gradle's implicit-dependency validation fails the
+    // build.
+    when {
+        name == "mergeDebugAssets" ||
+            name.startsWith("lint") && name.endsWith("Debug") ||
+            name == "packageDebug" ->
+            dependsOn(copyCompanionDebugApk)
+        name == "mergeReleaseAssets" ||
+            name.startsWith("lint") && name.endsWith("Release") ||
+            name == "packageRelease" ->
+            dependsOn(copyCompanionReleaseApk)
     }
 }
