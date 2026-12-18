@@ -1238,6 +1238,19 @@ class MainActivity : Activity() {
                 "ليظهر جوالك للتلفزيون كجهاز ريموت يقترن به"
             )
         }
+        if (Build.VERSION.SDK_INT >= 33) {
+            list += Triple(
+                Manifest.permission.NEARBY_WIFI_DEVICES,
+                "أجهزة Wi-Fi القريبة",
+                "لاكتشاف الشاشة على الشبكة المحلية تلقائياً"
+            )
+        } else {
+            list += Triple(
+                Manifest.permission.ACCESS_FINE_LOCATION,
+                "الموقع",
+                "لاكتشاف الشاشة على الشبكة المحلية تلقائياً"
+            )
+        }
         list += Triple(
             Manifest.permission.RECORD_AUDIO,
             "الميكروفون",
@@ -3169,6 +3182,12 @@ class MainActivity : Activity() {
      * mouse and touchpad, with companion tap/scroll as its fallback.
      */
     private fun wifiKeyEvent(code: Int, longPress: Boolean = false): Boolean {
+        if (atvRemote.isPaired) {
+            activityScope.launch(Dispatchers.IO) {
+                runCatching { atvRemote.sendKey(code, longPress) }
+            }
+            return true
+        }
         if (adbHost() != null) {
             adbShell(
                 if (longPress) "input keyevent --longpress $code"
@@ -4316,69 +4335,30 @@ class MainActivity : Activity() {
         )
         val hasToken = (prefs.getString("companion_token", null)
             ?.length ?: 0) >= 32
-        val manager = getSystemService(
-            android.net.nsd.NsdManager::class.java
-        )
-        if (manager == null) {
+        activityScope.launch {
+            val found = runCatching {
+                TvDiscovery.discover(this@MainActivity)
+            }.getOrNull()
+            if (found != null) {
+                prefs.edit()
+                    .putString("companion_host", found.host)
+                    .putString("wifi_host", found.host)
+                    .apply()
+                if (!hasToken && found.viaCompanion) {
+                    // Companion installed manually and open on the TV:
+                    // it pairs itself automatically, no code, no ADB.
+                    val token = withContext(Dispatchers.IO) {
+                        CompanionClient.autoPair(found.host)
+                    }
+                    if (token != null) {
+                        prefs.edit()
+                            .putString("companion_token", token)
+                            .apply()
+                    }
+                }
+            }
             onDone(companionTarget() != null)
-            return
         }
-        var finished = false
-        fun finish(found: Boolean) {
-            if (finished) return
-            finished = true
-            runOnUiThread { onDone(found && hasToken) }
-        }
-        val resolveListener = object :
-            android.net.nsd.NsdManager.ResolveListener {
-            override fun onResolveFailed(
-                info: android.net.nsd.NsdServiceInfo, error: Int
-            ) = finish(companionTarget() != null)
-
-            override fun onServiceResolved(
-                info: android.net.nsd.NsdServiceInfo
-            ) {
-                val host = info.host?.hostAddress
-                if (!host.isNullOrBlank()) {
-                    prefs.edit().putString("companion_host", host).apply()
-                    finish(true)
-                } else {
-                    finish(companionTarget() != null)
-                }
-            }
-        }
-        val discoveryListener = object :
-            android.net.nsd.NsdManager.DiscoveryListener {
-            override fun onDiscoveryStarted(type: String) = Unit
-            override fun onDiscoveryStopped(type: String) = Unit
-            override fun onStartDiscoveryFailed(type: String, error: Int) =
-                finish(companionTarget() != null)
-            override fun onStopDiscoveryFailed(type: String, error: Int) =
-                Unit
-            override fun onServiceLost(info: android.net.nsd.NsdServiceInfo) =
-                Unit
-            override fun onServiceFound(
-                info: android.net.nsd.NsdServiceInfo
-            ) {
-                if (info.serviceType.contains("mi-remote")) {
-                    runCatching {
-                        manager.resolveService(info, resolveListener)
-                    }.onFailure { finish(companionTarget() != null) }
-                    runCatching { manager.stopServiceDiscovery(this) }
-                }
-            }
-        }
-        runCatching {
-            manager.discoverServices(
-                "_mi-remote._tcp",
-                android.net.nsd.NsdManager.PROTOCOL_DNS_SD,
-                discoveryListener
-            )
-        }.onFailure { finish(companionTarget() != null) }
-        Handler(Looper.getMainLooper()).postDelayed({
-            runCatching { manager.stopServiceDiscovery(discoveryListener) }
-            finish(companionTarget() != null)
-        }, 4_000)
     }
 
     /** Pick files on the phone to copy to the TV internal storage. */
@@ -6864,49 +6844,147 @@ class MainActivity : Activity() {
                     "تم حفظ الاتصال سابقاً، وسيعيد التطبيق الاتصال " +
                         "تلقائياً دون إدخال أي بيانات."
                 else
-                    "على التلفزيون افتح: الإعدادات ← خيارات المطور ← " +
-                        "تصحيح الأخطاء اللاسلكي ← الإقران برمز، وأبقِ " +
-                        "الشاشة مفتوحة. سيكتشف التطبيق الشاشة على " +
-                        "الشبكة ويقترن تلقائياً دون إدخال عنوان أو " +
-                        "منفذ أو رمز. الجوال والتلفزيون على Wi-Fi نفسها."
+                    "ريموت Wi-Fi الأساسي يعمل دون المرافق ودون " +
+                        "تصحيح أخطاء: سيظهر رمز على الشاشة تدخله " +
+                        "مرة واحدة. والمرافق يقترن تلقائياً متى " +
+                        "ثُبّت وفُتح على الشاشة."
             )
             .setPositiveButton(
-                if (alreadyPaired) "اتصال" else "بدء الإقران التلقائي", null
+                if (alreadyPaired) "اتصال" else "إقران ريموت Wi-Fi", null
             )
             .setNegativeButton("إلغاء", null)
             .create()
-        if (alreadyPaired) {
-            dialog.setButton(
-                AlertDialog.BUTTON_NEUTRAL, "إعادة الإقران",
-                android.content.DialogInterface.OnClickListener { _, _ -> }
-            )
-        }
+        dialog.setButton(
+            AlertDialog.BUTTON_NEUTRAL,
+            if (alreadyPaired) "إعادة الإقران" else "إقران تلقائي",
+            android.content.DialogInterface.OnClickListener { _, _ -> }
+        )
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 dialog.dismiss()
                 if (alreadyPaired && !rememberedHost.isNullOrBlank()) {
                     reconnectWirelessAdb(rememberedHost)
                 } else {
-                    startAutomaticAdbPairing()
+                    startBasicWifiPairing()
                 }
             }
-            if (alreadyPaired) {
-                dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
-                    .setOnClickListener {
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
+                .setOnClickListener {
+                    dialog.dismiss()
+                    if (alreadyPaired) {
                         prefs.edit()
                             .putBoolean("wifi_adb_paired", false).apply()
-                        dialog.dismiss()
                         showWirelessAdbDialog()
+                    } else {
+                        startAutomaticAdbPairing()
                     }
-            }
+                }
         }
         dialog.show()
+    }
+
+
+    /**
+     * Basic Wi-Fi remote pairing with no companion and no Wireless
+     * Debugging: discover the TV, the TV shows a code, the user types
+     * that one code, and buttons/volume/assistant work over Wi-Fi.
+     * The companion pairs itself automatically once installed.
+     */
+    private fun startBasicWifiPairing() {
+        show("جارٍ اكتشاف الشاشة على الشبكة…")
+        activityScope.launch {
+            val found = runCatching {
+                TvDiscovery.discover(this@MainActivity)
+            }.getOrNull()
+            if (found == null) {
+                themedBuilder()
+                    .setTitle("تعذر العثور على الشاشة")
+                    .setMessage(
+                        "تأكد أن الجوال والتلفزيون على Wi-Fi نفسها " +
+                            "وأن الشاشة تعمل، ثم أعد المحاولة."
+                    )
+                    .setPositiveButton("إعادة المحاولة") { _, _ ->
+                        startBasicWifiPairing()
+                    }
+                    .setNegativeButton("إغلاق", null)
+                    .show()
+                return@launch
+            }
+            getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
+                .edit().putString("wifi_host", found.host).apply()
+            val input = android.widget.EditText(this@MainActivity).apply {
+                hint = "الرمز الظاهر على الشاشة"
+                gravity = Gravity.CENTER
+                textSize = 22f
+                setTextColor(Color.WHITE)
+                setHintTextColor(mutedColor)
+                inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                    android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+            }
+            // Start pairing first so the TV shows its code, then ask.
+            var enteredCode: String? = null
+            val codeLatch = java.util.concurrent.CountDownLatch(1)
+            val dialog = themedBuilder()
+                .setTitle("إقران ريموت Wi-Fi")
+                .setMessage(
+                    "سيظهر رمز على شاشة التلفزيون، أدخله هنا. " +
+                        "مرة واحدة فقط، وبعدها يعمل الريموت تلقائياً."
+                )
+                .setView(input)
+                .setPositiveButton("إقران") { _, _ ->
+                    enteredCode = input.text.toString().trim()
+                    codeLatch.countDown()
+                }
+                .setNegativeButton("إلغاء") { _, _ ->
+                    codeLatch.countDown()
+                }
+                .setOnCancelListener { codeLatch.countDown() }
+                .create()
+            dialog.show()
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    atvRemote.pair(found.host) {
+                        codeLatch.await(120, java.util.concurrent.TimeUnit.SECONDS)
+                        enteredCode?.takeIf { it.isNotBlank() }
+                    }
+                }.onSuccess {
+                    runOnUiThread {
+                        wifiStatus = "Wi-Fi متصل"
+                        renderConnectionState()
+                        show("تم إقران ريموت Wi-Fi ✅ الأزرار والصوت تعمل الآن")
+                        discoverCompanionHost { }
+                    }
+                }.onFailure { error ->
+                    runOnUiThread {
+                        themedBuilder()
+                            .setTitle("تعذر إقران ريموت Wi-Fi")
+                            .setMessage(
+                                "تأكد من الرمز الظاهر على الشاشة وأن " +
+                                    "الجوال والتلفزيون على Wi-Fi نفسها، " +
+                                    "ثم أعد المحاولة."
+                            )
+                            .setPositiveButton("إعادة المحاولة") { _, _ ->
+                                startBasicWifiPairing()
+                            }
+                            .setNegativeButton("إغلاق", null)
+                            .show()
+                    }
+                }
+            }
+        }
     }
 
     private fun startAutomaticAdbPairing() {
         show("جارٍ اكتشاف الشاشة على الشبكة والإقران التلقائي…")
         discoverCompanionHost { _ ->
+            val prefs = getSharedPreferences(
+                "xiaomi_air_remote", Context.MODE_PRIVATE
+            )
+            val discoveredHost = prefs.getString("wifi_host", null)
+                ?: prefs.getString("companion_host", null)
             val target = companionTarget()
+                ?: discoveredHost?.takeIf { it.isNotBlank() }
+                    ?.let { it to "" }
             if (target == null) {
                 themedBuilder()
                     .setTitle("تعذر الإقران التلقائي")
@@ -6929,9 +7007,10 @@ class MainActivity : Activity() {
                         themedBuilder()
                             .setTitle("تعذر الإقران التلقائي")
                             .setMessage(
-                                "لم يظهر رمز الإقران على الشاشة بعد. " +
-                                    "افتح شاشة الإقران برمز على التلفزيون " +
-                                    "وأبقِها مفتوحة، ثم أعد المحاولة."
+                                "وُجدت الشاشة على الشبكة، لكن رمز الإقران " +
+                                    "لم يظهر بعد. افتح شاشة الإقران برمز " +
+                                    "على التلفزيون وأبقِها مفتوحة، ثم أعد " +
+                                    "المحاولة."
                             )
                             .setPositiveButton("إعادة المحاولة") { _, _ ->
                                 showWirelessAdbDialog()
@@ -7096,8 +7175,13 @@ class MainActivity : Activity() {
         }
         val host = adbHost()
         if (host == null) {
-            // One-time automatic pairing behind this same button:
-            // no IP, port or code is ever typed by the user.
+            if (atvRemote.isPaired) {
+                // Basic Wi-Fi remote already works; companion pairs
+                // itself automatically once installed on the TV.
+                wifiStatus = "Wi-Fi متصل"
+                renderConnectionState()
+                return
+            }
             showWirelessAdbDialog()
             return
         }

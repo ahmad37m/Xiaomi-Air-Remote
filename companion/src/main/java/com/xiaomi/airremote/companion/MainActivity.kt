@@ -45,7 +45,7 @@ class MainActivity : Activity() {
         layout.addView(errorView)
         layout.addView(
             text(
-                "لا حاجة لإدخال عنوان أو منفذ أو رمز. " +
+                "أبقِ هذه الشاشة مفتوحة وسيقترن تطبيق الجوال تلقائياً. " +
                     "وللكتابة العربية فعّل خدمة إمكانية الوصول من الزر أسفل، " +
                     "وإن ظهرت «إعدادات مقيدة» اسمح بها من معلومات التطبيق أولاً.",
                 16f,
@@ -64,6 +64,7 @@ class MainActivity : Activity() {
         })
         setContentView(ScrollView(this).apply { addView(layout) })
         // Start after the UI is visible; a failure is shown, never a close.
+        CompanionPrefs.openPairingWindow(this)
         CompanionService.start(this)
         refreshStatus()
     }

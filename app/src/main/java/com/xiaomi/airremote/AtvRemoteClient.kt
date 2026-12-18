@@ -385,7 +385,7 @@ class AtvRemoteClient(context: Context) {
     // ---- remote session (port 6466) ----
 
     /** Connects (or reuses) the remote session and waits until it is ready. */
-    fun ensureConnected() {
+    fun ensureConnected(requireVoice: Boolean = false) {
         if (socket?.isConnected == true && socket?.isClosed == false && configured) {
             return
         }
@@ -424,7 +424,8 @@ class AtvRemoteClient(context: Context) {
                     "وأن الهاتف على نفس شبكة Wi-Fi"
             )
         }
-        if (activeFeatures and AtvRemoteProtocol.FEATURE_VOICE == 0) {
+        if (requireVoice &&
+            activeFeatures and AtvRemoteProtocol.FEATURE_VOICE == 0) {
             throw IllegalStateException(
                 "هذه الشاشة لا تعلن دعم الصوت عبر بروتوكول الريموت"
             )
@@ -501,8 +502,26 @@ class AtvRemoteClient(context: Context) {
      * remote_voice_begin, echoes it back, and returns the session id.
      * Stream PCM 16-bit mono 8 kHz via [sendVoiceChunk], then [endVoice].
      */
-    fun startVoice(): Int {
+    /**
+     * Sends one remote key over Wi-Fi (Android TV Remote protocol):
+     * the basic remote works with no companion and no ADB at all.
+     * Blocking; call from IO.
+     */
+    fun sendKey(keyCode: Int, longPress: Boolean = false) {
         ensureConnected()
+        val session = socket
+            ?: throw IllegalStateException("انقطع الاتصال بالشاشة")
+        if (longPress) {
+            send(session, AtvRemoteProtocol.remoteKeyInject(keyCode, 1))
+            Thread.sleep(650)
+            send(session, AtvRemoteProtocol.remoteKeyInject(keyCode, 2))
+        } else {
+            send(session, AtvRemoteProtocol.remoteKeyInject(keyCode))
+        }
+    }
+
+    fun startVoice(): Int {
+        ensureConnected(requireVoice = true)
         val session = socket
             ?: throw IllegalStateException("انقطع الاتصال بالشاشة")
         if (voiceSessionId != null) {

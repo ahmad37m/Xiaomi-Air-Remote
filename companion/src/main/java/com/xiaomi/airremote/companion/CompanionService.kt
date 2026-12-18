@@ -223,6 +223,31 @@ class CompanionService : Service() {
                 )
             val authorized = tokenMatches &&
                 !authLockedOut(s.inetAddress?.hostAddress)
+            if (path.startsWith("/pair")) {
+                val (status, payload) =
+                    if (CompanionPrefs.pairingWindowOpen(this) &&
+                        !authLockedOut(s.inetAddress?.hostAddress)
+                    ) {
+                        CompanionPrefs.markPaired(this)
+                        200 to "{\"ok\":true,\"token\":\"" +
+                            CompanionPrefs.token(this) + "\"}"
+                    } else {
+                        recordAuthFailure(s.inetAddress?.hostAddress)
+                        403 to Protocol.errorJson(
+                            "افتح تطبيق المرافق على الشاشة أولاً للإقران التلقائي"
+                        )
+                    }
+                val bytes = payload.toByteArray(Charsets.UTF_8)
+                val head = "HTTP/1.1 $status OK\r\n" +
+                    "Content-Type: application/json; charset=utf-8\r\n" +
+                    "Content-Length: ${bytes.size}\r\n" +
+                    "Connection: close\r\n\r\n"
+                s.getOutputStream().apply {
+                    write(head.toByteArray(Charsets.UTF_8))
+                    write(bytes); flush()
+                }
+                return
+            }
             if (!tokenMatches) {
                 recordAuthFailure(s.inetAddress?.hostAddress)
             }
