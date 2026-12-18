@@ -158,7 +158,7 @@ object BleCompanionClient {
             if (characteristic.uuid != RESPONSE_UUID) return
             @Suppress("DEPRECATION")
             val value = characteristic.value ?: return
-            val end = value.indexOf(0)
+            val end = value.indexOf(0.toByte())
             synchronized(responseBuffer) {
                 if (end >= 0) {
                     responseBuffer.write(value, 0, end)
