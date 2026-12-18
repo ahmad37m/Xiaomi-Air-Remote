@@ -183,15 +183,16 @@ class MainActivity : Activity() {
      */
     /** The one connection status, identical in header and settings. */
     private fun connectionStatusText(): String {
-        // Wi-Fi + companion is the primary connection, like Google
-        // Home; Bluetooth only carries the mouse/air/touchpad.
+        // Bluetooth is the primary remote path; Wi-Fi assists with
+        // the advanced features and the companion. Both stay
+        // connected together, each reconnecting on its own.
         val wifi = companionConnected || atvRemote.isPaired
         val bluetooth = hidConnected()
         return when {
-            wifi && bluetooth -> "Wi-Fi والبلوتوث متصلان معاً"
-            wifi -> "Wi-Fi متصل • البلوتوث غير متصل"
-            bluetooth -> "البلوتوث متصل • Wi-Fi غير متصل"
-            else -> "Wi-Fi والبلوتوث غير متصلين"
+            bluetooth && wifi -> "البلوتوث والوايفاي متصلان معاً"
+            bluetooth -> "البلوتوث متصل • الوايفاي غير متصل"
+            wifi -> "الوايفاي متصل • البلوتوث غير متصل"
+            else -> "البلوتوث والوايفاي غير متصلين"
         }
     }
 
@@ -1345,10 +1346,9 @@ class MainActivity : Activity() {
         }
         val connectionText = makeText(
             "الحالة: ${connectionStatusText()}\n" +
-                "Wi-Fi هو الاتصال الأساسي كما في Google Home: " +
-                    "الأزرار والصوت والمفضلة والمساعد والكتابة عبر " +
-                    "Wi-Fi والمرافق، وBluetooth للفأرة والهوائي " +
-                    "ولوحة اللمس فقط. " +
+                "البلوتوث هو الاتصال الأساسي للريموت والفأرة " +
+                    "والهوائي ولوحة اللمس، والوايفاي مساعد " +
+                    "للمميزات المتقدمة والمرافق، ويعملان معاً دائماً. " +
                 "الاكتشاف تلقائي والعنوان محفوظ ولا يُطلب في كل مرة. " +
                 "اللاسلكي إعداد لمرة واحدة خلف زر الاتصال الواحد نفسه " +
                 "للمفضلة والمرافق، يُحفظ إقرانه ويعيد الاتصال تلقائياً " +
@@ -1375,6 +1375,25 @@ class MainActivity : Activity() {
         form.addView(connectAllButton, LinearLayout.LayoutParams(-1, dp(56)).apply {
             bottomMargin = dp(12)
         })
+        // Clear one-tap companion install/update from this phone --
+        // no manual install on the TV.
+        val installCompanionButton = makeButton(
+            "⬇  تثبيت/تحديث المساعد على الشاشة"
+        ) {
+            dialog.dismiss()
+            showCompanionSetupDialog()
+        }.apply {
+            background = shape(accentColor, 16, Color.rgb(240, 214, 130))
+            setTextColor(Color.rgb(24, 20, 8))
+            textSize = 15f
+            includeFontPadding = true
+        }
+        form.addView(
+            installCompanionButton,
+            LinearLayout.LayoutParams(-1, dp(56)).apply {
+                bottomMargin = dp(12)
+            }
+        )
         val shahidToggle = makeButton(
             if (shahidMode) {
                 "وضع شاهد (بدون فأرة): مفعّل — اضغط للإيقاف"
@@ -2947,6 +2966,7 @@ class MainActivity : Activity() {
 
     private fun sendVerticalScroll(fraction: Float) {
         if (fraction == 0f) return
+        if (hidWheelScroll(vertical = true, fraction)) return
         if (companionTarget() != null) {
             pendingScrollY += fraction
             scheduleScrollFlush()
@@ -3032,6 +3052,7 @@ class MainActivity : Activity() {
 
     private fun sendHorizontalScroll(fraction: Float) {
         if (fraction == 0f) return
+        if (hidWheelScroll(vertical = false, fraction)) return
         if (companionTarget() != null) {
             pendingScrollX += fraction
             scheduleScrollFlush()
@@ -3213,11 +3234,50 @@ class MainActivity : Activity() {
     private var consumerDownAt: Long = 0L
 
     /**
-     * Wi-Fi is the primary remote path, like Google Home: buttons,
-     * volume, favorites, assistant and Arabic typing all go through
-     * Wi-Fi and the companion. Bluetooth HID is only the mouse, air
-     * mouse and touchpad, with companion tap/scroll as its fallback.
+     * Bluetooth is the primary remote path: buttons, volume, mouse,
+     * air mouse and touchpad go over Bluetooth HID first. Wi-Fi
+     * assists with the advanced features (companion, Arabic typing,
+     * favorites, assistant voice, files, sharing) and carries keys
+     * only when Bluetooth is down. Both stay connected together.
      */
+    private fun hidKey(code: Int, modifier: Int = 0): Boolean {
+        val device = host ?: return false
+        if (hidService?.isConnected(device) != true) return false
+        val down = hidService?.sendReport(
+            device, 2,
+            byteArrayOf(modifier.toByte(), 0, code.toByte(), 0, 0, 0, 0, 0)
+        ) == true
+        val up = hidService?.sendReport(device, 2, ByteArray(8)) == true
+        return down && up
+    }
+
+    private fun hidConsumer(usage: Int): Boolean {
+        val device = host ?: return false
+        if (hidService?.isConnected(device) != true) return false
+        val down = hidService?.sendReport(
+            device, 3,
+            byteArrayOf((usage and 0xFF).toByte(), (usage shr 8).toByte())
+        ) == true
+        val up = hidService?.sendReport(
+            device, 3, byteArrayOf(0, 0)
+        ) == true
+        return down && up
+    }
+
+    private fun hidConsumerDown(usage: Int): Boolean {
+        val device = host ?: return false
+        if (hidService?.isConnected(device) != true) return false
+        return hidService?.sendReport(
+            device, 3,
+            byteArrayOf((usage and 0xFF).toByte(), (usage shr 8).toByte())
+        ) == true
+    }
+
+    private fun hidConsumerUp(): Boolean {
+        val device = host ?: return false
+        if (hidService?.isConnected(device) != true) return false
+        return hidService?.sendReport(device, 3, byteArrayOf(0, 0)) == true
+    }
     private fun wifiKeyEvent(code: Int, longPress: Boolean = false): Boolean {
         if (atvRemote.isPaired) {
             activityScope.launch(Dispatchers.IO) {
@@ -3247,24 +3307,36 @@ class MainActivity : Activity() {
     }
 
     private fun sendKeyDown(code: Int) {
-        // OK press is sent on release (or as a Wi-Fi long-press from
-        // the dial's long-press feedback), never over Bluetooth.
+        // Bluetooth primary: OK is held over HID for the whole touch,
+        // so a long press reaches the TV as a real long press.
         consumerDownUsage = code
         consumerDownAt = System.currentTimeMillis()
+        val device = host
+        if (device != null && hidService?.isConnected(device) == true) {
+            hidService?.sendReport(
+                device, 2,
+                byteArrayOf(0, 0, code.toByte(), 0, 0, 0, 0, 0)
+            )
+        }
     }
 
     private fun sendKeyUp() {
         val code = consumerDownUsage ?: return
         consumerDownUsage = null
-        if (code == 0x28) sendKey(0x28)
+        val device = host
+        if (device != null && hidService?.isConnected(device) == true) {
+            hidService?.sendReport(device, 2, ByteArray(8))
+        } else if (code == 0x28) {
+            sendKey(0x28)
+        }
     }
 
     private fun sendConsumerDown(usage: Int) {
         consumerDownUsage = usage
         consumerDownAt = System.currentTimeMillis()
-        // Volume steps fire instantly on press; Home waits for
-        // release so a stationary long-press becomes a Wi-Fi
-        // long-press instead of a tap.
+        // Bluetooth primary: Home stays held over HID for the whole
+        // touch (real long-press); volume steps fire instantly.
+        if (usage == 0x0223) hidConsumerDown(usage)
         if (usage == 0x00E9 || usage == 0x00EA) sendConsumer(usage)
     }
 
@@ -3272,6 +3344,10 @@ class MainActivity : Activity() {
         val usage = consumerDownUsage ?: return
         consumerDownUsage = null
         if (usage == 0x00E9 || usage == 0x00EA) return
+        if (usage == 0x0223 && hidConnected()) {
+            hidConsumerUp()
+            return
+        }
         val held = System.currentTimeMillis() - consumerDownAt
         if (usage == 0x0223 &&
             held >= ViewConfiguration.getLongPressTimeout()
@@ -6039,7 +6115,7 @@ class MainActivity : Activity() {
                 }
             }
             cursorTracker.onScreenSize(width, height)
-            if (companionTarget() != null) {
+            if (!hidConnected() && companionTarget() != null) {
                 companionCommandSuspend(
                     CompanionClient.buildCommand("cursor_center")
                 )
@@ -6110,6 +6186,13 @@ class MainActivity : Activity() {
                 showCompanionNeededOnce("النقر على المحتوى")
                 return@launch
             }
+            // Bluetooth moved the real cursor; sync the companion
+            // cursor to the tracked position so its tap lands under it.
+            companionCommandSuspend(
+                CompanionClient.buildCommand(
+                    "cursor_set", text = cursorTracker.tapText()
+                )
+            )
             val (tapOk, tapResult) = companionCommandSuspend(
                 CompanionClient.buildCommand("cursor_tap")
             )
@@ -6206,9 +6289,9 @@ class MainActivity : Activity() {
         pan: Int = 0
     ) {
         if (shahidMode) return
-        // Wi-Fi mouse is primary; Bluetooth is only the fallback
-        // when the companion is unreachable.
-        if (companionTarget() != null) {
+        // Bluetooth mouse is primary (touchpad + air); the Wi-Fi
+        // companion cursor assists only when Bluetooth is down.
+        if (!hidConnected() && companionTarget() != null) {
             cursorTracker.onMovementSent(dx, dy)
             pendingCursorDx += dx
             pendingCursorDy += dy
@@ -6296,6 +6379,8 @@ class MainActivity : Activity() {
     }
 
     private fun sendKey(code: Int, modifier: Int = 0) {
+        // Bluetooth primary; Wi-Fi assists only when HID is down.
+        if (hidKey(code, modifier)) return
         val androidCode = when (code) {
             0x52 -> 19; 0x51 -> 20; 0x50 -> 21; 0x4F -> 22
             0x28 -> 23; 0x29 -> 4; 0x2A -> 67
@@ -6307,6 +6392,14 @@ class MainActivity : Activity() {
     }
 
     private fun sendConsumer(usage: Int) {
+        // Bluetooth primary for every consumer key, volume included;
+        // the real TV degree is then read back over Wi-Fi.
+        if (hidConsumer(usage)) {
+            if (usage == 0x00E9 || usage == 0x00EA || usage == 0x00E2) {
+                refreshTvVolume(delayMs = 300)
+            }
+            return
+        }
         when (usage) {
             0x00E9, 0x00EA, 0x00E2 -> {
                 val cmd = when (usage) {
@@ -6416,10 +6509,10 @@ class MainActivity : Activity() {
             installButton.text = if (active) {
                 "⏳  جارٍ تثبيت المرافق على الشاشة…"
             } else {
-                "⬇  ثبّت المرافق على الشاشة"
+                "⬇  تثبيت/تحديث المساعد على الشاشة"
             }
         }
-        installButton = makeButton("⬇  ثبّت المرافق على الشاشة") {
+        installButton = makeButton("⬇  تثبيت/تحديث المساعد على الشاشة") {
             if (installing) return@makeButton
             if (host == null) {
                 status.text = "اقترن Wi-Fi بالشاشة أولاً: فعّل «تصحيح " +

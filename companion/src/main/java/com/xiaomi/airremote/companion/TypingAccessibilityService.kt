@@ -20,18 +20,14 @@ class TypingAccessibilityService : AccessibilityService() {
         // Keep this minimal and never let it throw: if binding fails the
         // system flips the accessibility toggle straight back off.
         instance = this
-        // Start the command server slightly later, fully guarded, so a
-        // failure there can never break the accessibility binding itself.
-        runCatching {
-            android.os.Handler(mainLooper).postDelayed({
-                runCatching { CompanionService.start(this) }
-                    .onFailure {
-                        CompanionPrefs.recordError(this, "بدء خادم المرافق", it)
-                    }
-            }, 500)
-        }.onFailure {
-            CompanionPrefs.recordError(this, "تفعيل خدمة إمكانية الوصول", it)
-        }
+        // The server is in-process now: starting it here cannot throw
+        // a background-service restriction or get the process killed,
+        // and this bound service keeps it alive. Fully guarded anyway
+        // so a failure can never break the accessibility binding.
+        runCatching { CompanionService.start(this) }
+            .onFailure {
+                CompanionPrefs.recordError(this, "بدء خادم المرافق", it)
+            }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -44,7 +40,15 @@ class TypingAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         if (instance === this) instance = null
+        runCatching { hideCursor() }
         super.onDestroy()
+    }
+
+    /** Absolute cursor position (Bluetooth-primary sync before a tap). */
+    fun setCursor(xFraction: Float, yFraction: Float): Boolean {
+        cursorX = xFraction.coerceIn(0f, 1f)
+        cursorY = yFraction.coerceIn(0f, 1f)
+        return moveCursor(0f, 0f)
     }
 
     /**
