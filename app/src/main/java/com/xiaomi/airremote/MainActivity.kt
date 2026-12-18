@@ -416,6 +416,10 @@ class MainActivity : Activity() {
             if (registered) showBondedDevices(autoOnly = true)
             else if (hasBluetoothPermissions()) registerHid()
         }
+        // Bluetooth data channel to the companion, in parallel.
+        if (hasBluetoothPermissions()) {
+            BleCompanionClient.ensureConnected(this)
+        }
         if (!companionConnected) {
             discoverCompanionHost { ready ->
                 if (ready) {
@@ -4605,7 +4609,32 @@ class MainActivity : Activity() {
                 try {
                     val mime = contentResolver.getType(uri)
                         ?: "application/octet-stream"
-                    val response = withContext(Dispatchers.IO) {
+                    val response = if (
+                        size <= 256 * 1024 &&
+                        BleCompanionClient.isConnected
+                    ) {
+                        // Small file: Bluetooth data channel.
+                        val bytes = withContext(Dispatchers.IO) {
+                            contentResolver.openInputStream(uri)
+                                ?.use { it.readBytes() }
+                                ?: throw IllegalStateException(
+                                    "تعذر قراءة الملف من الجوال"
+                                )
+                        }
+                        bar.progress = 50
+                        val (ok, message) = companionCommandSuspend(
+                            CompanionClient.buildCommand(
+                                "upload_small",
+                                text = android.util.Base64.encodeToString(
+                                    bytes, android.util.Base64.NO_WRAP
+                                ),
+                                pkg = name,
+                                percent = if (overwrite) 1 else 0
+                            )
+                        )
+                        if (ok) "{\"ok\":true}" else message
+                    } else withContext(Dispatchers.IO) {
+                        // Large file: Wi-Fi assists.
                         CompanionClient.uploadFile(
                             target.first, target.second, name, mime, size,
                             overwrite,
@@ -5485,6 +5514,22 @@ class MainActivity : Activity() {
                     android.media.AudioFormat.ENCODING_PCM_16BIT,
                     maxOf(minBuffer, 16_384)
                 )
+                if (BleCompanionClient.isConnected) {
+                    recorder.startRecording()
+                    val buffer = ByteArray(2048)
+                    while (micStreaming) {
+                        val n = recorder.read(buffer, 0, buffer.size)
+                        if (n > 0) {
+                            if (!BleCompanionClient.sendMicChunk(
+                                    buffer.copyOf(n)
+                                )
+                            ) break
+                        } else if (n < 0) {
+                            break
+                        }
+                    }
+                    return@thread
+                }
                 java.net.Socket().use { socket ->
                     socket.connect(
                         java.net.InetSocketAddress(
@@ -5831,6 +5876,26 @@ class MainActivity : Activity() {
     ): Pair<Boolean, String> {
         val target = companionTarget()
             ?: return false to "المرافق غير مضبوط"
+        // Bluetooth data channel is primary for typing, favorites,
+        // volume, tap/scroll, media casting, TV state/maintenance
+        // and small files. Wi-Fi assists with sharing/mirror/camera
+        // and large files, and carries commands when BLE is down.
+        val cmd = Regex("\"cmd\"\\s*:\\s*\"([a-z_]+)\"")
+            .find(body)?.groupValues?.get(1).orEmpty()
+        val wifiOnly = cmd in setOf(
+            "screenshot", "frame_stop", "file_list"
+        )
+        if (!wifiOnly && BleCompanionClient.isConnected) {
+            val bleResponse = withContext(Dispatchers.IO) {
+                BleCompanionClient.command(body, target.second)
+            }
+            if (bleResponse != null) {
+                return CompanionClient.isOk(bleResponse) to
+                    (CompanionClient.errorOf(bleResponse) ?: bleResponse)
+            }
+        } else if (!wifiOnly && hasBluetoothPermissions()) {
+            BleCompanionClient.ensureConnected(this)
+        }
         return try {
             val response = withContext(Dispatchers.IO) {
                 CompanionClient.commandWithRetry(target.first, target.second, body)
@@ -6711,23 +6776,9 @@ class MainActivity : Activity() {
         body: String,
         onResult: (Boolean, String) -> Unit
     ) {
-        val target = companionTarget() ?: run {
-            onResult(false, "المرافق غير مضبوط"); return
-        }
         activityScope.launch {
-            try {
-                val response = withContext(Dispatchers.IO) {
-                    CompanionClient.commandWithRetry(target.first, target.second, body)
-                }
-                onResult(
-                    CompanionClient.isOk(response),
-                    CompanionClient.errorOf(response) ?: response
-                )
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                onResult(false, error.message ?: "تعذر الاتصال بالمرافق")
-            }
+            val (ok, message) = companionCommandSuspend(body)
+            onResult(ok, message)
         }
     }
 
