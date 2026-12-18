@@ -6111,7 +6111,7 @@ class MainActivity : Activity() {
         var lastError = "تعذر الاتصال بالمرافق"
         while (channel != null) {
             val attempted = channel
-            val outcome: CommandRouter.Outcome
+            var outcome = CommandRouter.Outcome.NOT_READY
             when (attempted) {
                 CommandRouter.Channel.BLE -> {
                     if (!BleCompanionClient.isConnected) {
