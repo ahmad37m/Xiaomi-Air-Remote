@@ -63,6 +63,33 @@ object ErrorLog {
         writeEntries(context, updated)
     }
 
+    /**
+     * Record a crash synchronously (commit, not apply) so the entry
+     * survives the process death that follows.
+     */
+    @Synchronized
+    fun recordCrash(context: Context, error: Throwable) {
+        init(context)
+        runCatching {
+            val where = error.stackTrace.firstOrNull {
+                it.className.startsWith("com.xiaomi.airremote")
+            }
+            val detail = buildString {
+                append(error.javaClass.simpleName)
+                error.message?.let { append(": ").append(it) }
+                where?.let {
+                    append(" @ ").append(it.fileName ?: "?")
+                    append(":").append(it.lineNumber)
+                }
+            }
+            val updated = (readEntries(context) + Entry(
+                System.currentTimeMillis(), "انهيار", sanitize(detail).take(300)
+            )).takeLast(MAX_ENTRIES)
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putString(KEY_ENTRIES, encode(updated)).commit()
+        }
+    }
+
     @Synchronized
     fun entries(context: Context): List<Entry> {
         init(context)

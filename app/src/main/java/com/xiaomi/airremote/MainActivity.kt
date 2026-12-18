@@ -393,12 +393,22 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Record any crash in the error report before the process dies. */
+    private fun installCrashRecorder() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            runCatching { ErrorLog.recordCrash(this, error) }
+            previous?.uncaughtException(thread, error)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Companion TLS/pinning state must exist before any companion
         // traffic (auto-connect below can fire immediately).
         CompanionClient.init(this)
         ErrorLog.init(this)
+        installCrashRecorder()
         ErrorLog.record("التطبيق", "فتح التطبيق")
         sensorManager =
             getSystemService(Context.SENSOR_SERVICE) as SensorManager
@@ -1936,7 +1946,15 @@ class MainActivity : Activity() {
     private fun appIconView(packageName: String, size: Int): ImageView {
         return ImageView(this).apply {
             val iconFile = shortcutIconFile(packageName)
-            val bitmap = if (iconFile.exists()) BitmapFactory.decodeFile(iconFile.absolutePath) else null
+            // A corrupt or oversized cached icon must never crash
+            // the favorites row: fall back to the branded tile.
+            val bitmap = runCatching {
+                if (iconFile.exists() && iconFile.length() in 1..2_000_000) {
+                    BitmapFactory.decodeFile(iconFile.absolutePath)
+                } else {
+                    null
+                }
+            }.getOrNull()
             if (bitmap != null) setImageBitmap(bitmap)
             else setImageBitmap(fallbackIconBitmap(packageName))
             scaleType = ImageView.ScaleType.FIT_CENTER
@@ -2048,23 +2066,50 @@ class MainActivity : Activity() {
     }
 
     private fun loadSavedShortcuts() {
-        val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
-        val saved = prefs.getString("tv_shortcut_packages", "")
-            .orEmpty().split("\n").filter { it.matches(Regex("[A-Za-z0-9_.]+")) }
-        val alreadySeeded = prefs.getBoolean("favorites_seeded_v2", false)
-        val seeded = FavoritesLogic.seedDefaults(saved, alreadySeeded)
-        shortcutPackages.clear()
-        shortcutPackages.addAll(seeded)
-        if (seeded != saved || !alreadySeeded) {
-            val editor = prefs.edit()
-                .putBoolean("favorites_seeded_v2", true)
-                .putString("tv_shortcut_packages", seeded.joinToString("\n"))
-            for (app in KnownTvApps.defaults) {
-                if (!prefs.contains("tv_label_${app.packageName}")) {
-                    editor.putString("tv_label_${app.packageName}", app.label)
-                }
+        // Never let saved favorites crash startup: corrupt data is
+        // dropped element by element, and a wholly unusable value
+        // restores the defaults instead of closing on every open.
+        try {
+            val prefs = getSharedPreferences(
+                "xiaomi_air_remote", Context.MODE_PRIVATE
+            )
+            val raw = prefs.getString("tv_shortcut_packages", "")
+            val parsed = FavoritesLogic.parseSaved(raw)
+            val alreadySeeded =
+                prefs.getBoolean("favorites_seeded_v2", false)
+            val seeded = if (parsed == null) {
+                ErrorLog.record(
+                    "المفضلة",
+                    "بيانات مفضلة تالفة، استُعيدت الافتراضية"
+                )
+                KnownTvApps.defaults.map { it.packageName }
+            } else {
+                FavoritesLogic.seedDefaults(parsed, alreadySeeded)
             }
-            editor.apply()
+            shortcutPackages.clear()
+            shortcutPackages.addAll(seeded)
+            if (seeded != parsed || !alreadySeeded) {
+                val editor = prefs.edit()
+                    .putBoolean("favorites_seeded_v2", true)
+                    .putString(
+                        "tv_shortcut_packages",
+                        seeded.joinToString("\n")
+                    )
+                for (app in KnownTvApps.defaults) {
+                    if (!prefs.contains("tv_label_${app.packageName}")) {
+                        editor.putString(
+                            "tv_label_${app.packageName}", app.label
+                        )
+                    }
+                }
+                editor.apply()
+            }
+        } catch (error: Exception) {
+            ErrorLog.recordCrash(this, error)
+            shortcutPackages.clear()
+            shortcutPackages.addAll(
+                KnownTvApps.defaults.map { it.packageName }
+            )
         }
     }
 
@@ -2077,7 +2122,7 @@ class MainActivity : Activity() {
 
     private fun saveShortcutOrder() {
         getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
-            .edit().putString("tv_shortcut_packages", shortcutPackages.joinToString("\\n")).apply()
+            .edit().putString("tv_shortcut_packages", shortcutPackages.joinToString("\n")).apply()
         renderShortcutStrip()
     }
 
@@ -2189,20 +2234,15 @@ class MainActivity : Activity() {
                                 dragging && moved &&
                                     event.actionMasked ==
                                     MotionEvent.ACTION_UP -> {
-                                    val current =
-                                        shortcutPackages.indexOf(packageName)
-                                    if (current >= 0 &&
-                                        dragTargetIndex in
-                                        shortcutPackages.indices
-                                    ) {
-                                        shortcutPackages.removeAt(current)
-                                        shortcutPackages.add(
-                                            dragTargetIndex, packageName
-                                        )
-                                        saveShortcutOrder()
-                                        show("حُفظ ترتيب المفضلة")
-                                        renderShortcutStrip()
-                                    }
+                                    val reordered = FavoritesLogic.moveTo(
+                                        shortcutPackages.toList(),
+                                        packageName,
+                                        dragTargetIndex
+                                    )
+                                    shortcutPackages.clear()
+                                    shortcutPackages.addAll(reordered)
+                                    saveShortcutOrder()
+                                    show("حُفظ ترتيب المفضلة")
                                 }
                                 dragging && !moved ->
                                     showShortcutOptions(packageName, label)
@@ -2542,17 +2582,19 @@ class MainActivity : Activity() {
                                 MotionEvent.ACTION_UP &&
                                 dragTargetIndex != dragFromIndex
                             ) {
-                                val current =
-                                    shortcutPackages.indexOf(packageName)
-                                if (current >= 0) {
-                                    shortcutPackages.removeAt(current)
-                                    shortcutPackages.add(
-                                        dragTargetIndex, packageName
-                                    )
-                                    saveShortcutOrder()
-                                }
+                                val moved = FavoritesLogic.moveTo(
+                                    shortcutPackages.toList(),
+                                    packageName,
+                                    dragTargetIndex
+                                )
+                                shortcutPackages.clear()
+                                shortcutPackages.addAll(moved)
+                                saveShortcutOrder()
                             }
-                            renderRows()
+                            // Rebuild after this touch finishes:
+                            // removing the touched handle mid-dispatch
+                            // crashed the app while dragging.
+                            rowsContainer.post { renderRows() }
                             true
                         }
                         else -> false
