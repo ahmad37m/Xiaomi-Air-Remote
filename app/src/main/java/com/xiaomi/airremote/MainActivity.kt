@@ -798,14 +798,17 @@ class MainActivity : Activity() {
         titleColumn.addView(makeText("Mi Remote", 23f, whiteColor, true).apply {
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
             textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            includeFontPadding = true
             maxLines = 1
-        }, LinearLayout.LayoutParams(-1, dp(26)))
+        }, LinearLayout.LayoutParams(-1, dp(30)))
         status = makeText("● غير متصل", 11f, mutedColor, true).apply {
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
             textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            includeFontPadding = true
             maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
         }
-        titleColumn.addView(status, LinearLayout.LayoutParams(-1, dp(18)))
+        titleColumn.addView(status, LinearLayout.LayoutParams(-1, dp(22)))
         headerTop.addView(titleColumn, LinearLayout.LayoutParams(0, dp(52), 1f).apply {
             setMargins(0, 0, dp(8), 0)
         })
@@ -831,8 +834,11 @@ class MainActivity : Activity() {
         }
         powerColumn.addView(powerButton, LinearLayout.LayoutParams(dp(88), dp(88)))
         powerColumn.addView(
-            makeText("تشغيل / إيقاف", 11f, mutedColor),
-            LinearLayout.LayoutParams(-1, dp(20))
+            makeText("تشغيل / إيقاف", 11f, mutedColor).apply {
+                includeFontPadding = true
+                maxLines = 1
+            },
+            LinearLayout.LayoutParams(-1, dp(22))
         )
         headerActions.addView(
             powerColumn, LinearLayout.LayoutParams(0, dp(112), 1f)
@@ -887,8 +893,11 @@ class MainActivity : Activity() {
             assistantButton, LinearLayout.LayoutParams(dp(88), dp(88))
         )
         assistantColumn.addView(
-            makeText("المساعد الصوتي", 11f, mutedColor),
-            LinearLayout.LayoutParams(-1, dp(20))
+            makeText("المساعد الصوتي", 11f, mutedColor).apply {
+                includeFontPadding = true
+                maxLines = 1
+            },
+            LinearLayout.LayoutParams(-1, dp(22))
         )
         connectButton = makeButton("اتصال") { handleConnectionButton() }.apply {
             textSize = 13.5f
@@ -899,7 +908,7 @@ class MainActivity : Activity() {
         }
         headerActions.addView(connectButton, LinearLayout.LayoutParams(dp(76), dp(38)).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setMargins(dp(2), 0, dp(2), dp(22))
+            setMargins(dp(2), 0, dp(2), dp(24))
         })
         headerActions.addView(
             assistantColumn, LinearLayout.LayoutParams(0, dp(112), 1f)
@@ -929,7 +938,7 @@ class MainActivity : Activity() {
         root.addView(header)
 
         // TV apps row: always visible, above the mode switch.
-        root.addView(buildShortcutsSection(), LinearLayout.LayoutParams(-1, dp(122)).apply {
+        root.addView(buildShortcutsSection(), LinearLayout.LayoutParams(-1, -2).apply {
             topMargin = dp(6)
             bottomMargin = dp(6)
         })
@@ -949,7 +958,8 @@ class MainActivity : Activity() {
             button.textSize = 13f
             button.gravity = Gravity.CENTER
             button.setPadding(0, 0, 0, 0)
-            button.includeFontPadding = false
+            button.includeFontPadding = true
+            button.maxLines = 1
             button.compoundDrawablePadding = dp(7)
             modeSwitch.addView(button, LinearLayout.LayoutParams(0, dp(42), 1f).apply {
                 setMargins(dp(2), 0, dp(2), 0)
@@ -1039,10 +1049,10 @@ class MainActivity : Activity() {
             topMargin = dp(12)
         })
         dial.addView(dialButton("◀") { sendKey(0x50) }, FrameLayout.LayoutParams(dp(66), dp(66), Gravity.START or Gravity.CENTER_VERTICAL).apply {
-            leftMargin = dp(12)
+            marginStart = dp(12)
         })
         dial.addView(dialButton("▶") { sendKey(0x4F) }, FrameLayout.LayoutParams(dp(66), dp(66), Gravity.END or Gravity.CENTER_VERTICAL).apply {
-            rightMargin = dp(12)
+            marginEnd = dp(12)
         })
         dial.addView(dialButton("▼") { sendKey(0x51) }, FrameLayout.LayoutParams(dp(66), dp(66), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
             bottomMargin = dp(12)
@@ -1119,7 +1129,7 @@ class MainActivity : Activity() {
                 setTextColor(accentColor)
             }
         }
-        mediaRow.addView(mediaButton("⏮", 0x00B6), LinearLayout.LayoutParams(dp(52), dp(48)).apply {
+        mediaRow.addView(mediaButton("⏮", 0x00B6), LinearLayout.LayoutParams(0, dp(48), 1f).apply {
             setMargins(dp(2), 0, dp(2), 0)
         })
         mediaRow.addView(mediaButton("❚❚", 0x00CD).apply {
@@ -1130,10 +1140,10 @@ class MainActivity : Activity() {
                     setStroke(dp(1), accentColor)
                 }
             },
-            LinearLayout.LayoutParams(dp(60), dp(48)).apply {
+            LinearLayout.LayoutParams(0, dp(48), 1.15f).apply {
                 setMargins(dp(2), 0, dp(2), 0)
             })
-        mediaRow.addView(mediaButton("⏭", 0x00B5), LinearLayout.LayoutParams(dp(52), dp(48)).apply {
+        mediaRow.addView(mediaButton("⏭", 0x00B5), LinearLayout.LayoutParams(0, dp(48), 1f).apply {
             setMargins(dp(2), 0, dp(2), 0)
         })
         // Volume per Ahmad's spec: buttons only, no permanent bar.
@@ -1182,7 +1192,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         })
         mediaRow.addView(volumeStepButton("−", 0x00EA, -1),
-            LinearLayout.LayoutParams(dp(46), dp(48)).apply {
+            LinearLayout.LayoutParams(0, dp(48), 1f).apply {
                 setMargins(dp(1), 0, dp(1), 0)
             })
         volumeLabel = makeText("", 15f, accentColor, true).apply {
@@ -1203,11 +1213,11 @@ class MainActivity : Activity() {
                 radius = 20, iconSize = 26
             )
         }
-        mediaRow.addView(mute, LinearLayout.LayoutParams(dp(46), dp(48)).apply {
+        mediaRow.addView(mute, LinearLayout.LayoutParams(0, dp(48), 1f).apply {
             setMargins(dp(1), 0, dp(1), 0)
         })
         mediaRow.addView(volumeStepButton("+", 0x00E9, 1),
-            LinearLayout.LayoutParams(dp(46), dp(48)).apply {
+            LinearLayout.LayoutParams(0, dp(48), 1f).apply {
                 setMargins(dp(1), 0, dp(1), 0)
             })
         mediaColumn.addView(mediaRow, LinearLayout.LayoutParams(-1, dp(52)))
@@ -1254,8 +1264,9 @@ class MainActivity : Activity() {
             for (id in bottomOrder) {
                 val item = bottomItems.getValue(id)
                 (item.parent as? android.view.ViewGroup)?.removeView(item)
-                item.includeFontPadding = false
+                item.includeFontPadding = true
                 item.gravity = Gravity.CENTER
+                item.maxLines = 1
                 item.background = null
                 item.compoundDrawablePadding = dp(3)
                 item.setCompoundDrawables(
@@ -1832,16 +1843,16 @@ class MainActivity : Activity() {
                     intArrayOf(
                         Color.rgb(240, 214, 130), accentColor
                     )
-                ).apply { cornerRadius = dp(22).toFloat() }
+                ).apply { cornerRadius = dp(21).toFloat() }
             } else {
-                shape(Color.TRANSPARENT, 22)
+                shape(Color.TRANSPARENT, 21)
             }
             button.setTextColor(
                 if (active) Color.rgb(24, 20, 10) else whiteColor
             )
             val iconColor =
                 if (active) Color.rgb(24, 20, 10) else accentColor
-            button.setCompoundDrawables(
+            button.setCompoundDrawablesRelative(
                 modeIconDrawable(mode, iconColor), null, null, null
             )
         }
@@ -1900,7 +1911,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
         }
         scroll.addView(shortcutStrip, FrameLayout.LayoutParams(-2, -1))
-        section.addView(scroll, LinearLayout.LayoutParams(-1, dp(80)).apply { topMargin = dp(6) })
+        section.addView(scroll, LinearLayout.LayoutParams(-1, dp(84)).apply { topMargin = dp(6) })
         renderShortcutStrip()
         return section
     }
@@ -2207,10 +2218,11 @@ class MainActivity : Activity() {
             }
             item.addView(appIconView(packageName, 58))
             item.addView(makeText(label, 10f, whiteColor, true).apply {
+                includeFontPadding = true
                 maxLines = 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
-            }, LinearLayout.LayoutParams(dp(66), dp(18)).apply { topMargin = dp(3) })
-            shortcutStrip.addView(item, LinearLayout.LayoutParams(dp(66), dp(78)).apply {
+            }, LinearLayout.LayoutParams(dp(66), dp(20)).apply { topMargin = dp(3) })
+            shortcutStrip.addView(item, LinearLayout.LayoutParams(dp(66), dp(82)).apply {
                 setMargins(dp(2), 0, dp(2), 0)
             })
         }
@@ -2225,11 +2237,11 @@ class MainActivity : Activity() {
                 background = shape(Color.rgb(24, 23, 20), 16, goldStroke())
             }, LinearLayout.LayoutParams(dp(58), dp(58)))
             addView(makeText("إضافة", 10f, mutedColor, true),
-                LinearLayout.LayoutParams(dp(66), dp(18)).apply {
+                LinearLayout.LayoutParams(dp(66), dp(20)).apply {
                     topMargin = dp(3)
                 })
         }
-        shortcutStrip.addView(addItem, LinearLayout.LayoutParams(dp(66), dp(78)).apply {
+        shortcutStrip.addView(addItem, LinearLayout.LayoutParams(dp(66), dp(82)).apply {
             setMargins(dp(2), 0, dp(2), 0)
         })
     }
@@ -2445,7 +2457,7 @@ class MainActivity : Activity() {
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(8), dp(12), dp(8))
-            setBackgroundColor(Color.rgb(23, 23, 27))
+            setBackgroundColor(Color.TRANSPARENT)
         }
         content.addView(
             makeText(
@@ -2589,7 +2601,7 @@ class MainActivity : Activity() {
         }
         renderRows()
         val scroll = ScrollView(this).apply {
-            setBackgroundColor(Color.rgb(23, 23, 27))
+            setBackgroundColor(Color.TRANSPARENT)
             addView(content)
         }
         manageDialog = themedBuilder()
@@ -3931,10 +3943,11 @@ class MainActivity : Activity() {
                 cy - (okPaint.descent() + okPaint.ascent()) / 2f, okPaint
             )
             val border = strokePaint(goldStroke(), 1)
+            val inset = border.strokeWidth / 2f
             canvas.drawRoundRect(
                 android.graphics.RectF(
-                    rect.left + 0.5f, rect.top + 0.5f,
-                    rect.right - 0.5f, rect.bottom - 0.5f
+                    rect.left + inset, rect.top + inset,
+                    rect.right - inset, rect.bottom - inset
                 ), dp(24).toFloat(), dp(24).toFloat(), border
             )
         }
@@ -4616,7 +4629,7 @@ class MainActivity : Activity() {
         val form = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), dp(12))
-            background = shape(Color.rgb(23, 23, 27), 20, goldStroke())
+            background = null
         }
         lateinit var dialog: AlertDialog
         // Icons + direction arrow only, no text (Ahmad's request):
