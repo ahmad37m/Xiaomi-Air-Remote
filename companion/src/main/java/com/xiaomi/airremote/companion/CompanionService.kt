@@ -47,6 +47,8 @@ class CompanionService private constructor(private val appContext: Context) {
                 CompanionPrefs.recordError(appContext, "إعلان المرافق على الشبكة", it)
             }
         thread(name = "companion-http", isDaemon = true) { serve() }
+        // Bluetooth data channel alongside Wi-Fi, both together.
+        runCatching { BleCompanionServer.start(appContext) }
     }
 
     fun stopServer() {
@@ -937,6 +939,36 @@ class CompanionService private constructor(private val appContext: Context) {
                     ) 200 to Protocol.okJson()
                     else 500 to Protocol.errorJson("تعذر تنفيذ السحب")
                 }
+                "upload_small" -> {
+                    // Small file over the Bluetooth data channel:
+                    // base64 body, capped, saved to Download/Mi Remote.
+                    val name = Protocol.sanitizeFileName(
+                        command.pkg.orEmpty()
+                    )
+                    val data = runCatching {
+                        android.util.Base64.decode(
+                            command.text.orEmpty(),
+                            android.util.Base64.DEFAULT
+                        )
+                    }.getOrNull()
+                    when {
+                        name.isBlank() || data == null ->
+                            400 to Protocol.errorJson("ملف غير صالح")
+                        data.size > 256 * 1024 ->
+                            413 to Protocol.errorJson(
+                                "الملف كبير لقناة البلوتوث؛ يُرسل عبر الوايفاي"
+                            )
+                        else -> {
+                            val result = receiveUpload(
+                                java.io.ByteArrayInputStream(data),
+                                data.size.toLong(), name,
+                                overwrite = command.percent == 1,
+                                mime = "application/octet-stream"
+                            )
+                            result
+                        }
+                    }
+                }
                 "cast_media" -> {
                     val url = command.text.orEmpty()
                     if (url.isBlank()) {
@@ -995,6 +1027,82 @@ class CompanionService private constructor(private val appContext: Context) {
             state = "تعذر بدء خدمة المرافق"
             CompanionPrefs.recordError(context, "طلب بدء خدمة المرافق", it)
         }.getOrDefault(false)
+
+        /**
+         * Bluetooth-channel command: same command set as Wi-Fi, but
+         * the paired token travels inside the JSON and is verified
+         * before anything executes.
+         */
+        fun executeBleCommand(context: Context, body: String): String {
+            val presented = Regex("\"token\"\\s*:\\s*\"([^\"]*)\"")
+                .find(body)?.groupValues?.get(1).orEmpty()
+            val expected = CompanionPrefs.token(context)
+            val ok = presented.isNotEmpty() &&
+                java.security.MessageDigest.isEqual(
+                    presented.toByteArray(Charsets.UTF_8),
+                    expected.toByteArray(Charsets.UTF_8)
+                )
+            if (!ok) return Protocol.errorJson("رمز إقران غير صحيح")
+            val server = instance ?: synchronized(this) {
+                instance ?: CompanionService(
+                    context.applicationContext
+                ).also { instance = it }
+            }
+            server.startServer()
+            return server.execute(body).second
+        }
+
+        @Volatile private var micTrack: android.media.AudioTrack? = null
+
+        /** Assistant voice PCM16 mono 16 kHz over Bluetooth. */
+        fun playMicChunk(chunk: ByteArray) {
+            runCatching {
+                val track = micTrack ?: run {
+                    val rate = 16_000
+                    val minBuffer =
+                        android.media.AudioTrack.getMinBufferSize(
+                            rate,
+                            android.media.AudioFormat.CHANNEL_OUT_MONO,
+                            android.media.AudioFormat.ENCODING_PCM_16BIT
+                        )
+                    android.media.AudioTrack.Builder()
+                        .setAudioAttributes(
+                            android.media.AudioAttributes.Builder()
+                                .setUsage(
+                                    android.media.AudioAttributes.USAGE_MEDIA
+                                )
+                                .setContentType(
+                                    android.media.AudioAttributes
+                                        .CONTENT_TYPE_SPEECH
+                                )
+                                .build()
+                        )
+                        .setAudioFormat(
+                            android.media.AudioFormat.Builder()
+                                .setSampleRate(rate)
+                                .setEncoding(
+                                    android.media.AudioFormat
+                                        .ENCODING_PCM_16BIT
+                                )
+                                .setChannelMask(
+                                    android.media.AudioFormat
+                                        .CHANNEL_OUT_MONO
+                                )
+                                .build()
+                        )
+                        .setBufferSizeInBytes(maxOf(minBuffer, 16_384))
+                        .build()
+                        .also { it.play(); micTrack = it }
+                }
+                track.write(chunk, 0, chunk.size)
+            }
+        }
+
+        fun stopMicStream() {
+            runCatching { micTrack?.stop() }
+            runCatching { micTrack?.release() }
+            micTrack = null
+        }
 
         /** Full restart for the on-screen recovery button. */
         fun restart(context: Context): Boolean {
