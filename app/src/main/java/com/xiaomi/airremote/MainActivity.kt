@@ -5135,7 +5135,7 @@ class MainActivity : Activity() {
                         )
                     }
                     if (error == null) {
-                        pendingUri?.let { uri ->
+                        if (Build.VERSION.SDK_INT >= 29) pendingUri?.let { uri ->
                             val values = android.content.ContentValues()
                                 .apply {
                                     put(

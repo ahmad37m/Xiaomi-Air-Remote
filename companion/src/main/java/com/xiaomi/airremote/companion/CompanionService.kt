@@ -579,7 +579,7 @@ class CompanionService private constructor(private val appContext: Context) {
                     "انقطع النقل قبل اكتمال الملف؛ أعد المحاولة"
                 )
             }
-            pendingUri?.let { uri ->
+            if (android.os.Build.VERSION.SDK_INT >= 29) pendingUri?.let { uri ->
                 val done = android.content.ContentValues().apply {
                     put(
                         android.provider.MediaStore.MediaColumns.IS_PENDING, 0
@@ -1220,11 +1220,12 @@ class CompanionService private constructor(private val appContext: Context) {
                 ).also { instance = it }
             }
             server.startServer()
-            return commandDedupe.execute(id, now) {
+            val result = commandDedupe.execute(id, now) {
                 val executed = server.execute(body)
                 auditSensitive(context, "ble", command, executed.first)
                 executed
             }.second
+            return Protocol.withAck(result, command.seq)
         }
 
         @Volatile private var micTrack: android.media.AudioTrack? = null
