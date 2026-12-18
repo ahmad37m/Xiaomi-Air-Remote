@@ -963,7 +963,7 @@ class CompanionService private constructor(private val appContext: Context) {
                                 java.io.ByteArrayInputStream(data),
                                 data.size.toLong(), name,
                                 overwrite = command.percent == 1,
-                                mime = "application/octet-stream"
+                                mimeType = "application/octet-stream"
                             )
                             result
                         }
