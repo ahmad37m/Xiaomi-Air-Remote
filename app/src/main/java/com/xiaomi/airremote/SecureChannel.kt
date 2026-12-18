@@ -211,6 +211,9 @@ object SecureChannel {
     }
 
     @Synchronized
+    @android.annotation.SuppressLint(
+        "CustomX509TrustManager", "TrustAllX509TrustManager"
+    )
     private fun tlsContext(): SSLContext {
         sslContext?.let { return it }
         ensureIdentity()

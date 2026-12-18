@@ -133,6 +133,11 @@ class CompanionService private constructor(private val appContext: Context) {
                     @Suppress("DEPRECATION")
                     android.app.Notification.Builder(appContext)
                 }
+                if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                    appContext.checkSelfPermission(
+                        android.Manifest.permission.POST_NOTIFICATIONS
+                    ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                ) return@runCatching
                 manager.notify(
                     (System.currentTimeMillis() % 100000).toInt(),
                     builder
