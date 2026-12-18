@@ -31,6 +31,7 @@ import kotlin.concurrent.thread
  * own write characteristic. Every command must carry the paired
  * companion token, exactly like the Wi-Fi channel.
  */
+@android.annotation.SuppressLint("MissingPermission")
 object BleCompanionServer {
     val SERVICE_UUID: UUID =
         UUID.fromString("6d697265-6d6f-7465-0001-000000000001")

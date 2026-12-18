@@ -4379,57 +4379,42 @@ class MainActivity : Activity() {
             background = shape(Color.rgb(23, 23, 27), 20, goldStroke())
         }
         lateinit var dialog: AlertDialog
-        fun option(title: String, subtitle: String, action: () -> Unit) {
-            val button = makeButton("$title\n$subtitle") {
+        // Icons + direction arrow only, no text (Ahmad's request):
+        // screen -> phone, phone -> screen, file with arrows, etc.
+        fun option(icons: String, description: String, action: () -> Unit) {
+            val button = makeButton(icons) {
                 dialog.dismiss(); action()
             }.apply {
                 background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
                 setTextColor(accentColor)
-                textSize = 14f
+                textSize = 30f
                 gravity = Gravity.CENTER
-                includeFontPadding = true
-                setLineSpacing(0f, 1.25f)
+                contentDescription = description
                 setPadding(dp(12), dp(10), dp(12), dp(10))
             }
-            form.addView(button, LinearLayout.LayoutParams(-1, dp(78)).apply {
+            form.addView(button, LinearLayout.LayoutParams(-1, dp(72)).apply {
                 bottomMargin = dp(10)
             })
         }
-        option(
-            "من الشاشة للجوال",
-            "TV Mirror — عرض شاشة التلفزيون على جوالك"
-        ) { startTvMirror(null) }
-        option(
-            "من الجوال للشاشة",
-            "Share Screen — عرض شاشة جوالك على التلفزيون"
-        ) { requestShareScreen() }
-        option(
-            "نقل ملفات إلى الشاشة",
-            "نسخ ملفات من جوالك إلى تخزين الشاشة Download/Mi Remote"
-        ) { requestSendFiles() }
-        option(
-            "استقبال ملفات من الشاشة",
-            "اختيار ملفات من تخزين الشاشة وحفظها في جوالك Download/Mi Remote"
-        ) { requestReceiveFiles() }
-        option(
-            "عرض وسائط على الشاشة",
-            "فيديو أو صورة أو صوت من جوالك مباشرة دون نسخ الملف"
-        ) { requestCastMedia() }
-        option(
-            "كاميرا الجوال على الشاشة",
-            "بث كاميرا جوالك مباشرة إلى التلفزيون"
-        ) { requestCameraCast() }
-        option(
-            "ميكروفون الجوال على الشاشة",
-            "صوتك من الجوال يخرج من سماعات التلفزيون مباشرة"
-        ) { requestMicCast() }
-        val close = makeButton("إغلاق") { dialog.dismiss() }.apply {
+        option("📺  ➜  📱", "من الشاشة للجوال") { startTvMirror(null) }
+        option("📱  ➜  📺", "من الجوال للشاشة") { requestShareScreen() }
+        option("📁  ⇄  📺", "نقل ملفات إلى الشاشة") { requestSendFiles() }
+        option("📺  ⇄  📁", "استقبال ملفات من الشاشة") {
+            requestReceiveFiles()
+        }
+        option("🎬  ➜  📺", "عرض وسائط على الشاشة") { requestCastMedia() }
+        option("📷  ➜  📺", "كاميرا الجوال على الشاشة") {
+            requestCameraCast()
+        }
+        option("🎙  ➜  📺", "ميكروفون الجوال على الشاشة") {
+            requestMicCast()
+        }
+        val close = makeButton("✕") { dialog.dismiss() }.apply {
             background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
             includeFontPadding = true
         }
         form.addView(close, LinearLayout.LayoutParams(-1, dp(46)))
         dialog = themedBuilder()
-            .setTitle("Share Screen / TV Mirror")
             .setView(ScrollView(this).apply { addView(form) })
             .create()
         dialog.show()
