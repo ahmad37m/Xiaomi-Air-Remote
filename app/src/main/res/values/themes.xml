@@ -16,4 +16,15 @@
         <item name="android:textColor">#D4AF37</item>
         <item name="android:textSize">15sp</item>
     </style>
+    <style name="MiRemoteDialogBlack" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:windowBackground">#000000</item>
+        <item name="android:colorAccent">#D4AF37</item>
+        <item name="android:colorControlActivated">#D4AF37</item>
+        <item name="android:colorControlNormal">#8A8272</item>
+        <item name="android:textColorPrimary">#FFFFFF</item>
+        <item name="android:textColorSecondary">#C9BFA8</item>
+        <item name="android:textColorHint">#8A8272</item>
+        <item name="android:editTextColor">#FFFFFF</item>
+        <item name="android:buttonBarButtonStyle">@style/MiRemoteDialogButton</item>
+    </style>
 </resources>

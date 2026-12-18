@@ -1,16 +1,33 @@
 package com.xiaomi.airremote.companion
 
-import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
-import android.os.IBinder
 import java.net.ServerSocket
 import java.net.Socket
 import kotlin.concurrent.thread
 
-/** Foreground service hosting the local-network HTTP command server. */
-class CompanionService : Service() {
+/**
+ * Local-network HTTP command server, hosted in-process -- NOT an Android
+ * started Service. A plain started service is stopped by Android's
+ * background limits minutes after the companion UI closes, which looked
+ * like the companion "closing automatically" and killed every advanced
+ * feature; a foreground service started from accessibility/boot is
+ * forbidden and gets the process killed. Hosting the server in the
+ * process itself means the bound accessibility service (and the open
+ * companion UI) keep it alive with no service-start restrictions.
+ */
+class CompanionService private constructor(private val appContext: Context) {
+
+    private val contentResolver get() = appContext.contentResolver
+    private val packageManager get() = appContext.packageManager
+    private val resources get() = appContext.resources
+    private fun <T> getSystemService(cls: Class<T>): T? =
+        appContext.getSystemService(cls)
+    private fun getSystemService(name: String): Any? =
+        appContext.getSystemService(name)
+    private fun startActivity(intent: Intent) =
+        appContext.startActivity(intent)
 
     @Volatile private var running = false
     private var serverSocket: ServerSocket? = null
@@ -18,33 +35,30 @@ class CompanionService : Service() {
     private var nsdListener: android.net.nsd.NsdManager.RegistrationListener? =
         null
 
-    override fun onBind(intent: Intent?): IBinder? = null
-
-    override fun onCreate() {
-        super.onCreate()
-        // Do NOT call startForeground() here. This service is also started
-        // from the accessibility service and from BOOT_COMPLETED, where a
-        // dataSync foreground service is forbidden on recent Android TV:
-        // startForeground() then throws, and because startForegroundService()
-        // was used the system kills the whole process -- which also unbinds
-        // the accessibility service, so its toggle flips straight back off.
-        // The bound accessibility service keeps this process alive anyway.
-        running = true
+    /** Idempotent: safe from app, activity and accessibility alike. */
+    fun startServer() {
+        synchronized(this) {
+            if (running) return
+            running = true
+        }
         state = "جارٍ بدء خادم المرافق…"
-        advertiseOnLocalNetwork()
+        runCatching { advertiseOnLocalNetwork() }
+            .onFailure {
+                CompanionPrefs.recordError(appContext, "إعلان المرافق على الشبكة", it)
+            }
         thread(name = "companion-http", isDaemon = true) { serve() }
+        // Bluetooth data channel alongside Wi-Fi, both together.
+        runCatching { BleCompanionServer.start(appContext) }
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int =
-        START_STICKY
-
-    override fun onDestroy() {
+    fun stopServer() {
         running = false
         runCatching { serverSocket?.close() }
         runCatching {
             nsdListener?.let { nsdManager?.unregisterService(it) }
         }
-        super.onDestroy()
+        nsdListener = null
+        state = "خدمة المرافق متوقفة"
     }
 
     /**
@@ -91,7 +105,7 @@ class CompanionService : Service() {
         android.os.Handler(android.os.Looper.getMainLooper()).post {
             runCatching {
                 android.widget.Toast.makeText(
-                    this,
+                    appContext,
                     "استُلم ملف من الجوال: $name في Download/Mi Remote ✅",
                     android.widget.Toast.LENGTH_LONG
                 ).show()
@@ -112,11 +126,11 @@ class CompanionService : Service() {
                     android.os.Build.VERSION.SDK_INT >= 26
                 ) {
                     android.app.Notification.Builder(
-                        this, "mi_remote_files"
+                        appContext, "mi_remote_files"
                     )
                 } else {
                     @Suppress("DEPRECATION")
-                    android.app.Notification.Builder(this)
+                    android.app.Notification.Builder(appContext)
                 }
                 manager.notify(
                     (System.currentTimeMillis() % 100000).toInt(),
@@ -138,7 +152,7 @@ class CompanionService : Service() {
         android.os.Handler(android.os.Looper.getMainLooper()).post {
             runCatching {
                 android.widget.Toast.makeText(
-                    this,
+                    appContext,
                     "أُرسل ملف إلى الجوال: $name ✅",
                     android.widget.Toast.LENGTH_LONG
                 ).show()
@@ -155,7 +169,7 @@ class CompanionService : Service() {
                 ServerSocket(Protocol.PORT).use { server ->
                     serverSocket = server
                     state = "الخدمة تعمل وتستقبل أوامر الريموت"
-                    CompanionPrefs.clearError(this)
+                    CompanionPrefs.clearError(appContext)
                     delayMs = 1_000L
                     while (running) {
                         val client = runCatching { server.accept() }.getOrNull()
@@ -164,7 +178,7 @@ class CompanionService : Service() {
                             runCatching { handle(client) }
                                 .onFailure {
                                     CompanionPrefs.recordError(
-                                        this, "معالجة أمر من الريموت", it,
+                                        appContext, "معالجة أمر من الريموت", it,
                                     )
                                 }
                         }
@@ -173,7 +187,7 @@ class CompanionService : Service() {
             } catch (e: Exception) {
                 if (!running) return
                 state = "المنفذ ${Protocol.PORT} مشغول أو تعذر فتحه، إعادة محاولة…"
-                CompanionPrefs.recordError(this, "فتح منفذ المرافق", e)
+                CompanionPrefs.recordError(appContext, "فتح منفذ المرافق", e)
             }
             if (running) {
                 runCatching { Thread.sleep(delayMs) }
@@ -219,10 +233,35 @@ class CompanionService : Service() {
             val tokenMatches = presented != null &&
                 java.security.MessageDigest.isEqual(
                     presented.toByteArray(Charsets.UTF_8),
-                    CompanionPrefs.token(this).toByteArray(Charsets.UTF_8)
+                    CompanionPrefs.token(appContext).toByteArray(Charsets.UTF_8)
                 )
             val authorized = tokenMatches &&
                 !authLockedOut(s.inetAddress?.hostAddress)
+            if (path.startsWith("/pair")) {
+                val (status, payload) =
+                    if (CompanionPrefs.pairingWindowOpen(appContext) &&
+                        !authLockedOut(s.inetAddress?.hostAddress)
+                    ) {
+                        CompanionPrefs.markPaired(appContext)
+                        200 to "{\"ok\":true,\"token\":\"" +
+                            CompanionPrefs.token(appContext) + "\"}"
+                    } else {
+                        recordAuthFailure(s.inetAddress?.hostAddress)
+                        403 to Protocol.errorJson(
+                            "افتح تطبيق المرافق على الشاشة أولاً للإقران التلقائي"
+                        )
+                    }
+                val bytes = payload.toByteArray(Charsets.UTF_8)
+                val head = "HTTP/1.1 $status OK\r\n" +
+                    "Content-Type: application/json; charset=utf-8\r\n" +
+                    "Content-Length: ${bytes.size}\r\n" +
+                    "Connection: close\r\n\r\n"
+                s.getOutputStream().apply {
+                    write(head.toByteArray(Charsets.UTF_8))
+                    write(bytes); flush()
+                }
+                return
+            }
             if (!tokenMatches) {
                 recordAuthFailure(s.inetAddress?.hostAddress)
             }
@@ -259,7 +298,7 @@ class CompanionService : Service() {
                     if (wasStopped) {
                         runCatching {
                             startActivity(
-                                Intent(this, FrameActivity::class.java)
+                                Intent(appContext, FrameActivity::class.java)
                                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             )
                         }
@@ -442,7 +481,7 @@ class CompanionService : Service() {
                     }\""
             )
         } catch (e: Exception) {
-            CompanionPrefs.recordError(this, "استقبال ملف من الجوال", e)
+            CompanionPrefs.recordError(appContext, "استقبال ملف من الجوال", e)
             500 to Protocol.errorJson(
                 "تعذر حفظ الملف على الشاشة: ${e.message ?: "خطأ"}"
             )
@@ -592,7 +631,7 @@ class CompanionService : Service() {
         android.os.Handler(android.os.Looper.getMainLooper()).post {
             runCatching {
                 android.widget.Toast.makeText(
-                    this, "ميكروفون الجوال يعمل على الشاشة 🎙",
+                    appContext, "ميكروفون الجوال يعمل على الشاشة 🎙",
                     android.widget.Toast.LENGTH_SHORT
                 ).show()
             }
@@ -606,7 +645,7 @@ class CompanionService : Service() {
                 if (n > 0) track.write(buffer, 0, n)
             }
         } catch (e: Exception) {
-            CompanionPrefs.recordError(this, "تشغيل ميكروفون الجوال", e)
+            CompanionPrefs.recordError(appContext, "تشغيل ميكروفون الجوال", e)
         } finally {
             runCatching { track.stop() }
             runCatching { track.release() }
@@ -649,7 +688,7 @@ class CompanionService : Service() {
             ) == 1
         }.getOrDefault(false)
         return Protocol.okJson(
-            "\"app\":\"mi-remote-companion\",\"version\":\"1.0.4\"," +
+            "\"app\":\"mi-remote-companion\",\"version\":\"1.0.7\"," +
                 "\"model\":\"${Protocol.escape(
                     android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL
                 )}\"," +
@@ -661,7 +700,7 @@ class CompanionService : Service() {
                 "\"ip\":\"${Protocol.escape(ip)}\"," +
                 "\"storageFreeMb\":$storage,\"memoryFreeMb\":$memory," +
                 "\"lastError\":\"${Protocol.escape(
-                    CompanionPrefs.lastError(this).orEmpty()
+                    CompanionPrefs.lastError(appContext).orEmpty()
                 )}\"," +
                 "\"foreground\":\"${Protocol.escape(
                     TypingAccessibilityService.foregroundPackage.orEmpty()
@@ -805,6 +844,74 @@ class CompanionService : Service() {
                         "لا يوجد عنصر مركّز قابل للاختيار"
                     )
                 }
+                "cursor_move", "cursor_scroll" -> {
+                    val service = TypingAccessibilityService.instance
+                        ?: return 503 to Protocol.errorJson(
+                            "فعّل خدمة إمكانية الوصول على الشاشة أولاً"
+                        )
+                    val v = command.text.orEmpty().split(",")
+                        .mapNotNull { it.toFloatOrNull()?.div(1000f) }
+                    if (v.size != 2) {
+                        400 to Protocol.errorJson("حركة مؤشر غير صالحة")
+                    } else if (command.cmd == "cursor_move") {
+                        if (service.moveCursor(v[0], v[1]))
+                            200 to Protocol.okJson()
+                        else 500 to Protocol.errorJson("تعذر تحريك المؤشر")
+                    } else {
+                        if (service.scrollCursor(v[0], v[1]))
+                            200 to Protocol.okJson()
+                        else 500 to Protocol.errorJson("تعذر التمرير")
+                    }
+                }
+                "cursor_set" -> {
+                    val service = TypingAccessibilityService.instance
+                        ?: return 503 to Protocol.errorJson(
+                            "فعّل خدمة إمكانية الوصول على الشاشة أولاً"
+                        )
+                    val v = command.text.orEmpty().split(",")
+                        .mapNotNull { it.toFloatOrNull()?.div(1000f) }
+                    if (v.size != 2) {
+                        400 to Protocol.errorJson("موضع مؤشر غير صالح")
+                    } else if (service.setCursor(v[0], v[1])) {
+                        200 to Protocol.okJson()
+                    } else {
+                        500 to Protocol.errorJson("تعذر ضبط موضع المؤشر")
+                    }
+                }
+                "cursor_tap" -> {
+                    val service = TypingAccessibilityService.instance
+                        ?: return 503 to Protocol.errorJson(
+                            "فعّل خدمة إمكانية الوصول على الشاشة أولاً"
+                        )
+                    if (service.tapCursor()) 200 to Protocol.okJson()
+                    else 500 to Protocol.errorJson("تعذر النقر عند المؤشر")
+                }
+                "cursor_center" -> {
+                    val service = TypingAccessibilityService.instance
+                        ?: return 503 to Protocol.errorJson(
+                            "فعّل خدمة إمكانية الوصول على الشاشة أولاً"
+                        )
+                    if (service.centerCursor()) 200 to Protocol.okJson()
+                    else 500 to Protocol.errorJson("تعذر توسيط المؤشر")
+                }
+                "cursor_hide" -> {
+                    TypingAccessibilityService.instance?.hideCursor()
+                    200 to Protocol.okJson()
+                }
+                "pairing_code" -> {
+                    val service = TypingAccessibilityService.instance
+                        ?: return 503 to Protocol.errorJson(
+                            "فعّل خدمة إمكانية الوصول على الشاشة أولاً"
+                        )
+                    val code = service.visiblePairingCode()
+                    if (code == null) {
+                        404 to Protocol.errorJson("لا رمز ظاهر على الشاشة بعد")
+                    } else {
+                        200 to Protocol.okJson(
+                            "\"code\":\"${Protocol.escape(code)}\""
+                        )
+                    }
+                }
                 "foreground" -> 200 to Protocol.okJson(
                     "\"foreground\":\"${Protocol.escape(
                         TypingAccessibilityService.foregroundPackage.orEmpty()
@@ -832,6 +939,36 @@ class CompanionService : Service() {
                     ) 200 to Protocol.okJson()
                     else 500 to Protocol.errorJson("تعذر تنفيذ السحب")
                 }
+                "upload_small" -> {
+                    // Small file over the Bluetooth data channel:
+                    // base64 body, capped, saved to Download/Mi Remote.
+                    val name = Protocol.sanitizeFileName(
+                        command.pkg.orEmpty()
+                    )
+                    val data = runCatching {
+                        android.util.Base64.decode(
+                            command.text.orEmpty(),
+                            android.util.Base64.DEFAULT
+                        )
+                    }.getOrNull()
+                    when {
+                        name.isBlank() || data == null ->
+                            400 to Protocol.errorJson("ملف غير صالح")
+                        data.size > 256 * 1024 ->
+                            413 to Protocol.errorJson(
+                                "الملف كبير لقناة البلوتوث؛ يُرسل عبر الوايفاي"
+                            )
+                        else -> {
+                            val result = receiveUpload(
+                                java.io.ByteArrayInputStream(data),
+                                data.size.toLong(), name,
+                                overwrite = command.percent == 1,
+                                mimeType = "application/octet-stream"
+                            )
+                            result
+                        }
+                    }
+                }
                 "cast_media" -> {
                     val url = command.text.orEmpty()
                     if (url.isBlank()) {
@@ -839,7 +976,7 @@ class CompanionService : Service() {
                     } else {
                         CastStore.stopped = false
                         startActivity(
-                            Intent(this, CastActivity::class.java)
+                            Intent(appContext, CastActivity::class.java)
                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                 .putExtra("url", url)
                                 .putExtra("mime", command.pkg.orEmpty())
@@ -870,20 +1007,108 @@ class CompanionService : Service() {
         /** Human-readable service state for the TV screen. */
         @Volatile var state: String = "الخدمة لم تبدأ بعد"
 
+        @Volatile private var instance: CompanionService? = null
+
         /**
-         * Plain started service only -- never startForegroundService(), so
-         * starting it from the accessibility service or at boot can never
+         * Starts the in-process server. Never throws and never uses
+         * startService()/startForegroundService(), so calling it from
+         * the accessibility service, at boot or from the UI can never
          * get the process (and the accessibility binding) killed.
-         * Returns false (and records why) instead of crashing the caller.
          */
-        fun start(context: Context): Boolean {
-            val intent = Intent(context, CompanionService::class.java)
-            return runCatching {
-                context.startService(intent)
-            }.onFailure {
-                state = "تعذر بدء خدمة المرافق"
-                CompanionPrefs.recordError(context, "طلب بدء خدمة المرافق", it)
-            }.isSuccess
+        fun start(context: Context): Boolean = runCatching {
+            val server = instance ?: synchronized(this) {
+                instance ?: CompanionService(
+                    context.applicationContext
+                ).also { instance = it }
+            }
+            server.startServer()
+            true
+        }.onFailure {
+            state = "تعذر بدء خدمة المرافق"
+            CompanionPrefs.recordError(context, "طلب بدء خدمة المرافق", it)
+        }.getOrDefault(false)
+
+        /**
+         * Bluetooth-channel command: same command set as Wi-Fi, but
+         * the paired token travels inside the JSON and is verified
+         * before anything executes.
+         */
+        fun executeBleCommand(context: Context, body: String): String {
+            val presented = Regex("\"token\"\\s*:\\s*\"([^\"]*)\"")
+                .find(body)?.groupValues?.get(1).orEmpty()
+            val expected = CompanionPrefs.token(context)
+            val ok = presented.isNotEmpty() &&
+                java.security.MessageDigest.isEqual(
+                    presented.toByteArray(Charsets.UTF_8),
+                    expected.toByteArray(Charsets.UTF_8)
+                )
+            if (!ok) return Protocol.errorJson("رمز إقران غير صحيح")
+            val server = instance ?: synchronized(this) {
+                instance ?: CompanionService(
+                    context.applicationContext
+                ).also { instance = it }
+            }
+            server.startServer()
+            return server.execute(body).second
+        }
+
+        @Volatile private var micTrack: android.media.AudioTrack? = null
+
+        /** Assistant voice PCM16 mono 16 kHz over Bluetooth. */
+        fun playMicChunk(chunk: ByteArray) {
+            runCatching {
+                val track = micTrack ?: run {
+                    val rate = 16_000
+                    val minBuffer =
+                        android.media.AudioTrack.getMinBufferSize(
+                            rate,
+                            android.media.AudioFormat.CHANNEL_OUT_MONO,
+                            android.media.AudioFormat.ENCODING_PCM_16BIT
+                        )
+                    android.media.AudioTrack.Builder()
+                        .setAudioAttributes(
+                            android.media.AudioAttributes.Builder()
+                                .setUsage(
+                                    android.media.AudioAttributes.USAGE_MEDIA
+                                )
+                                .setContentType(
+                                    android.media.AudioAttributes
+                                        .CONTENT_TYPE_SPEECH
+                                )
+                                .build()
+                        )
+                        .setAudioFormat(
+                            android.media.AudioFormat.Builder()
+                                .setSampleRate(rate)
+                                .setEncoding(
+                                    android.media.AudioFormat
+                                        .ENCODING_PCM_16BIT
+                                )
+                                .setChannelMask(
+                                    android.media.AudioFormat
+                                        .CHANNEL_OUT_MONO
+                                )
+                                .build()
+                        )
+                        .setBufferSizeInBytes(maxOf(minBuffer, 16_384))
+                        .build()
+                        .also { it.play(); micTrack = it }
+                }
+                track.write(chunk, 0, chunk.size)
+            }
+        }
+
+        fun stopMicStream() {
+            runCatching { micTrack?.stop() }
+            runCatching { micTrack?.release() }
+            micTrack = null
+        }
+
+        /** Full restart for the on-screen recovery button. */
+        fun restart(context: Context): Boolean {
+            runCatching { instance?.stopServer() }
+            instance = null
+            return start(context)
         }
     }
 }

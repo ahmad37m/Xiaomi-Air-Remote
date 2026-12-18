@@ -39,10 +39,10 @@ class AdbPairingInputTest {
     }
 
     @Test
-    fun guidanceMentionsManualFallbackAndVpn() {
+    fun guidanceMentionsAutomaticPairingAndVpn() {
         val text = AdbPairingInput.failureGuidance("انتهت المهلة")
         assertTrue(text.contains("انتهت المهلة"))
         assertTrue(text.contains("VPN"))
-        assertTrue(text.contains("منفذ الإقران"))
+        assertTrue(text.contains("لا حاجة لإدخال عنوان أو منفذ أو رمز"))
     }
 }

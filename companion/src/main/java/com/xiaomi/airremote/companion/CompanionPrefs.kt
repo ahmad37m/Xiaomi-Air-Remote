@@ -21,6 +21,29 @@ object CompanionPrefs {
         return token
     }
 
+    /**
+     * Automatic pairing window: opening the companion on the TV opens
+     * a 10-minute window in which the phone app pairs itself with no
+     * code entry and no ADB. First successful pairing closes it.
+     */
+    fun openPairingWindow(context: Context) {
+        prefs(context).edit()
+            .putLong("pair_until", System.currentTimeMillis() + 600_000)
+            .apply()
+    }
+
+    fun pairingWindowOpen(context: Context): Boolean =
+        !prefs(context).getBoolean("paired", false) &&
+            System.currentTimeMillis() <
+            prefs(context).getLong("pair_until", 0L)
+
+    fun markPaired(context: Context) {
+        prefs(context).edit()
+            .putBoolean("paired", true)
+            .putLong("pair_until", 0L)
+            .apply()
+    }
+
     /** Last unexpected error, shown on the TV screen instead of a silent close. */
     fun recordError(context: Context, where: String, error: Throwable) {
         runCatching {

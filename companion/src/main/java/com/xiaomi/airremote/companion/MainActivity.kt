@@ -11,11 +11,9 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import java.net.Inet4Address
-import java.net.NetworkInterface
 
 /**
- * TV screen showing pairing IP + token, service/accessibility state and any
+ * TV screen showing service/accessibility state and any
  * recorded error. The UI is built first and every start action is guarded,
  * so the app explains problems on screen instead of closing silently.
  */
@@ -38,17 +36,16 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER
             }
         layout.addView(text("Mi Remote Companion", 30f, gold))
-        layout.addView(text("عنوان الشاشة: ${localIp()}:${Protocol.PORT}", 22f))
-        val token = runCatching { CompanionPrefs.token(this) }
-            .getOrDefault("غير متاح")
-        layout.addView(text("رمز الإقران: $token", 34f, gold))
+        layout.addView(
+            text("يتصل تلقائياً بتطبيق Mi Remote على نفس الشبكة", 20f)
+        )
         statusView = text("", 18f)
         layout.addView(statusView)
         errorView = text("", 15f, Color.rgb(255, 160, 140))
         layout.addView(errorView)
         layout.addView(
             text(
-                "أدخل العنوان والرمز في تطبيق الريموت على الجوال (الإعدادات). " +
+                "أبقِ هذه الشاشة مفتوحة وسيقترن تطبيق الجوال تلقائياً. " +
                     "وللكتابة العربية فعّل خدمة إمكانية الوصول من الزر أسفل، " +
                     "وإن ظهرت «إعدادات مقيدة» اسمح بها من معلومات التطبيق أولاً.",
                 16f,
@@ -61,13 +58,24 @@ class MainActivity : Activity() {
         layout.addView(Button(this).apply {
             text = "إعادة تشغيل خدمة المرافق"
             setOnClickListener {
-                CompanionService.start(this@MainActivity)
+                CompanionService.restart(this@MainActivity)
                 refreshStatus()
             }
         })
         setContentView(ScrollView(this).apply { addView(layout) })
-        // Start after the UI is visible; a failure is shown, never a close.
-        CompanionService.start(this)
+        // Start after the UI is visible; a failure is shown in Arabic
+        // on this screen, never a silent close.
+        runCatching {
+            CompanionPrefs.openPairingWindow(this)
+            if (!CompanionService.start(this)) {
+                errorView.text = "تعذر بدء خدمة المرافق. اضغط " +
+                    "«إعادة تشغيل خدمة المرافق» بالأسفل."
+            }
+        }.onFailure {
+            CompanionPrefs.recordError(this, "بدء المرافق", it)
+            errorView.text = "تعذر بدء المرافق: ${it.message ?: ""}\n" +
+                "اضغط «إعادة تشغيل خدمة المرافق» بالأسفل."
+        }
         refreshStatus()
     }
 
@@ -103,10 +111,4 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun localIp(): String = try {
-        NetworkInterface.getNetworkInterfaces().toList()
-            .flatMap { it.inetAddresses.toList() }
-            .firstOrNull { it is Inet4Address && !it.isLoopbackAddress }
-            ?.hostAddress ?: "غير معروف"
-    } catch (_: Exception) { "غير معروف" }
 }

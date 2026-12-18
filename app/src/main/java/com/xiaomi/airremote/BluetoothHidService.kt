@@ -597,11 +597,18 @@ class BluetoothHidService : Service() {
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            // Minimum importance: silent, minimized, no badge, and
+            // not pinned in the notification shade. A new channel id
+            // is required because an existing channel's importance
+            // cannot be lowered programmatically.
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 "Mi Remote",
-                NotificationManager.IMPORTANCE_LOW
-            )
+                NotificationManager.IMPORTANCE_MIN
+            ).apply {
+                setShowBadge(false)
+                lockscreenVisibility = Notification.VISIBILITY_SECRET
+            }
             getSystemService(NotificationManager::class.java)
                 .createNotificationChannel(channel)
         }
@@ -612,16 +619,22 @@ class BluetoothHidService : Service() {
             Notification.Builder(this, CHANNEL_ID)
                 .setContentTitle("Mi Remote")
                 .setContentText("خدمة Bluetooth HID نشطة")
-                .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+                .setSmallIcon(R.mipmap.ic_launcher)
                 .setOngoing(true)
+                .setShowWhen(false)
+                .setCategory(Notification.CATEGORY_SERVICE)
+                .setVisibility(Notification.VISIBILITY_SECRET)
                 .build()
         } else {
             @Suppress("DEPRECATION")
             Notification.Builder(this)
                 .setContentTitle("Mi Remote")
                 .setContentText("خدمة Bluetooth HID نشطة")
-                .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+                .setSmallIcon(R.mipmap.ic_launcher)
                 .setOngoing(true)
+                .setShowWhen(false)
+                .setCategory(Notification.CATEGORY_SERVICE)
+                .setVisibility(Notification.VISIBILITY_SECRET)
                 .build()
         }
 
@@ -699,7 +712,7 @@ class BluetoothHidService : Service() {
 
     private companion object {
         const val TAG = "XiaomiAirRemote"
-        const val CHANNEL_ID = "xiaomi_hid_channel"
+        const val CHANNEL_ID = "xiaomi_hid_channel_min"
         const val NOTIFICATION_ID = 1001
         const val PROFILE_TIMEOUT_MS = 10000L
         const val REGISTRATION_TIMEOUT_MS = 10000L

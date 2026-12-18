@@ -60,6 +60,29 @@ object CompanionClient {
      * HttpURLConnection ("Cleartext HTTP traffic to ... not permitted"),
      * so no manifest cleartext opt-in is needed.
      */
+    /**
+     * Automatic pairing after manual install: while the companion
+     * app is open on the TV its pairing window returns the strong
+     * token to the phone app. No code entry, no ADB involved.
+     * Blocking; call from IO.
+     */
+    fun autoPair(host: String): String? {
+        val response = runCatching {
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress(host, PORT), 3000)
+                socket.soTimeout = 5000
+                val head = "GET /pair HTTP/1.1\r\n" +
+                    "Host: $host:$PORT\r\nConnection: close\r\n\r\n"
+                socket.getOutputStream().apply {
+                    write(head.toByteArray(Charsets.UTF_8)); flush()
+                }
+                socket.getInputStream().readBytes().toString(Charsets.UTF_8)
+            }
+        }.getOrNull() ?: return null
+        val body = response.substringAfter("\r\n\r\n", response)
+        return stringField(body, "token")?.takeIf { it.length >= 32 }
+    }
+
     fun command(host: String, token: String, body: String): String =
         post(host, "/command", token, body, "application/json")
 
@@ -118,7 +141,7 @@ object CompanionClient {
         throw lastError ?: IllegalStateException("تعذر الاتصال بالمرافق")
     }
 
-    const val EXPECTED_COMPANION_VERSION = "1.0.5"
+    const val EXPECTED_COMPANION_VERSION = "1.0.8"
 
     fun stringField(response: String, key: String): String? =
         Regex("\"" + Regex.escape(key) + "\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")

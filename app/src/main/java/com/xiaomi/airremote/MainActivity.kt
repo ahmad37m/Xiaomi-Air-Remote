@@ -159,6 +159,9 @@ class MainActivity : Activity() {
     private val mutedColor = Color.rgb(178, 166, 142)
     private val greenColor = Color.rgb(88, 201, 120)
 
+    /** Mini-widget appearance only; the app itself stays charcoal. */
+    private var widgetPitchBlack = false
+
     private fun currentDescriptor(): ByteArray =
         if (shahidMode) {
             HidDescriptors.keyboardConsumerDescriptor()
@@ -180,34 +183,40 @@ class MainActivity : Activity() {
      */
     /** The one connection status, identical in header and settings. */
     private fun connectionStatusText(): String {
-        val hid = hidConnected()
+        // Bluetooth is the primary remote path; Wi-Fi assists with
+        // the advanced features and the companion. Both stay
+        // connected together, each reconnecting on its own.
+        val wifi = companionConnected || atvRemote.isPaired
+        val bluetooth = hidConnected()
         return when {
-            hid && companionConnected -> "متصل • Bluetooth والمرافق"
-            hid -> "متصل • Bluetooth"
-            hidConnecting -> "جارٍ اتصال Bluetooth..."
-            companionConnected -> "المرافق متصل • لا Bluetooth"
-            registered -> "Bluetooth جاهز • غير متصل"
-            else -> "غير متصل"
+            bluetooth && wifi -> "البلوتوث والوايفاي متصلان معاً"
+            bluetooth -> "البلوتوث متصل • الوايفاي غير متصل"
+            wifi -> "الوايفاي متصل • البلوتوث غير متصل"
+            else -> "البلوتوث والوايفاي غير متصلين"
         }
     }
 
     private fun renderConnectionState() {
         if (!::status.isInitialized || !::connectButton.isInitialized) return
         if (voiceTalking) return
-        val hid = hidConnected()
         status.text = "● " + connectionStatusText()
         status.setTextColor(
             when {
-                hid -> greenColor
-                hidConnecting || companionConnected -> accentColor
+                (companionConnected || atvRemote.isPaired) &&
+                    hidConnected() -> greenColor
+                companionConnected || atvRemote.isPaired ||
+                    hidConnected() -> accentColor
                 else -> mutedColor
             }
         )
-        connectButton.text = when {
-            hid -> "فصل"
-            hidConnecting -> "جارٍ الاتصال"
-            else -> "اتصال"
-        }
+        connectButton.text = "اتصال"
+        // Hidden in the normal connected state so the two large
+        // circles face each other like the approved design; it only
+        // appears when setup or a retry is actually needed.
+        connectButton.visibility =
+            if ((companionConnected || atvRemote.isPaired) &&
+                hidConnected()
+            ) View.GONE else View.VISIBLE
     }
 
     private val serviceConnection = object : ServiceConnection {
@@ -350,6 +359,7 @@ class MainActivity : Activity() {
             getSystemService(Context.SENSOR_SERVICE) as SensorManager
         val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
         shahidMode = prefs.getBoolean("shahid_mode", false)
+        widgetPitchBlack = prefs.getBoolean("widget_pitch_black", false)
         loadSavedShortcuts()
         buildInterface()
         // First run after install: ask directly for every permission
@@ -390,7 +400,44 @@ class MainActivity : Activity() {
      * the fallback. A ping confirms the link before the status
      * shows ready. Never shows a dialog or prompt.
      */
+
+    /**
+     * Wi-Fi and Bluetooth always connect together in parallel, each
+     * reconnecting automatically on its own; neither substitutes for
+     * the other in setup.
+     */
+    private var lastBothConnectAt = 0L
+    private fun ensureBothConnected() {
+        if (userDisconnected) return
+        val now = System.currentTimeMillis()
+        if (now - lastBothConnectAt < 10_000) return
+        lastBothConnectAt = now
+        if (!hidConnected()) {
+            if (registered) showBondedDevices(autoOnly = true)
+            else if (hasBluetoothPermissions()) registerHid()
+        }
+        // Bluetooth data channel to the companion, in parallel.
+        if (hasBluetoothPermissions()) {
+            BleCompanionClient.ensureConnected(this)
+        }
+        if (!companionConnected) {
+            discoverCompanionHost { ready ->
+                if (ready) {
+                    companionConnected = true
+                    renderConnectionState()
+                }
+            }
+        }
+        if (atvRemote.isPaired) {
+            activityScope.launch(Dispatchers.IO) {
+                runCatching { atvRemote.ensureConnected() }
+                runOnUiThread { renderConnectionState() }
+            }
+        }
+    }
+
     private fun autoConnectOnOpen(retry: Boolean = true) {
+        ensureBothConnected()
         lastAutoConnectAt = System.currentTimeMillis()
         discoverCompanionHost {
             val target = companionTarget()
@@ -672,18 +719,21 @@ class MainActivity : Activity() {
         val headerActions = horizontalRow().apply {
             gravity = Gravity.CENTER_VERTICAL
         }
-        val brandMark = makeText("◉", 20f, accentColor, true).apply {
-            background = shape(Color.rgb(34, 32, 28), 22, goldStroke())
-            elevation = dp(4).toFloat()
+        val brandMark = makeText("", 20f, accentColor, true).apply {
+            background = centeredIconBackground(
+                Color.rgb(24, 23, 20), goldStroke(),
+                remoteIconDrawable(30), radius = 26, iconSize = 30
+            )
+            contentDescription = "Mi Remote"
         }
-        headerTop.addView(brandMark, LinearLayout.LayoutParams(dp(44), dp(44)).apply {
+        headerTop.addView(brandMark, LinearLayout.LayoutParams(dp(52), dp(52)).apply {
             setMargins(0, 0, dp(8), 0)
         })
         val titleColumn = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        titleColumn.addView(makeText("Mi Remote", 20f, whiteColor, true).apply {
+        titleColumn.addView(makeText("Mi Remote", 23f, whiteColor, true).apply {
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
             textAlignment = View.TEXT_ALIGNMENT_VIEW_START
             maxLines = 1
@@ -694,7 +744,7 @@ class MainActivity : Activity() {
             maxLines = 1
         }
         titleColumn.addView(status, LinearLayout.LayoutParams(-1, dp(18)))
-        headerTop.addView(titleColumn, LinearLayout.LayoutParams(0, dp(44), 1f).apply {
+        headerTop.addView(titleColumn, LinearLayout.LayoutParams(0, dp(52), 1f).apply {
             setMargins(0, 0, dp(8), 0)
         })
 
@@ -705,7 +755,7 @@ class MainActivity : Activity() {
             contentDescription = "طاقة"
             background = centeredIconBackground(
                 Color.rgb(24, 23, 20), accentColor,
-                powerIconDrawable(36), radius = 40, iconSize = 36
+                powerIconDrawable(46), radius = 44, iconSize = 46
             )
             setTextColor(accentColor)
             setOnLongClickListener {
@@ -717,13 +767,13 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
         }
-        powerColumn.addView(powerButton, LinearLayout.LayoutParams(dp(72), dp(72)))
+        powerColumn.addView(powerButton, LinearLayout.LayoutParams(dp(88), dp(88)))
         powerColumn.addView(
             makeText("تشغيل / إيقاف", 11f, mutedColor),
             LinearLayout.LayoutParams(-1, dp(20))
         )
         headerActions.addView(
-            powerColumn, LinearLayout.LayoutParams(0, dp(92), 1f)
+            powerColumn, LinearLayout.LayoutParams(0, dp(112), 1f)
         )
         val assistantButton = makeButton("") {}.apply {
             setPadding(0, 0, 0, 0)
@@ -732,7 +782,7 @@ class MainActivity : Activity() {
             contentDescription = "مساعد Google"
             background = centeredIconBackground(
                 Color.rgb(24, 23, 20), accentColor,
-                assistantIconDrawable(36), radius = 40, iconSize = 36
+                assistantIconDrawable(46), radius = 44, iconSize = 46
             )
             setTextColor(accentColor)
             // Tap opens the assistant UI; press-and-hold is push-to-talk:
@@ -772,7 +822,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
         }
         assistantColumn.addView(
-            assistantButton, LinearLayout.LayoutParams(dp(72), dp(72))
+            assistantButton, LinearLayout.LayoutParams(dp(88), dp(88))
         )
         assistantColumn.addView(
             makeText("المساعد الصوتي", 11f, mutedColor),
@@ -785,30 +835,33 @@ class MainActivity : Activity() {
             background = shape(Color.rgb(58, 48, 24), 16, accentColor)
             setTextColor(accentColor)
         }
-        headerActions.addView(connectButton, LinearLayout.LayoutParams(dp(84), dp(40)).apply {
+        headerActions.addView(connectButton, LinearLayout.LayoutParams(dp(76), dp(38)).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setMargins(dp(4), 0, dp(4), dp(20))
+            setMargins(dp(2), 0, dp(2), dp(22))
         })
         headerActions.addView(
-            assistantColumn, LinearLayout.LayoutParams(0, dp(92), 1f)
+            assistantColumn, LinearLayout.LayoutParams(0, dp(112), 1f)
         )
-        val shareHeaderButton = makeButton("⧉") { showShareScreenDialog() }.apply {
-            textSize = 18f
+        val shareHeaderButton = makeButton("") { showShareScreenDialog() }.apply {
             setPadding(0, 0, 0, 0)
             contentDescription = "Share Screen / TV Mirror"
-            background = null
-            setTextColor(accentColor)
+            background = centeredIconBackground(
+                Color.TRANSPARENT, 0, shareIconDrawable(26),
+                radius = 22, iconSize = 26
+            )
         }
         headerTop.addView(shareHeaderButton, LinearLayout.LayoutParams(dp(44), dp(44)))
-        val settingsButton = makeButton("⚙") { showSettingsDialog() }.apply {
-            textSize = 18f
+        val settingsButton = makeButton("") { showSettingsDialog() }.apply {
             setPadding(0, 0, 0, 0)
-            background = null
-            setTextColor(accentColor)
+            contentDescription = "الإعدادات"
+            background = centeredIconBackground(
+                Color.TRANSPARENT, 0, gearIconDrawable(26),
+                radius = 22, iconSize = 26
+            )
         }
         headerTop.addView(settingsButton, LinearLayout.LayoutParams(dp(44), dp(44)))
-        header.addView(headerTop, LinearLayout.LayoutParams(-1, dp(44)))
-        header.addView(headerActions, LinearLayout.LayoutParams(-1, dp(92)).apply {
+        header.addView(headerTop, LinearLayout.LayoutParams(-1, dp(52)))
+        header.addView(headerActions, LinearLayout.LayoutParams(-1, dp(112)).apply {
             topMargin = dp(8)
         })
         root.addView(header)
@@ -827,14 +880,15 @@ class MainActivity : Activity() {
             background = shape(Color.rgb(24, 24, 28), 26, goldStroke())
             setPadding(dp(4), dp(4), dp(4), dp(4))
         }
-        modeTouchButton = makeButton("☝  اللمس") { setControlMode(ControlMode.TOUCH) }
-        modeNavButton = makeButton("✥  التنقّل") { setControlMode(ControlMode.NAV) }
-        modeAirButton = makeButton("✣  الهوائي") { setControlMode(ControlMode.AIR) }
+        modeTouchButton = makeButton("اللمس") { setControlMode(ControlMode.TOUCH) }
+        modeNavButton = makeButton("التنقّل") { setControlMode(ControlMode.NAV) }
+        modeAirButton = makeButton("الهوائي") { setControlMode(ControlMode.AIR) }
         for (button in listOf(modeTouchButton, modeNavButton, modeAirButton)) {
             button.textSize = 13f
             button.gravity = Gravity.CENTER
             button.setPadding(0, 0, 0, 0)
             button.includeFontPadding = false
+            button.compoundDrawablePadding = dp(7)
             modeSwitch.addView(button, LinearLayout.LayoutParams(0, dp(42), 1f).apply {
                 setMargins(dp(2), 0, dp(2), 0)
             })
@@ -854,14 +908,8 @@ class MainActivity : Activity() {
             setPadding(0, 0, 0, 0)
         }
         val touchTopRow = horizontalRow()
-        touchPad = makeText("◉", 22f, mutedColor, true).apply {
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(Color.rgb(40, 39, 36), Color.rgb(28, 28, 32))
-            ).apply {
-                cornerRadius = dp(24).toFloat()
-                setStroke(dp(1), goldStroke())
-            }
+        touchPad = makeText("", 15f, mutedColor, true).apply {
+            background = TouchPadBackground()
             setPadding(dp(16), dp(16), dp(16), dp(16))
             setLineSpacing(0f, 1.25f)
             setOnTouchListener { view, event -> handleTouchPad(view, event) }
@@ -950,14 +998,21 @@ class MainActivity : Activity() {
             isLongClickable = false
             val okHandler = Handler(Looper.getMainLooper())
             var okFeedback: Runnable? = null
+            var okLongPressed = false
             setOnTouchListener { view, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
+                        okLongPressed = false
                         sendKeyDown(0x28)
                         val feedback = Runnable {
+                            okLongPressed = true
+                            consumerDownUsage = null
                             view.performHapticFeedback(
                                 HapticFeedbackConstants.LONG_PRESS
                             )
+                            if (!wifiKeyEvent(23, longPress = true)) {
+                                wifiUnavailable()
+                            }
                             show("ضغط مطوّل على OK مسجّل")
                         }
                         okFeedback = feedback
@@ -969,7 +1024,8 @@ class MainActivity : Activity() {
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                         okFeedback?.let { okHandler.removeCallbacks(it) }
                         okFeedback = null
-                        sendKeyUp()
+                        if (!okLongPressed) sendKeyUp()
+                        else consumerDownUsage = null
                     }
                 }
                 true
@@ -1023,8 +1079,13 @@ class MainActivity : Activity() {
         // corrected by the real reading) in a bubble that fades;
         // long-pressing a volume button opens a temporary slider.
         fun volumeStepButton(symbol: String, usage: Int, delta: Int): TextView {
-            return makeText(symbol, 20f, accentColor, true).apply {
-                background = null
+            return makeText("", 20f, accentColor, true).apply {
+                contentDescription = if (delta < 0) "خفض الصوت" else "رفع الصوت"
+                background = centeredIconBackground(
+                    Color.TRANSPARENT, 0,
+                    speakerIconDrawable(26, if (delta < 0) -1 else 1),
+                    radius = 20, iconSize = 26
+                )
                 isClickable = true
                 isFocusable = true
                 val handler = Handler(Looper.getMainLooper())
@@ -1052,9 +1113,15 @@ class MainActivity : Activity() {
                 }
             }
         }
+        mediaRow.addView(View(this).apply {
+            setBackgroundColor(goldStroke())
+        }, LinearLayout.LayoutParams(dp(1), dp(30)).apply {
+            setMargins(dp(6), 0, dp(6), 0)
+            gravity = Gravity.CENTER_VERTICAL
+        })
         mediaRow.addView(volumeStepButton("−", 0x00EA, -1),
-            LinearLayout.LayoutParams(dp(48), dp(48)).apply {
-                setMargins(dp(2), 0, dp(2), 0)
+            LinearLayout.LayoutParams(dp(46), dp(48)).apply {
+                setMargins(dp(1), 0, dp(1), 0)
             })
         volumeLabel = makeText("", 15f, accentColor, true).apply {
             visibility = View.GONE
@@ -1063,21 +1130,24 @@ class MainActivity : Activity() {
         // volumeLabel is NOT added to this row: appearing/disappearing
         // in the row shifted the +/- buttons. It floats as an overlay
         // above the media panel instead (added at setContentView).
-        mediaRow.addView(volumeStepButton("+", 0x00E9, 1),
-            LinearLayout.LayoutParams(dp(48), dp(48)).apply {
-                setMargins(dp(2), 0, dp(2), 0)
-            })
-        val mute = makeButton("كتم") {
+        val mute = makeButton("") {
             sendConsumer(0x00E2)
             showVolumeBubble("كتم")
             refreshTvVolume(delayMs = 500)
         }.apply {
-            background = null
-            setTextColor(accentColor)
+            contentDescription = "كتم"
+            background = centeredIconBackground(
+                Color.TRANSPARENT, 0, speakerIconDrawable(26, 0),
+                radius = 20, iconSize = 26
+            )
         }
-        mediaRow.addView(mute, LinearLayout.LayoutParams(dp(56), dp(48)).apply {
-            setMargins(dp(2), 0, dp(2), 0)
+        mediaRow.addView(mute, LinearLayout.LayoutParams(dp(46), dp(48)).apply {
+            setMargins(dp(1), 0, dp(1), 0)
         })
+        mediaRow.addView(volumeStepButton("+", 0x00E9, 1),
+            LinearLayout.LayoutParams(dp(46), dp(48)).apply {
+                setMargins(dp(1), 0, dp(1), 0)
+            })
         mediaColumn.addView(mediaRow, LinearLayout.LayoutParams(-1, dp(52)))
         refreshTvVolume()
         mediaPanel.addView(mediaColumn, LinearLayout.LayoutParams(0, -2, 1f))
@@ -1087,24 +1157,26 @@ class MainActivity : Activity() {
         })
 
         // Bottom capsule bar: actions only.
+        root.addView(View(this).apply {
+            setBackgroundColor(Color.rgb(70, 58, 32))
+        }, LinearLayout.LayoutParams(-1, dp(1)))
         val bottomBar = horizontalRow().apply {
-            background = shape(Color.rgb(20, 20, 22), 24, goldStroke())
-            setPadding(dp(6), dp(6), dp(6), dp(6))
-            elevation = dp(5).toFloat()
+            background = null
+            setPadding(dp(6), dp(4), dp(6), dp(2))
         }
         // Four equal actions (Menu removed by Ahmad's choice), reorderable
         // by long-press + clear drag; order persists across restarts.
         val bottomItems = linkedMapOf<String, TextView>()
         val homeHolder = LinearLayout(this)
-        val homeItem = holdConsumerButton(homeHolder, "⌂\nالرئيسية", 0x0223)
+        val homeItem = holdConsumerButton(homeHolder, "الرئيسية", 0x0223)
         bottomItems["home"] = homeItem
-        bottomItems["back"] = makeButton("‹\nرجوع") {
+        bottomItems["back"] = makeButton("رجوع") {
             sendConsumer(0x0224)
         }.apply { textSize = 11f }
-        bottomItems["apps"] = makeButton("▦\nAPPS") {
+        bottomItems["apps"] = makeButton("APPS") {
             openTvAppsDrawer()
         }.apply { textSize = 11f }
-        bottomItems["keyboard"] = makeButton("⌨\nكتابة") {
+        bottomItems["keyboard"] = makeButton("كتابة") {
             showKeyboardDialog()
         }.apply { textSize = 11f }
         val bottomPrefs = getSharedPreferences(
@@ -1120,9 +1192,18 @@ class MainActivity : Activity() {
             for (id in bottomOrder) {
                 val item = bottomItems.getValue(id)
                 (item.parent as? android.view.ViewGroup)?.removeView(item)
-                item.includeFontPadding = true
+                item.includeFontPadding = false
                 item.gravity = Gravity.CENTER
                 item.background = null
+                item.compoundDrawablePadding = dp(3)
+                item.setCompoundDrawables(
+                    null,
+                    bottomIconDrawable(
+                        id,
+                        if (id == "home") accentColor else whiteColor
+                    ),
+                    null, null
+                )
                 item.setTextColor(
                     if (id == "home") accentColor else whiteColor
                 )
@@ -1143,7 +1224,7 @@ class MainActivity : Activity() {
                 renderBottomBar()
             }
         }
-        root.addView(bottomBar, LinearLayout.LayoutParams(-1, dp(66)))
+        root.addView(bottomBar, LinearLayout.LayoutParams(-1, dp(62)))
 
         val frame = android.widget.FrameLayout(this).apply {
             addView(root)
@@ -1197,6 +1278,24 @@ class MainActivity : Activity() {
                 Manifest.permission.BLUETOOTH_ADVERTISE,
                 "Bluetooth — الإعلان",
                 "ليظهر جوالك للتلفزيون كجهاز ريموت يقترن به"
+            )
+            list += Triple(
+                Manifest.permission.BLUETOOTH_SCAN,
+                "Bluetooth — البحث",
+                "لاكتشاف قناة بيانات المرافق على الشاشة"
+            )
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            list += Triple(
+                Manifest.permission.NEARBY_WIFI_DEVICES,
+                "أجهزة Wi-Fi القريبة",
+                "لاكتشاف الشاشة على الشبكة المحلية تلقائياً"
+            )
+        } else {
+            list += Triple(
+                Manifest.permission.ACCESS_FINE_LOCATION,
+                "الموقع",
+                "لاكتشاف الشاشة على الشبكة المحلية تلقائياً"
             )
         }
         list += Triple(
@@ -1256,8 +1355,10 @@ class MainActivity : Activity() {
         }
         val connectionText = makeText(
             "الحالة: ${connectionStatusText()}\n" +
-                "Bluetooth هو الاتصال الأساسي الدائم: يتصل مرة واحدة " +
-                "بالتلفزيون المحفوظ ولا يُطلب في كل مرة. تصحيح الأخطاء " +
+                "البلوتوث هو الاتصال الأساسي للريموت والفأرة " +
+                    "والهوائي ولوحة اللمس، والوايفاي مساعد " +
+                    "للمميزات المتقدمة والمرافق، ويعملان معاً دائماً. " +
+                "الاكتشاف تلقائي والعنوان محفوظ ولا يُطلب في كل مرة. " +
                 "اللاسلكي إعداد لمرة واحدة خلف زر الاتصال الواحد نفسه " +
                 "للمفضلة والمرافق، يُحفظ إقرانه ويعيد الاتصال تلقائياً " +
                 "بصمت دون مطالبات عند كل ضغطة.",
@@ -1283,6 +1384,25 @@ class MainActivity : Activity() {
         form.addView(connectAllButton, LinearLayout.LayoutParams(-1, dp(56)).apply {
             bottomMargin = dp(12)
         })
+        // Clear one-tap companion install/update from this phone --
+        // no manual install on the TV.
+        val installCompanionButton = makeButton(
+            "⬇  تثبيت/تحديث المساعد على الشاشة"
+        ) {
+            dialog.dismiss()
+            showCompanionSetupDialog()
+        }.apply {
+            background = shape(accentColor, 16, Color.rgb(240, 214, 130))
+            setTextColor(Color.rgb(24, 20, 8))
+            textSize = 15f
+            includeFontPadding = true
+        }
+        form.addView(
+            installCompanionButton,
+            LinearLayout.LayoutParams(-1, dp(56)).apply {
+                bottomMargin = dp(12)
+            }
+        )
         val shahidToggle = makeButton(
             if (shahidMode) {
                 "وضع شاهد (بدون فأرة): مفعّل — اضغط للإيقاف"
@@ -1303,6 +1423,40 @@ class MainActivity : Activity() {
         form.addView(shahidToggle, LinearLayout.LayoutParams(-1, dp(60)).apply {
             bottomMargin = dp(12)
         })
+
+        val appearanceToggle = makeButton(
+            if (widgetPitchBlack) {
+                "مظهر الويدجت المصغر: أسود قاتم AMOLED — اضغط للفحمي"
+            } else {
+                "مظهر الويدجت المصغر: فحمي — اضغط للأسود القاتم AMOLED"
+            }
+        ) {
+            val next = !widgetPitchBlack
+            widgetPitchBlack = next
+            prefs.edit().putBoolean("widget_pitch_black", next).apply()
+            RemoteWidgetProvider.refreshAll(this)
+            // The remote app itself stays charcoal; only the mini
+            // widget reads this preference.
+            show(
+                if (next) "الويدجت المصغر: أسود قاتم AMOLED"
+                else "الويدجت المصغر: فحمي"
+            )
+            dialog.dismiss()
+        }.apply {
+            background = shape(
+                if (widgetPitchBlack) Color.BLACK else Color.rgb(42, 42, 48),
+                16,
+                if (widgetPitchBlack) accentColor else goldStroke()
+            )
+            setTextColor(if (widgetPitchBlack) accentColor else whiteColor)
+            includeFontPadding = true
+        }
+        form.addView(
+            appearanceToggle,
+            LinearLayout.LayoutParams(-1, dp(56)).apply {
+                bottomMargin = dp(12)
+            }
+        )
 
         val systemStateText = makeText(
             "حالة نظام الشاشة:\n$lastSystemState", 12.5f, mutedColor, true
@@ -1458,6 +1612,11 @@ class MainActivity : Activity() {
             button.setTextColor(
                 if (active) Color.rgb(24, 20, 10) else whiteColor
             )
+            val iconColor =
+                if (active) Color.rgb(24, 20, 10) else accentColor
+            button.setCompoundDrawables(
+                modeIconDrawable(mode, iconColor), null, null, null
+            )
         }
     }
 
@@ -1552,41 +1711,101 @@ class MainActivity : Activity() {
     // colour and initial instead of the generic Android icon.
     private fun fallbackIconBitmap(packageName: String): Bitmap {
         val label = shortcutLabel(packageName)
-        val (background, foreground, glyph) = when {
-            packageName.contains("netflix", true) ->
-                Triple(Color.rgb(20, 20, 20), Color.rgb(229, 9, 20), "N")
-            packageName.contains("youtube", true) ->
-                Triple(Color.rgb(245, 245, 245), Color.rgb(255, 0, 0), "▶")
-            packageName.contains("shahid", true) ->
-                Triple(Color.rgb(0, 105, 120), Color.WHITE, "ش")
-            packageName.contains("stc", true) ->
-                Triple(Color.rgb(79, 0, 140), Color.WHITE, "S")
-            else -> Triple(
-                Color.rgb(42, 42, 48), accentColor,
-                label.trim().take(1).uppercase().ifEmpty { "▦" }
-            )
-        }
-        val side = dp(96)
+        val side = dp(116)
         val bitmap = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
-        val tile = GradientDrawable().apply {
-            setColor(background)
-            cornerRadius = dp(22).toFloat()
-            setStroke(dp(1), goldStroke())
-            setBounds(0, 0, side, side)
+        fun tile(colors: IntArray) {
+            GradientDrawable(
+                GradientDrawable.Orientation.TL_BR, colors
+            ).apply {
+                cornerRadius = dp(24).toFloat()
+                setStroke(dp(1), goldStroke())
+                setBounds(0, 0, side, side)
+            }.draw(canvas)
         }
-        tile.draw(canvas)
-        val paint = android.graphics.Paint(
-            android.graphics.Paint.ANTI_ALIAS_FLAG
-        ).apply {
-            color = foreground
-            textSize = side * 0.52f
-            typeface = Typeface.DEFAULT_BOLD
-            textAlign = android.graphics.Paint.Align.CENTER
+        fun textPaint(color: Int, size: Float) =
+            android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                this.color = color
+                textSize = size
+                typeface = Typeface.DEFAULT_BOLD
+                textAlign = android.graphics.Paint.Align.CENTER
+            }
+        fun centeredText(text: String, y: Float, paint: android.graphics.Paint) {
+            canvas.drawText(
+                text, side / 2f,
+                y - (paint.descent() + paint.ascent()) / 2f, paint
+            )
         }
-        val baseline = side / 2f -
-            (paint.descent() + paint.ascent()) / 2f
-        canvas.drawText(glyph, side / 2f, baseline, paint)
+        when {
+            packageName.contains("netflix", true) -> {
+                tile(intArrayOf(Color.rgb(28, 28, 28), Color.BLACK))
+                centeredText(
+                    "N", side * 0.52f,
+                    textPaint(Color.rgb(229, 9, 20), side * 0.72f)
+                )
+            }
+            packageName.contains("youtube", true) -> {
+                tile(intArrayOf(Color.WHITE, Color.rgb(235, 235, 235)))
+                val paint = android.graphics.Paint(
+                    android.graphics.Paint.ANTI_ALIAS_FLAG
+                ).apply { color = Color.rgb(255, 0, 0) }
+                canvas.drawRoundRect(
+                    android.graphics.RectF(
+                        side * 0.16f, side * 0.27f,
+                        side * 0.84f, side * 0.73f
+                    ), dp(14).toFloat(), dp(14).toFloat(), paint
+                )
+                paint.color = Color.WHITE
+                val triangle = android.graphics.Path().apply {
+                    moveTo(side * 0.43f, side * 0.39f)
+                    lineTo(side * 0.43f, side * 0.61f)
+                    lineTo(side * 0.63f, side * 0.50f)
+                    close()
+                }
+                canvas.drawPath(triangle, paint)
+            }
+            packageName.contains("shahid", true) -> {
+                tile(
+                    intArrayOf(
+                        Color.rgb(0, 160, 90), Color.rgb(0, 105, 70)
+                    )
+                )
+                centeredText(
+                    "شاهد", side * 0.46f,
+                    textPaint(Color.WHITE, side * 0.34f)
+                )
+                centeredText(
+                    "shahid", side * 0.72f,
+                    textPaint(Color.WHITE, side * 0.17f)
+                )
+            }
+            packageName.contains("stc", true) ||
+                packageName.contains("jawwy", true) ||
+                packageName.contains("intigral", true) ||
+                packageName.contains("gadm", true) -> {
+                tile(
+                    intArrayOf(
+                        Color.rgb(110, 40, 220), Color.rgb(40, 60, 200)
+                    )
+                )
+                centeredText(
+                    "stc", side * 0.46f,
+                    textPaint(Color.WHITE, side * 0.40f)
+                )
+                centeredText(
+                    "TV", side * 0.73f,
+                    textPaint(Color.WHITE, side * 0.20f)
+                )
+            }
+            else -> {
+                tile(intArrayOf(Color.rgb(42, 42, 48), Color.rgb(30, 30, 34)))
+                centeredText(
+                    label.trim().take(1).uppercase().ifEmpty { "▦" },
+                    side * 0.52f,
+                    textPaint(accentColor, side * 0.52f)
+                )
+            }
+        }
         return bitmap
     }
 
@@ -1686,7 +1905,7 @@ class MainActivity : Activity() {
                                 // mid-drag cancels the touch stream.
                                 dragDx = event.rawX - downX
                                 view.translationX = dragDx
-                                val itemWidth = dp(82).toFloat()
+                                val itemWidth = dp(70).toFloat()
                                 val target = (dragFromIndex +
                                     kotlin.math.round(dragDx / itemWidth)
                                         .toInt())
@@ -1759,13 +1978,13 @@ class MainActivity : Activity() {
                     }
                 }
             }
-            item.addView(appIconView(packageName, 54))
+            item.addView(appIconView(packageName, 58))
             item.addView(makeText(label, 10f, whiteColor, true).apply {
                 maxLines = 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
-            }, LinearLayout.LayoutParams(dp(72), dp(20)).apply { topMargin = dp(3) })
-            shortcutStrip.addView(item, LinearLayout.LayoutParams(dp(76), dp(76)).apply {
-                setMargins(dp(3), 0, dp(3), 0)
+            }, LinearLayout.LayoutParams(dp(66), dp(18)).apply { topMargin = dp(3) })
+            shortcutStrip.addView(item, LinearLayout.LayoutParams(dp(66), dp(78)).apply {
+                setMargins(dp(2), 0, dp(2), 0)
             })
         }
         val addItem = LinearLayout(this).apply {
@@ -1777,14 +1996,14 @@ class MainActivity : Activity() {
             setOnClickListener { showAddTvAppsDialog() }
             addView(makeText("+", 26f, accentColor, true).apply {
                 background = shape(Color.rgb(24, 23, 20), 16, goldStroke())
-            }, LinearLayout.LayoutParams(dp(54), dp(54)))
+            }, LinearLayout.LayoutParams(dp(58), dp(58)))
             addView(makeText("إضافة", 10f, mutedColor, true),
-                LinearLayout.LayoutParams(dp(72), dp(20)).apply {
+                LinearLayout.LayoutParams(dp(66), dp(18)).apply {
                     topMargin = dp(3)
                 })
         }
-        shortcutStrip.addView(addItem, LinearLayout.LayoutParams(dp(76), dp(76)).apply {
-            setMargins(dp(3), 0, dp(3), 0)
+        shortcutStrip.addView(addItem, LinearLayout.LayoutParams(dp(66), dp(78)).apply {
+            setMargins(dp(2), 0, dp(2), 0)
         })
     }
 
@@ -2215,8 +2434,8 @@ class MainActivity : Activity() {
         }
         voiceTalking = true
         assistantButtonRef?.background = centeredIconBackground(
-            accentColor, accentColor, assistantIconDrawable(36),
-            radius = 40, iconSize = 36
+            accentColor, accentColor, assistantIconDrawable(46),
+            radius = 44, iconSize = 46
         )
         status.text = "جارٍ الاستماع… تحدث الآن"
         status.setTextColor(accentColor)
@@ -2275,7 +2494,7 @@ class MainActivity : Activity() {
                 withContext(Dispatchers.IO) { atvRemote.endVoice() }
                 assistantButtonRef?.background = centeredIconBackground(
                     Color.rgb(24, 23, 20), accentColor,
-                    assistantIconDrawable(36), radius = 40, iconSize = 36
+                    assistantIconDrawable(46), radius = 44, iconSize = 46
                 )
                 renderConnectionState()
             }
@@ -2284,6 +2503,31 @@ class MainActivity : Activity() {
 
     private fun stopVoiceTalk() {
         voiceTalking = false
+    }
+
+
+    /**
+     * Pairing code read automatically from the TV screen through the
+     * companion: the user never types a code or a port, like Google
+     * Home. Blocking; call from IO. Null when no code appears in time.
+     */
+    private fun fetchPairingCodeFromCompanion(
+        timeoutMs: Long = 60_000
+    ): String? {
+        val target = companionTarget() ?: return null
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            runCatching {
+                val response = CompanionClient.command(
+                    target.first, target.second,
+                    CompanionClient.buildCommand("pairing_code")
+                )
+                CompanionClient.stringField(response, "code")
+                    ?.takeIf { it.matches(Regex("\\d{6}")) }
+            }.getOrNull()?.let { return it }
+            Thread.sleep(1_500)
+        }
+        return null
     }
 
     /** Assistant pairing behind the one connection: host is automatic. */
@@ -2305,8 +2549,8 @@ class MainActivity : Activity() {
         themedBuilder()
             .setTitle("مساعد Google الصوتي")
             .setMessage(
-                "سيظهر رمز من 6 خانات على الشاشة، أدخله هنا مرة " +
-                    "واحدة وسيُحفظ الإقران بعدها."
+                "سيتم الإقران تلقائياً دون إدخال أي رمز أو منفذ، " +
+                    "وسيُحفظ الإقران بعدها."
             )
             .setPositiveButton("بدء الإقران") { _, _ -> startAtvPairing(host) }
             .setNegativeButton("إلغاء", null)
@@ -2314,34 +2558,14 @@ class MainActivity : Activity() {
     }
 
     private fun startAtvPairing(host: String) {
-        show("جارٍ الاتصال بالشاشة… سيظهر رمز على الشاشة")
+        show("جارٍ الإقران التلقائي بالشاشة…")
         activityScope.launch {
             try {
                 withContext(Dispatchers.IO) {
                     atvRemote.pair(host) {
-                        // Called on the IO thread once the TV shows the code.
-                        val latch = java.util.concurrent.CountDownLatch(1)
-                        var entered: String? = null
-                        runOnUiThread {
-                            val codeInput = EditText(this@MainActivity).apply {
-                                hint = "الرمز الظاهر على الشاشة (6 خانات)"
-                                setSingleLine(true)
-                            }
-                            themedBuilder()
-                                .setTitle("أدخل رمز الإقران")
-                                .setView(codeInput)
-                                .setPositiveButton("اقترن") { _, _ ->
-                                    entered = codeInput.text.toString()
-                                    latch.countDown()
-                                }
-                                .setNegativeButton("إلغاء") { _, _ ->
-                                    latch.countDown()
-                                }
-                                .setOnCancelListener { latch.countDown() }
-                                .show()
-                        }
-                        latch.await(2, java.util.concurrent.TimeUnit.MINUTES)
-                        entered
+                        // Read automatically from the TV screen through
+                        // the companion; never typed by the user.
+                        fetchPairingCodeFromCompanion()
                     }
                 }
                 show(
@@ -2371,12 +2595,7 @@ class MainActivity : Activity() {
         if (!prefs.getBoolean("wifi_adb_paired", false) ||
             hostAddress.isNullOrBlank()
         ) {
-            sendConsumer(0x00CF)
-            show(
-                "أُرسل أمر المساعد عبر البلوتوث. إن لم يفتح، فعّل " +
-                    "«تصحيح الأخطاء اللاسلكي» واقترن من إعدادات Mi Remote " +
-                    "لفتحه عبر Wi-Fi."
-            )
+            if (!wifiKeyEvent(231)) wifiUnavailable()
             return
         }
         show("جارٍ فتح مساعد Google على الشاشة...")
@@ -2397,13 +2616,13 @@ class MainActivity : Activity() {
                     lastError = error
                 }
             }
-            sendConsumer(0x00CF)
-            showWifiSetupNeededDialog(
-                "تعذر فتح مساعد Google عبر ADB (" +
-                    (lastError?.message ?: "خطأ غير معروف") +
-                    ")، فأُرسل أمر المساعد عبر البلوتوث بدلاً من ذلك. " +
-                    "تحقق أن «تصحيح الأخطاء اللاسلكي» مفعّل وأن الشاشة مقترنة."
-            )
+            if (!wifiKeyEvent(231)) {
+                showWifiSetupNeededDialog(
+                    "تعذر فتح مساعد Google عبر Wi-Fi (" +
+                        (lastError?.message ?: "خطأ غير معروف") +
+                        "). تحقق أن الشاشة على نفس شبكة Wi-Fi."
+                )
+            }
         }
     }
 
@@ -2569,9 +2788,9 @@ class MainActivity : Activity() {
             sendMouse(0, 0, 0, 0)
         }
         touchPad.text = if (mode == ControlMode.AIR) {
-            "✣\n\nوجّه الهاتف وحرّكه لتحريك المؤشر\nوالمس السطح للنقر عند موضع المؤشر"
+            "وجّه الهاتف وحرّكه لتحريك المؤشر\nوالمس السطح للنقر عند موضع المؤشر"
         } else {
-            "◉"
+            ""
         }
         refreshModeSwitch()
     }
@@ -2756,6 +2975,7 @@ class MainActivity : Activity() {
 
     private fun sendVerticalScroll(fraction: Float) {
         if (fraction == 0f) return
+        if (hidWheelScroll(vertical = true, fraction)) return
         if (companionTarget() != null) {
             pendingScrollY += fraction
             scheduleScrollFlush()
@@ -2841,6 +3061,7 @@ class MainActivity : Activity() {
 
     private fun sendHorizontalScroll(fraction: Float) {
         if (fraction == 0f) return
+        if (hidWheelScroll(vertical = false, fraction)) return
         if (companionTarget() != null) {
             pendingScrollX += fraction
             scheduleScrollFlush()
@@ -2924,8 +3145,8 @@ class MainActivity : Activity() {
                 MotionEvent.ACTION_CANCEL -> {
                     longPressFeedback?.let { handler.removeCallbacks(it) }
                     longPressFeedback = null
-                    button.background = shape(buttonColor, 18, goldStroke())
-                    button.setTextColor(whiteColor)
+                    button.background = null
+                    button.setTextColor(accentColor)
                     sendConsumerUp()
                 }
             }
@@ -3002,8 +3223,7 @@ class MainActivity : Activity() {
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     if (dragging) {
                         dragging = false
-                        item.background = shape(buttonColor, 18, goldStroke())
-                        item.setTextColor(whiteColor)
+                        item.background = null
                         onReordered()
                         true
                     } else {
@@ -3019,43 +3239,132 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun sendKeyDown(code: Int) {
-        if (!hidConnected()) { sendKey(code); return }
-        val device = host ?: return
-        if (hidService?.isConnected(device) != true) return
+    private var consumerDownUsage: Int? = null
+    private var consumerDownAt: Long = 0L
 
-        hidService?.sendReport(
-            device,
-            2,
-            byteArrayOf(0, 0, code.toByte(), 0, 0, 0, 0, 0)
-        )
+    /**
+     * Bluetooth is the primary remote path: buttons, volume, mouse,
+     * air mouse and touchpad go over Bluetooth HID first. Wi-Fi
+     * assists with the advanced features (companion, Arabic typing,
+     * favorites, assistant voice, files, sharing) and carries keys
+     * only when Bluetooth is down. Both stay connected together.
+     */
+    private fun hidKey(code: Int, modifier: Int = 0): Boolean {
+        val device = host ?: return false
+        if (hidService?.isConnected(device) != true) return false
+        val down = hidService?.sendReport(
+            device, 2,
+            byteArrayOf(modifier.toByte(), 0, code.toByte(), 0, 0, 0, 0, 0)
+        ) == true
+        val up = hidService?.sendReport(device, 2, ByteArray(8)) == true
+        return down && up
+    }
+
+    private fun hidConsumer(usage: Int): Boolean {
+        val device = host ?: return false
+        if (hidService?.isConnected(device) != true) return false
+        val down = hidService?.sendReport(
+            device, 3,
+            byteArrayOf((usage and 0xFF).toByte(), (usage shr 8).toByte())
+        ) == true
+        val up = hidService?.sendReport(
+            device, 3, byteArrayOf(0, 0)
+        ) == true
+        return down && up
+    }
+
+    private fun hidConsumerDown(usage: Int): Boolean {
+        val device = host ?: return false
+        if (hidService?.isConnected(device) != true) return false
+        return hidService?.sendReport(
+            device, 3,
+            byteArrayOf((usage and 0xFF).toByte(), (usage shr 8).toByte())
+        ) == true
+    }
+
+    private fun hidConsumerUp(): Boolean {
+        val device = host ?: return false
+        if (hidService?.isConnected(device) != true) return false
+        return hidService?.sendReport(device, 3, byteArrayOf(0, 0)) == true
+    }
+    private fun wifiKeyEvent(code: Int, longPress: Boolean = false): Boolean {
+        if (atvRemote.isPaired) {
+            activityScope.launch(Dispatchers.IO) {
+                runCatching { atvRemote.sendKey(code, longPress) }
+            }
+            return true
+        }
+        if (adbHost() != null) {
+            adbShell(
+                if (longPress) "input keyevent --longpress $code"
+                else "input keyevent $code"
+            )
+            return true
+        }
+        val name = when (code) {
+            3 -> "home"; 4 -> "back"; 187 -> "recents"
+            23, 66 -> "ok"; 85 -> "play_pause"; 87 -> "next"
+            88 -> "prev"; 86 -> "stop"; 231, 219 -> "assistant"
+            else -> null
+        }
+        return name != null && companionKey(name)
+    }
+
+    private fun wifiUnavailable() {
+        show("اتصل بالشاشة عبر Wi-Fi أولاً بزر الاتصال")
+        autoConnectOnOpen()
+    }
+
+    private fun sendKeyDown(code: Int) {
+        // Bluetooth primary: OK is held over HID for the whole touch,
+        // so a long press reaches the TV as a real long press.
+        consumerDownUsage = code
+        consumerDownAt = System.currentTimeMillis()
+        val device = host
+        if (device != null && hidService?.isConnected(device) == true) {
+            hidService?.sendReport(
+                device, 2,
+                byteArrayOf(0, 0, code.toByte(), 0, 0, 0, 0, 0)
+            )
+        }
     }
 
     private fun sendKeyUp() {
-        val device = host ?: return
-        if (hidService?.isConnected(device) != true) return
-        hidService?.sendReport(device, 2, ByteArray(8))
+        val code = consumerDownUsage ?: return
+        consumerDownUsage = null
+        val device = host
+        if (device != null && hidService?.isConnected(device) == true) {
+            hidService?.sendReport(device, 2, ByteArray(8))
+        } else if (code == 0x28) {
+            sendKey(0x28)
+        }
     }
 
     private fun sendConsumerDown(usage: Int) {
-        if (!hidConnected()) { sendConsumer(usage); return }
-        val device = host ?: return
-        if (hidService?.isConnected(device) != true) return
-
-        hidService?.sendReport(
-            device,
-            3,
-            byteArrayOf(
-                (usage and 0xFF).toByte(),
-                ((usage shr 8) and 0xFF).toByte()
-            )
-        )
+        consumerDownUsage = usage
+        consumerDownAt = System.currentTimeMillis()
+        // Bluetooth primary: Home stays held over HID for the whole
+        // touch (real long-press); volume steps fire instantly.
+        if (usage == 0x0223) hidConsumerDown(usage)
+        if (usage == 0x00E9 || usage == 0x00EA) sendConsumer(usage)
     }
 
     private fun sendConsumerUp() {
-        val device = host ?: return
-        if (hidService?.isConnected(device) != true) return
-        hidService?.sendReport(device, 3, byteArrayOf(0, 0))
+        val usage = consumerDownUsage ?: return
+        consumerDownUsage = null
+        if (usage == 0x00E9 || usage == 0x00EA) return
+        if (usage == 0x0223 && hidConnected()) {
+            hidConsumerUp()
+            return
+        }
+        val held = System.currentTimeMillis() - consumerDownAt
+        if (usage == 0x0223 &&
+            held >= ViewConfiguration.getLongPressTimeout()
+        ) {
+            if (!wifiKeyEvent(3, longPress = true)) wifiUnavailable()
+        } else {
+            sendConsumer(usage)
+        }
     }
 
     private fun toggleAirMouse() {
@@ -3069,9 +3378,13 @@ class MainActivity : Activity() {
         }
         if (airMouseEnabled) return
         val device = host
-        if (device == null || hidService?.isConnected(device) != true) {
+        if ((device == null ||
+                hidService?.isConnected(device) != true) &&
+            companionTarget() == null
+        ) {
             // Keep the air UI; the sensor starts on connection, so
             // restoring saved air mode never falls back to touch.
+            // Wi-Fi mouse alone is enough: no Bluetooth required.
             return
         }
         if (!airMouse.start()) {
@@ -3100,6 +3413,308 @@ class MainActivity : Activity() {
         controlMode = ControlModeStore.modeAfterSensorStop(controlMode)
     }
 
+
+
+    private fun strokePaint(color: Int, widthDp: Int = 2) =
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = color
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = dp(widthDp).toFloat()
+            strokeCap = android.graphics.Paint.Cap.ROUND
+            strokeJoin = android.graphics.Paint.Join.ROUND
+        }
+
+    private fun iconBitmap(iconDp: Int, draw: (Canvas, Int) -> Unit): BitmapDrawable {
+        val size = dp(iconDp)
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        draw(Canvas(bitmap), size)
+        return BitmapDrawable(resources, bitmap)
+    }
+
+    /** Circular remote mark beside the app name, as in the design. */
+    private fun remoteIconDrawable(iconDp: Int = 30): BitmapDrawable =
+        iconBitmap(iconDp) { canvas, size ->
+            val paint = strokePaint(accentColor, 2)
+            canvas.save()
+            canvas.rotate(-24f, size / 2f, size / 2f)
+            canvas.drawRoundRect(
+                android.graphics.RectF(
+                    size * 0.36f, size * 0.14f,
+                    size * 0.64f, size * 0.88f
+                ), dp(5).toFloat(), dp(5).toFloat(), paint
+            )
+            val fill = android.graphics.Paint(
+                android.graphics.Paint.ANTI_ALIAS_FLAG
+            ).apply { color = accentColor }
+            for (row in 0..2) for (col in 0..1) {
+                canvas.drawCircle(
+                    size * (0.45f + col * 0.10f),
+                    size * (0.34f + row * 0.16f),
+                    dp(1).toFloat() + 0.6f, fill
+                )
+            }
+            canvas.restore()
+            canvas.drawArc(
+                android.graphics.RectF(
+                    size * 0.58f, size * 0.04f,
+                    size * 0.94f, size * 0.40f
+                ), -70f, 80f, false, paint
+            )
+            canvas.drawArc(
+                android.graphics.RectF(
+                    size * 0.66f, size * 0.12f,
+                    size * 0.88f, size * 0.34f
+                ), -70f, 80f, false, paint
+            )
+        }
+
+    private fun shareIconDrawable(iconDp: Int = 26): BitmapDrawable =
+        iconBitmap(iconDp) { canvas, size ->
+            val paint = strokePaint(accentColor, 2)
+            val left = size * 0.24f to size * 0.50f
+            val top = size * 0.74f to size * 0.22f
+            val bottom = size * 0.74f to size * 0.78f
+            canvas.drawLine(left.first, left.second, top.first, top.second, paint)
+            canvas.drawLine(left.first, left.second, bottom.first, bottom.second, paint)
+            for ((x, y) in listOf(left, top, bottom)) {
+                canvas.drawCircle(x, y, size * 0.11f, paint)
+            }
+        }
+
+    private fun gearIconDrawable(iconDp: Int = 26): BitmapDrawable =
+        iconBitmap(iconDp) { canvas, size ->
+            val paint = strokePaint(accentColor, 2)
+            val c = size / 2f
+            for (i in 0 until 8) {
+                val angle = Math.toRadians(i * 45.0)
+                canvas.drawLine(
+                    c + (size * 0.30f * kotlin.math.cos(angle)).toFloat(),
+                    c + (size * 0.30f * kotlin.math.sin(angle)).toFloat(),
+                    c + (size * 0.42f * kotlin.math.cos(angle)).toFloat(),
+                    c + (size * 0.42f * kotlin.math.sin(angle)).toFloat(),
+                    paint
+                )
+            }
+            canvas.drawCircle(c, c, size * 0.27f, paint)
+            canvas.drawCircle(c, c, size * 0.10f, paint)
+        }
+
+    private fun modeIconDrawable(mode: ControlMode, color: Int): BitmapDrawable =
+        iconBitmap(22) { canvas, size ->
+            val paint = strokePaint(color, 2)
+            val c = size / 2f
+            when (mode) {
+                ControlMode.TOUCH -> {
+                    // Finger tapping with radiating arcs.
+                    canvas.drawLine(c, size * 0.38f, c, size * 0.86f, paint)
+                    canvas.drawArc(
+                        android.graphics.RectF(
+                            c - size * 0.16f, size * 0.30f,
+                            c + size * 0.16f, size * 0.62f
+                        ), 180f, 180f, false, paint
+                    )
+                    canvas.drawArc(
+                        android.graphics.RectF(
+                            size * 0.18f, size * 0.04f,
+                            size * 0.82f, size * 0.52f
+                        ), 200f, 140f, false, paint
+                    )
+                }
+                ControlMode.NAV -> {
+                    // D-pad cross.
+                    canvas.drawRoundRect(
+                        android.graphics.RectF(
+                            c - size * 0.16f, size * 0.08f,
+                            c + size * 0.16f, size * 0.92f
+                        ), dp(4).toFloat(), dp(4).toFloat(), paint
+                    )
+                    canvas.drawRoundRect(
+                        android.graphics.RectF(
+                            size * 0.08f, c - size * 0.16f,
+                            size * 0.92f, c + size * 0.16f
+                        ), dp(4).toFloat(), dp(4).toFloat(), paint
+                    )
+                }
+                ControlMode.AIR -> {
+                    // Swirl arcs.
+                    for (i in 0..2) {
+                        val inset = size * (0.10f + i * 0.14f)
+                        canvas.drawArc(
+                            android.graphics.RectF(
+                                inset, inset, size - inset, size - inset
+                            ), i * 70f, 230f, false, paint
+                        )
+                    }
+                }
+            }
+        }
+
+    /** Speaker icon: kind -1 = down, 0 = mute, 1 = up. */
+    private fun speakerIconDrawable(iconDp: Int = 26, kind: Int): BitmapDrawable =
+        iconBitmap(iconDp) { canvas, size ->
+            val paint = strokePaint(accentColor, 2)
+            val body = android.graphics.Path().apply {
+                moveTo(size * 0.12f, size * 0.40f)
+                lineTo(size * 0.30f, size * 0.40f)
+                lineTo(size * 0.52f, size * 0.22f)
+                lineTo(size * 0.52f, size * 0.78f)
+                lineTo(size * 0.30f, size * 0.60f)
+                lineTo(size * 0.12f, size * 0.60f)
+                close()
+            }
+            canvas.drawPath(body, paint)
+            when (kind) {
+                1 -> {
+                    canvas.drawLine(
+                        size * 0.66f, size * 0.50f,
+                        size * 0.88f, size * 0.50f, paint
+                    )
+                    canvas.drawLine(
+                        size * 0.77f, size * 0.39f,
+                        size * 0.77f, size * 0.61f, paint
+                    )
+                }
+                -1 -> canvas.drawLine(
+                    size * 0.66f, size * 0.50f,
+                    size * 0.88f, size * 0.50f, paint
+                )
+                else -> {
+                    canvas.drawLine(
+                        size * 0.64f, size * 0.38f,
+                        size * 0.88f, size * 0.62f, paint
+                    )
+                    canvas.drawLine(
+                        size * 0.88f, size * 0.38f,
+                        size * 0.64f, size * 0.62f, paint
+                    )
+                }
+            }
+        }
+
+    private fun bottomIconDrawable(id: String, color: Int): BitmapDrawable =
+        iconBitmap(24) { canvas, size ->
+            val paint = strokePaint(color, 2)
+            val c = size / 2f
+            when (id) {
+                "home" -> {
+                    val roof = android.graphics.Path().apply {
+                        moveTo(size * 0.14f, size * 0.48f)
+                        lineTo(c, size * 0.16f)
+                        lineTo(size * 0.86f, size * 0.48f)
+                    }
+                    canvas.drawPath(roof, paint)
+                    canvas.drawRect(
+                        size * 0.26f, size * 0.44f,
+                        size * 0.74f, size * 0.86f, paint
+                    )
+                }
+                "back" -> {
+                    val chevron = android.graphics.Path().apply {
+                        moveTo(size * 0.62f, size * 0.20f)
+                        lineTo(size * 0.34f, c)
+                        lineTo(size * 0.62f, size * 0.80f)
+                    }
+                    canvas.drawPath(chevron, paint)
+                }
+                "apps" -> {
+                    for (row in 0..1) for (col in 0..1) {
+                        canvas.drawRoundRect(
+                            android.graphics.RectF(
+                                size * (0.16f + col * 0.38f),
+                                size * (0.16f + row * 0.38f),
+                                size * (0.46f + col * 0.38f),
+                                size * (0.46f + row * 0.38f)
+                            ), dp(3).toFloat(), dp(3).toFloat(), paint
+                        )
+                    }
+                }
+                else -> {
+                    canvas.drawRoundRect(
+                        android.graphics.RectF(
+                            size * 0.08f, size * 0.24f,
+                            size * 0.92f, size * 0.76f
+                        ), dp(4).toFloat(), dp(4).toFloat(), paint
+                    )
+                    val fill = android.graphics.Paint(
+                        android.graphics.Paint.ANTI_ALIAS_FLAG
+                    ).apply { this.color = color }
+                    for (row in 0..1) for (col in 0..3) {
+                        canvas.drawCircle(
+                            size * (0.24f + col * 0.17f),
+                            size * (0.40f + row * 0.20f),
+                            dp(1).toFloat() + 0.5f, fill
+                        )
+                    }
+                }
+            }
+        }
+
+    /**
+     * Touchpad surface as in the approved design: faint concentric
+     * rings, light direction chevrons and a central OK ring. Purely
+     * decorative; touch handling is unchanged.
+     */
+    private inner class TouchPadBackground : android.graphics.drawable.Drawable() {
+        override fun draw(canvas: Canvas) {
+            val rect = android.graphics.RectF(bounds)
+            val fill = android.graphics.Paint(
+                android.graphics.Paint.ANTI_ALIAS_FLAG
+            ).apply {
+                shader = android.graphics.LinearGradient(
+                    rect.left, rect.top, rect.right, rect.bottom,
+                    Color.rgb(34, 33, 30), Color.rgb(22, 22, 26),
+                    android.graphics.Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRoundRect(rect, dp(24).toFloat(), dp(24).toFloat(), fill)
+            val cx = rect.centerX()
+            val cy = rect.centerY()
+            val maxR = minOf(rect.width(), rect.height()) * 0.48f
+            val ring = strokePaint(Color.argb(70, 212, 175, 55), 1)
+            for (fraction in listOf(0.98f, 0.80f, 0.62f, 0.44f)) {
+                canvas.drawCircle(cx, cy, maxR * fraction, ring)
+            }
+            val chevron = strokePaint(Color.argb(200, 212, 175, 55), 2)
+            val d = maxR * 0.86f
+            val w = dp(9).toFloat()
+            fun chev(x: Float, y: Float, dx: Float, dy: Float) {
+                canvas.drawLine(x - w * dy, y - w * dx, x + w * dx, y + w * dy, chevron)
+                canvas.drawLine(x + w * dy, y + w * dx, x + w * dx, y + w * dy, chevron)
+            }
+            chev(cx, cy - d, 0f, -1f)
+            chev(cx, cy + d, 0f, 1f)
+            chev(cx - d, cy, -1f, 0f)
+            chev(cx + d, cy, 1f, 0f)
+            canvas.drawCircle(cx, cy, dp(34).toFloat(), chevron)
+            val okPaint = android.graphics.Paint(
+                android.graphics.Paint.ANTI_ALIAS_FLAG
+            ).apply {
+                color = accentColor
+                textSize = dp(17).toFloat()
+                typeface = Typeface.DEFAULT_BOLD
+                textAlign = android.graphics.Paint.Align.CENTER
+            }
+            canvas.drawText(
+                "OK", cx,
+                cy - (okPaint.descent() + okPaint.ascent()) / 2f, okPaint
+            )
+            val border = strokePaint(goldStroke(), 1)
+            canvas.drawRoundRect(
+                android.graphics.RectF(
+                    rect.left + 0.5f, rect.top + 0.5f,
+                    rect.right - 0.5f, rect.bottom - 0.5f
+                ), dp(24).toFloat(), dp(24).toFloat(), border
+            )
+        }
+
+        override fun setAlpha(alpha: Int) {}
+        override fun setColorFilter(
+            colorFilter: android.graphics.ColorFilter?
+        ) {}
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int =
+            android.graphics.PixelFormat.TRANSLUCENT
+    }
 
     /** Power symbol drawn like the original remote: broken circle + stem. */
     private fun powerIconDrawable(iconDp: Int = 26): BitmapDrawable {
@@ -3466,6 +4081,7 @@ class MainActivity : Activity() {
     private fun startCompanionHeartbeat() {
         activityScope.launch {
             while (true) {
+                ensureBothConnected()
                 val target = companionTarget()
                 if (target == null) {
                     setLinkState("المرافق: غير مضبوط بعد", false)
@@ -3768,57 +4384,42 @@ class MainActivity : Activity() {
             background = shape(Color.rgb(23, 23, 27), 20, goldStroke())
         }
         lateinit var dialog: AlertDialog
-        fun option(title: String, subtitle: String, action: () -> Unit) {
-            val button = makeButton("$title\n$subtitle") {
+        // Icons + direction arrow only, no text (Ahmad's request):
+        // screen -> phone, phone -> screen, file with arrows, etc.
+        fun option(icons: String, description: String, action: () -> Unit) {
+            val button = makeButton(icons) {
                 dialog.dismiss(); action()
             }.apply {
                 background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
                 setTextColor(accentColor)
-                textSize = 14f
+                textSize = 30f
                 gravity = Gravity.CENTER
-                includeFontPadding = true
-                setLineSpacing(0f, 1.25f)
+                contentDescription = description
                 setPadding(dp(12), dp(10), dp(12), dp(10))
             }
-            form.addView(button, LinearLayout.LayoutParams(-1, dp(78)).apply {
+            form.addView(button, LinearLayout.LayoutParams(-1, dp(72)).apply {
                 bottomMargin = dp(10)
             })
         }
-        option(
-            "من الشاشة للجوال",
-            "TV Mirror — عرض شاشة التلفزيون على جوالك"
-        ) { startTvMirror(null) }
-        option(
-            "من الجوال للشاشة",
-            "Share Screen — عرض شاشة جوالك على التلفزيون"
-        ) { requestShareScreen() }
-        option(
-            "نقل ملفات إلى الشاشة",
-            "نسخ ملفات من جوالك إلى تخزين الشاشة Download/Mi Remote"
-        ) { requestSendFiles() }
-        option(
-            "استقبال ملفات من الشاشة",
-            "اختيار ملفات من تخزين الشاشة وحفظها في جوالك Download/Mi Remote"
-        ) { requestReceiveFiles() }
-        option(
-            "عرض وسائط على الشاشة",
-            "فيديو أو صورة أو صوت من جوالك مباشرة دون نسخ الملف"
-        ) { requestCastMedia() }
-        option(
-            "كاميرا الجوال على الشاشة",
-            "بث كاميرا جوالك مباشرة إلى التلفزيون"
-        ) { requestCameraCast() }
-        option(
-            "ميكروفون الجوال على الشاشة",
-            "صوتك من الجوال يخرج من سماعات التلفزيون مباشرة"
-        ) { requestMicCast() }
-        val close = makeButton("إغلاق") { dialog.dismiss() }.apply {
+        option("📺  ➜  📱", "من الشاشة للجوال") { startTvMirror(null) }
+        option("📱  ➜  📺", "من الجوال للشاشة") { requestShareScreen() }
+        option("📁  ⇄  📺", "نقل ملفات إلى الشاشة") { requestSendFiles() }
+        option("📺  ⇄  📁", "استقبال ملفات من الشاشة") {
+            requestReceiveFiles()
+        }
+        option("🎬  ➜  📺", "عرض وسائط على الشاشة") { requestCastMedia() }
+        option("📷  ➜  📺", "كاميرا الجوال على الشاشة") {
+            requestCameraCast()
+        }
+        option("🎙  ➜  📺", "ميكروفون الجوال على الشاشة") {
+            requestMicCast()
+        }
+        val close = makeButton("✕") { dialog.dismiss() }.apply {
             background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
             includeFontPadding = true
         }
         form.addView(close, LinearLayout.LayoutParams(-1, dp(46)))
         dialog = themedBuilder()
-            .setTitle("Share Screen / TV Mirror")
             .setView(ScrollView(this).apply { addView(form) })
             .create()
         dialog.show()
@@ -3842,69 +4443,30 @@ class MainActivity : Activity() {
         )
         val hasToken = (prefs.getString("companion_token", null)
             ?.length ?: 0) >= 32
-        val manager = getSystemService(
-            android.net.nsd.NsdManager::class.java
-        )
-        if (manager == null) {
+        activityScope.launch {
+            val found = runCatching {
+                TvDiscovery.discover(this@MainActivity)
+            }.getOrNull()
+            if (found != null) {
+                prefs.edit()
+                    .putString("companion_host", found.host)
+                    .putString("wifi_host", found.host)
+                    .apply()
+                if (!hasToken && found.viaCompanion) {
+                    // Companion installed manually and open on the TV:
+                    // it pairs itself automatically, no code, no ADB.
+                    val token = withContext(Dispatchers.IO) {
+                        CompanionClient.autoPair(found.host)
+                    }
+                    if (token != null) {
+                        prefs.edit()
+                            .putString("companion_token", token)
+                            .apply()
+                    }
+                }
+            }
             onDone(companionTarget() != null)
-            return
         }
-        var finished = false
-        fun finish(found: Boolean) {
-            if (finished) return
-            finished = true
-            runOnUiThread { onDone(found && hasToken) }
-        }
-        val resolveListener = object :
-            android.net.nsd.NsdManager.ResolveListener {
-            override fun onResolveFailed(
-                info: android.net.nsd.NsdServiceInfo, error: Int
-            ) = finish(companionTarget() != null)
-
-            override fun onServiceResolved(
-                info: android.net.nsd.NsdServiceInfo
-            ) {
-                val host = info.host?.hostAddress
-                if (!host.isNullOrBlank()) {
-                    prefs.edit().putString("companion_host", host).apply()
-                    finish(true)
-                } else {
-                    finish(companionTarget() != null)
-                }
-            }
-        }
-        val discoveryListener = object :
-            android.net.nsd.NsdManager.DiscoveryListener {
-            override fun onDiscoveryStarted(type: String) = Unit
-            override fun onDiscoveryStopped(type: String) = Unit
-            override fun onStartDiscoveryFailed(type: String, error: Int) =
-                finish(companionTarget() != null)
-            override fun onStopDiscoveryFailed(type: String, error: Int) =
-                Unit
-            override fun onServiceLost(info: android.net.nsd.NsdServiceInfo) =
-                Unit
-            override fun onServiceFound(
-                info: android.net.nsd.NsdServiceInfo
-            ) {
-                if (info.serviceType.contains("mi-remote")) {
-                    runCatching {
-                        manager.resolveService(info, resolveListener)
-                    }.onFailure { finish(companionTarget() != null) }
-                    runCatching { manager.stopServiceDiscovery(this) }
-                }
-            }
-        }
-        runCatching {
-            manager.discoverServices(
-                "_mi-remote._tcp",
-                android.net.nsd.NsdManager.PROTOCOL_DNS_SD,
-                discoveryListener
-            )
-        }.onFailure { finish(companionTarget() != null) }
-        Handler(Looper.getMainLooper()).postDelayed({
-            runCatching { manager.stopServiceDiscovery(discoveryListener) }
-            finish(companionTarget() != null)
-        }, 4_000)
     }
 
     /** Pick files on the phone to copy to the TV internal storage. */
@@ -4037,7 +4599,32 @@ class MainActivity : Activity() {
                 try {
                     val mime = contentResolver.getType(uri)
                         ?: "application/octet-stream"
-                    val response = withContext(Dispatchers.IO) {
+                    val response = if (
+                        size <= 256 * 1024 &&
+                        BleCompanionClient.isConnected
+                    ) {
+                        // Small file: Bluetooth data channel.
+                        val bytes = withContext(Dispatchers.IO) {
+                            contentResolver.openInputStream(uri)
+                                ?.use { it.readBytes() }
+                                ?: throw IllegalStateException(
+                                    "تعذر قراءة الملف من الجوال"
+                                )
+                        }
+                        bar.progress = 50
+                        val (ok, message) = companionCommandSuspend(
+                            CompanionClient.buildCommand(
+                                "upload_small",
+                                text = android.util.Base64.encodeToString(
+                                    bytes, android.util.Base64.NO_WRAP
+                                ),
+                                pkg = name,
+                                percent = if (overwrite) 1 else 0
+                            )
+                        )
+                        if (ok) "{\"ok\":true}" else message
+                    } else withContext(Dispatchers.IO) {
+                        // Large file: Wi-Fi assists.
                         CompanionClient.uploadFile(
                             target.first, target.second, name, mime, size,
                             overwrite,
@@ -4917,6 +5504,22 @@ class MainActivity : Activity() {
                     android.media.AudioFormat.ENCODING_PCM_16BIT,
                     maxOf(minBuffer, 16_384)
                 )
+                if (BleCompanionClient.isConnected) {
+                    recorder.startRecording()
+                    val buffer = ByteArray(2048)
+                    while (micStreaming) {
+                        val n = recorder.read(buffer, 0, buffer.size)
+                        if (n > 0) {
+                            if (!BleCompanionClient.sendMicChunk(
+                                    buffer.copyOf(n)
+                                )
+                            ) break
+                        } else if (n < 0) {
+                            break
+                        }
+                    }
+                    return@thread
+                }
                 java.net.Socket().use { socket ->
                     socket.connect(
                         java.net.InetSocketAddress(
@@ -5263,6 +5866,26 @@ class MainActivity : Activity() {
     ): Pair<Boolean, String> {
         val target = companionTarget()
             ?: return false to "المرافق غير مضبوط"
+        // Bluetooth data channel is primary for typing, favorites,
+        // volume, tap/scroll, media casting, TV state/maintenance
+        // and small files. Wi-Fi assists with sharing/mirror/camera
+        // and large files, and carries commands when BLE is down.
+        val cmd = Regex("\"cmd\"\\s*:\\s*\"([a-z_]+)\"")
+            .find(body)?.groupValues?.get(1).orEmpty()
+        val wifiOnly = cmd in setOf(
+            "screenshot", "frame_stop", "file_list"
+        )
+        if (!wifiOnly && BleCompanionClient.isConnected) {
+            val bleResponse = withContext(Dispatchers.IO) {
+                BleCompanionClient.command(body, target.second)
+            }
+            if (bleResponse != null) {
+                return CompanionClient.isOk(bleResponse) to
+                    (CompanionClient.errorOf(bleResponse) ?: bleResponse)
+            }
+        } else if (!wifiOnly && hasBluetoothPermissions()) {
+            BleCompanionClient.ensureConnected(this)
+        }
         return try {
             val response = withContext(Dispatchers.IO) {
                 CompanionClient.commandWithRetry(target.first, target.second, body)
@@ -5547,6 +6170,15 @@ class MainActivity : Activity() {
                 }
             }
             cursorTracker.onScreenSize(width, height)
+            if (!hidConnected() && companionTarget() != null) {
+                companionCommandSuspend(
+                    CompanionClient.buildCommand("cursor_center")
+                )
+                cursorTracker.onCalibratedCenter()
+                airMouse.calibrate()
+                if (!silent) show("المؤشر في منتصف الشاشة")
+                return@launch
+            }
             val wasActive = airMouse.active
             airMouse.active = false
             airMouse.calibrate()
@@ -5609,10 +6241,15 @@ class MainActivity : Activity() {
                 showCompanionNeededOnce("النقر على المحتوى")
                 return@launch
             }
-            val (tapOk, tapResult) = companionCommandSuspend(
+            // Bluetooth moved the real cursor; sync the companion
+            // cursor to the tracked position so its tap lands under it.
+            companionCommandSuspend(
                 CompanionClient.buildCommand(
-                    "tap", text = cursorTracker.tapText()
+                    "cursor_set", text = cursorTracker.tapText()
                 )
+            )
+            val (tapOk, tapResult) = companionCommandSuspend(
+                CompanionClient.buildCommand("cursor_tap")
             )
             if (tapOk) return@launch
             // Gesture not confirmed: select the focused item via the
@@ -5637,6 +6274,68 @@ class MainActivity : Activity() {
         }
     }
 
+    // Batched Wi-Fi mouse: movements coalesce for 16ms and a single
+    // in-flight request carries the accumulated delta, so fast
+    // touchpad/air motion stays responsive over the local network.
+    private var pendingCursorDx = 0
+    private var pendingCursorDy = 0
+    private var pendingCursorWheel = 0
+    private var pendingCursorPan = 0
+    private var cursorFlushScheduled = false
+    private var cursorInFlight = false
+    private val cursorHandler = Handler(Looper.getMainLooper())
+
+    private fun scheduleCursorFlush() {
+        if (cursorFlushScheduled || cursorInFlight) return
+        cursorFlushScheduled = true
+        cursorHandler.postDelayed({
+            cursorFlushScheduled = false
+            flushCursor()
+        }, 16)
+    }
+
+    private fun flushCursor() {
+        val target = companionTarget() ?: return
+        val dx = pendingCursorDx
+        val dy = pendingCursorDy
+        val wheel = pendingCursorWheel
+        val pan = pendingCursorPan
+        if (dx == 0 && dy == 0 && wheel == 0 && pan == 0) return
+        pendingCursorDx = 0
+        pendingCursorDy = 0
+        pendingCursorWheel = 0
+        pendingCursorPan = 0
+        cursorInFlight = true
+        activityScope.launch {
+            try {
+                if (dx != 0 || dy != 0) {
+                    companionCommandSuspend(
+                        CompanionClient.buildCommand(
+                            "cursor_move",
+                            text = "${dx * 1000 / 1920}," +
+                                "${dy * 1000 / 1080}"
+                        )
+                    )
+                }
+                if (wheel != 0 || pan != 0) {
+                    companionCommandSuspend(
+                        CompanionClient.buildCommand(
+                            "cursor_scroll",
+                            text = "${-pan * 30},${-wheel * 30}"
+                        )
+                    )
+                }
+            } finally {
+                cursorInFlight = false
+                if (pendingCursorDx != 0 || pendingCursorDy != 0 ||
+                    pendingCursorWheel != 0 || pendingCursorPan != 0
+                ) {
+                    flushCursor()
+                }
+            }
+        }
+    }
+
     private fun sendMouse(
         dx: Int,
         dy: Int,
@@ -5645,6 +6344,24 @@ class MainActivity : Activity() {
         pan: Int = 0
     ) {
         if (shahidMode) return
+        // Bluetooth mouse is primary (touchpad + air); the Wi-Fi
+        // companion cursor assists only when Bluetooth is down.
+        if (!hidConnected() && companionTarget() != null) {
+            cursorTracker.onMovementSent(dx, dy)
+            pendingCursorDx += dx
+            pendingCursorDy += dy
+            pendingCursorWheel += wheel
+            pendingCursorPan += pan
+            if (buttons != 0) {
+                flushCursor()
+                companionCommand(
+                    CompanionClient.buildCommand("cursor_tap")
+                ) { _, _ -> }
+            } else {
+                scheduleCursorFlush()
+            }
+            return
+        }
         val device = host ?: return
         if (hidService?.isConnected(device) != true) return
         // Track only movement actually sent, or the estimate drifts
@@ -5717,70 +6434,59 @@ class MainActivity : Activity() {
     }
 
     private fun sendKey(code: Int, modifier: Int = 0) {
-        if (!hidConnected()) {
-            val name = when (code) {
-                0x52 -> "up"; 0x51 -> "down"; 0x50 -> "left"
-                0x4F -> "right"; 0x28 -> "ok"; 0x29 -> "back"
-                else -> null
-            }
-            if (name != null && companionKey(name)) return
+        // Bluetooth primary; Wi-Fi assists only when HID is down.
+        if (hidKey(code, modifier)) return
+        val androidCode = when (code) {
+            0x52 -> 19; 0x51 -> 20; 0x50 -> 21; 0x4F -> 22
+            0x28 -> 23; 0x29 -> 4; 0x2A -> 67
+            else -> null
         }
-        val device = host ?: return
-        if (hidService?.isConnected(device) != true) return
-
-        hidService?.sendReport(
-            device,
-            2,
-            byteArrayOf(
-                modifier.toByte(),
-                0,
-                code.toByte(),
-                0, 0, 0, 0, 0
-            )
-        )
-
-        hidService?.sendReport(device, 2, ByteArray(8))
+        if (androidCode == null || !wifiKeyEvent(androidCode)) {
+            wifiUnavailable()
+        }
     }
 
     private fun sendConsumer(usage: Int) {
-        if (!hidConnected() && companionTarget() != null) {
-            when (usage) {
-                0x0223 -> if (companionKey("home")) return
-                0x0224 -> if (companionKey("back")) return
-                0x0040 -> if (companionKey("recents")) return
-                0x00CD -> if (companionKey("play_pause")) return
-                0x00B5 -> if (companionKey("next")) return
-                0x00B6 -> if (companionKey("prev")) return
-                0x00E9, 0x00EA, 0x00E2 -> {
-                    val cmd = when (usage) {
-                        0x00E9 -> "volume_up"
-                        0x00EA -> "volume_down"
-                        else -> "mute"
-                    }
-                    companionCommand(CompanionClient.buildCommand(cmd)) { ok, _ ->
+        // Bluetooth primary for every consumer key, volume included;
+        // the real TV degree is then read back over Wi-Fi.
+        if (hidConsumer(usage)) {
+            if (usage == 0x00E9 || usage == 0x00EA || usage == 0x00E2) {
+                refreshTvVolume(delayMs = 300)
+            }
+            return
+        }
+        when (usage) {
+            0x00E9, 0x00EA, 0x00E2 -> {
+                val cmd = when (usage) {
+                    0x00E9 -> "volume_up"
+                    0x00EA -> "volume_down"
+                    else -> "mute"
+                }
+                if (companionTarget() != null) {
+                    companionCommand(
+                        CompanionClient.buildCommand(cmd)
+                    ) { ok, _ ->
                         if (ok) refreshTvVolume(delayMs = 300)
                     }
                     return
                 }
+                val code = when (usage) {
+                    0x00E9 -> 24; 0x00EA -> 25; else -> 164
+                }
+                if (!wifiKeyEvent(code)) wifiUnavailable()
+            }
+            else -> {
+                val code = when (usage) {
+                    0x0030 -> 26; 0x0223 -> 3; 0x0224 -> 4
+                    0x0040 -> 187; 0x00CD -> 85; 0x00B5 -> 87
+                    0x00B6 -> 88; 0x00CF -> 231
+                    else -> null
+                }
+                if (code == null || !wifiKeyEvent(code)) {
+                    wifiUnavailable()
+                }
             }
         }
-        val device = host ?: return
-        if (hidService?.isConnected(device) != true) return
-
-        hidService?.sendReport(
-            device,
-            3,
-            byteArrayOf(
-                (usage and 0xFF).toByte(),
-                ((usage shr 8) and 0xFF).toByte()
-            )
-        )
-
-        hidService?.sendReport(
-            device,
-            3,
-            byteArrayOf(0, 0)
-        )
     }
 
     private fun adbHost(): String? {
@@ -5824,7 +6530,7 @@ class MainActivity : Activity() {
                 "$feature يحتاج المرافق على الشاشة. اضغط الزر وسيتم " +
                     "إعداد تصحيح الأخطاء اللاسلكي مرة واحدة خلف زر " +
                     "الاتصال الواحد، ثم يُحفظ ولا يُطلب في كل مرة. " +
-                    "Bluetooth يبقى متصلاً كما هو."
+                    "الاتصال تلقائي ويُحفظ."
             )
             .setPositiveButton("اتصال واحد") { _, _ -> connectEverything() }
             .setNegativeButton("لاحقاً", null)
@@ -5858,10 +6564,10 @@ class MainActivity : Activity() {
             installButton.text = if (active) {
                 "⏳  جارٍ تثبيت المرافق على الشاشة…"
             } else {
-                "⬇  ثبّت المرافق على الشاشة"
+                "⬇  تثبيت/تحديث المساعد على الشاشة"
             }
         }
-        installButton = makeButton("⬇  ثبّت المرافق على الشاشة") {
+        installButton = makeButton("⬇  تثبيت/تحديث المساعد على الشاشة") {
             if (installing) return@makeButton
             if (host == null) {
                 status.text = "اقترن Wi-Fi بالشاشة أولاً: فعّل «تصحيح " +
@@ -6060,23 +6766,9 @@ class MainActivity : Activity() {
         body: String,
         onResult: (Boolean, String) -> Unit
     ) {
-        val target = companionTarget() ?: run {
-            onResult(false, "المرافق غير مضبوط"); return
-        }
         activityScope.launch {
-            try {
-                val response = withContext(Dispatchers.IO) {
-                    CompanionClient.commandWithRetry(target.first, target.second, body)
-                }
-                onResult(
-                    CompanionClient.isOk(response),
-                    CompanionClient.errorOf(response) ?: response
-                )
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                onResult(false, error.message ?: "تعذر الاتصال بالمرافق")
-            }
+            val (ok, message) = companionCommandSuspend(body)
+            onResult(ok, message)
         }
     }
 
@@ -6305,108 +6997,204 @@ class MainActivity : Activity() {
     }
 
 
+    /**
+     * One-connection setup with no data entry at all, like Google Home:
+     * the TV is discovered on the network, its address is remembered,
+     * and the pairing code is read automatically from the TV screen
+     * through the companion. Port and code are internal and are never
+     * shown to or typed by the user.
+     */
     private fun showWirelessAdbDialog() {
         val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
         val alreadyPaired = prefs.getBoolean("wifi_adb_paired", false)
-        val form = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(8), dp(18), dp(2))
-        }
-
-        fun addField(hintText: String, value: String, inputType: Int): EditText {
-            val edit = EditText(this).styleGold().apply {
-                hint = hintText
-                setText(value)
-                textSize = 15f
-                setSingleLine(true)
-                this.inputType = inputType
-                setTextColor(Color.WHITE)
-                setHintTextColor(mutedColor)
-            }
-            form.addView(edit, LinearLayout.LayoutParams(-1, dp(52)))
-            return edit
-        }
-
-        val hostInput = addField(
-            "عنوان IP للتلفزيون",
-            prefs.getString("wifi_host", "") ?: "",
-            android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
-        )
-        val codeInput = if (alreadyPaired) {
-            null
-        } else {
-            addField(
-                "رمز الاقتران (6 أرقام)",
-                "",
-                android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD
-            )
-        }
-        // Manual pairing port as shown next to the IP on the TV pairing
-        // screen; optional, but pairing then never depends on mDNS.
-        val portInput = if (alreadyPaired) {
-            null
-        } else {
-            addField(
-                "منفذ الإقران (اختياري، يظهر بجانب IP على الشاشة)",
-                "",
-                android.text.InputType.TYPE_CLASS_NUMBER
-            )
-        }
-
+        val rememberedHost = prefs.getString("wifi_host", null)
+            ?: prefs.getString("companion_host", null)
         val dialog = themedBuilder()
             .setTitle("اتصال واحد بالتلفزيون")
             .setMessage(
-                if (alreadyPaired)
-                    "تم حفظ الاقتران سابقاً. يمكنك الاتصال أو إعادة الإقران إذا ألغيت التفويض من التلفزيون."
+                if (alreadyPaired && !rememberedHost.isNullOrBlank())
+                    "تم حفظ الاتصال سابقاً، وسيعيد التطبيق الاتصال " +
+                        "تلقائياً دون إدخال أي بيانات."
                 else
-                    "على التلفزيون: الإعدادات ← خيارات المطور ← تصحيح الأخطاء اللاسلكي ← الإقران برمز، وأبقِ الشاشة مفتوحة. أدخل رمز الاقتران، وإن تعذر الاكتشاف التلقائي أدخل أيضاً منفذ الإقران الظاهر بجانب عنوان IP. الجوال والتلفزيون على Wi-Fi نفسها ودون VPN."
+                    "ريموت Wi-Fi الأساسي يعمل دون المرافق ودون " +
+                        "تصحيح أخطاء: سيظهر رمز على الشاشة تدخله " +
+                        "مرة واحدة. والمرافق يقترن تلقائياً متى " +
+                        "ثُبّت وفُتح على الشاشة."
             )
-            .setView(form)
-            .setPositiveButton(if (alreadyPaired) "اتصال" else "إقران واتصال", null)
+            .setPositiveButton(
+                if (alreadyPaired) "اتصال" else "إقران ريموت Wi-Fi", null
+            )
             .setNegativeButton("إلغاء", null)
             .create()
-        if (alreadyPaired) {
-            dialog.setButton(AlertDialog.BUTTON_NEUTRAL, "إعادة الإقران", android.content.DialogInterface.OnClickListener { _, _ -> })
-        }
-
+        dialog.setButton(
+            AlertDialog.BUTTON_NEUTRAL,
+            if (alreadyPaired) "إعادة الإقران" else "إقران تلقائي",
+            android.content.DialogInterface.OnClickListener { _, _ -> }
+        )
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val hostAddress = hostInput.text.toString().trim()
-                if (hostAddress.isBlank()) {
-                    show("تحقق من عنوان IP")
-                    return@setOnClickListener
-                }
-
-                if (alreadyPaired) {
-                    dialog.dismiss()
-                    reconnectWirelessAdb(hostAddress)
+                dialog.dismiss()
+                if (alreadyPaired && !rememberedHost.isNullOrBlank()) {
+                    reconnectWirelessAdb(rememberedHost)
                 } else {
-                    val pairingCode = codeInput?.text?.toString()?.trim().orEmpty()
-                    if (!pairingCode.matches(Regex("\\d{6}"))) {
-                        show("أدخل رمز الاقتران المكوّن من 6 أرقام")
-                        return@setOnClickListener
-                    }
-                    val target = AdbPairingInput.parse(
-                        hostAddress,
-                        portInput?.text?.toString().orEmpty()
-                    )
-                    if (target == null) {
-                        show("تحقق من عنوان IP ومنفذ الإقران (أرقام فقط)")
-                        return@setOnClickListener
-                    }
-                    dialog.dismiss()
-                    pairWirelessAdb(target.host, pairingCode, target.pairingPort)
+                    startBasicWifiPairing()
                 }
             }
-            if (alreadyPaired) {
-                dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-                    prefs.edit().putBoolean("wifi_adb_paired", false).apply()
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
+                .setOnClickListener {
                     dialog.dismiss()
-                    showWirelessAdbDialog()
+                    if (alreadyPaired) {
+                        prefs.edit()
+                            .putBoolean("wifi_adb_paired", false).apply()
+                        showWirelessAdbDialog()
+                    } else {
+                        startAutomaticAdbPairing()
+                    }
+                }
+        }
+        dialog.show()
+    }
+
+
+    /**
+     * Basic Wi-Fi remote pairing with no companion and no Wireless
+     * Debugging: discover the TV, the TV shows a code, the user types
+     * that one code, and buttons/volume/assistant work over Wi-Fi.
+     * The companion pairs itself automatically once installed.
+     */
+    private fun startBasicWifiPairing() {
+        show("جارٍ اكتشاف الشاشة على الشبكة…")
+        activityScope.launch {
+            val found = runCatching {
+                TvDiscovery.discover(this@MainActivity)
+            }.getOrNull()
+            if (found == null) {
+                themedBuilder()
+                    .setTitle("تعذر العثور على الشاشة")
+                    .setMessage(
+                        "تأكد أن الجوال والتلفزيون على Wi-Fi نفسها " +
+                            "وأن الشاشة تعمل، ثم أعد المحاولة."
+                    )
+                    .setPositiveButton("إعادة المحاولة") { _, _ ->
+                        startBasicWifiPairing()
+                    }
+                    .setNegativeButton("إغلاق", null)
+                    .show()
+                return@launch
+            }
+            getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
+                .edit().putString("wifi_host", found.host).apply()
+            val input = android.widget.EditText(this@MainActivity).apply {
+                hint = "الرمز الظاهر على الشاشة"
+                gravity = Gravity.CENTER
+                textSize = 22f
+                setTextColor(Color.WHITE)
+                setHintTextColor(mutedColor)
+                inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                    android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+            }
+            // Start pairing first so the TV shows its code, then ask.
+            var enteredCode: String? = null
+            val codeLatch = java.util.concurrent.CountDownLatch(1)
+            val dialog = themedBuilder()
+                .setTitle("إقران ريموت Wi-Fi")
+                .setMessage(
+                    "سيظهر رمز على شاشة التلفزيون، أدخله هنا. " +
+                        "مرة واحدة فقط، وبعدها يعمل الريموت تلقائياً."
+                )
+                .setView(input)
+                .setPositiveButton("إقران") { _, _ ->
+                    enteredCode = input.text.toString().trim()
+                    codeLatch.countDown()
+                }
+                .setNegativeButton("إلغاء") { _, _ ->
+                    codeLatch.countDown()
+                }
+                .setOnCancelListener { codeLatch.countDown() }
+                .create()
+            dialog.show()
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    atvRemote.pair(found.host) {
+                        codeLatch.await(120, java.util.concurrent.TimeUnit.SECONDS)
+                        enteredCode?.takeIf { it.isNotBlank() }
+                    }
+                }.onSuccess {
+                    runOnUiThread {
+                        wifiStatus = "Wi-Fi متصل"
+                        renderConnectionState()
+                        show("تم إقران ريموت Wi-Fi ✅ الأزرار والصوت تعمل الآن")
+                        discoverCompanionHost { }
+                    }
+                }.onFailure { error ->
+                    runOnUiThread {
+                        themedBuilder()
+                            .setTitle("تعذر إقران ريموت Wi-Fi")
+                            .setMessage(
+                                "تأكد من الرمز الظاهر على الشاشة وأن " +
+                                    "الجوال والتلفزيون على Wi-Fi نفسها، " +
+                                    "ثم أعد المحاولة."
+                            )
+                            .setPositiveButton("إعادة المحاولة") { _, _ ->
+                                startBasicWifiPairing()
+                            }
+                            .setNegativeButton("إغلاق", null)
+                            .show()
+                    }
                 }
             }
         }
-        dialog.show()
+    }
+
+    private fun startAutomaticAdbPairing() {
+        show("جارٍ اكتشاف الشاشة على الشبكة والإقران التلقائي…")
+        discoverCompanionHost { _ ->
+            val prefs = getSharedPreferences(
+                "xiaomi_air_remote", Context.MODE_PRIVATE
+            )
+            val discoveredHost = prefs.getString("wifi_host", null)
+                ?: prefs.getString("companion_host", null)
+            val target = companionTarget()
+                ?: discoveredHost?.takeIf { it.isNotBlank() }
+                    ?.let { it to "" }
+            if (target == null) {
+                themedBuilder()
+                    .setTitle("تعذر الإقران التلقائي")
+                    .setMessage(
+                        "لم يُعثر على الشاشة على الشبكة بعد. تأكد أن " +
+                            "الجوال والتلفزيون على Wi-Fi نفسها وأن شاشة " +
+                            "الإقران مفتوحة على التلفزيون، ثم أعد المحاولة."
+                    )
+                    .setPositiveButton("إعادة المحاولة") { _, _ ->
+                        showWirelessAdbDialog()
+                    }
+                    .setNegativeButton("إغلاق", null)
+                    .show()
+                return@discoverCompanionHost
+            }
+            Thread({
+                val code = fetchPairingCodeFromCompanion()
+                runOnUiThread {
+                    if (code == null) {
+                        themedBuilder()
+                            .setTitle("تعذر الإقران التلقائي")
+                            .setMessage(
+                                "وُجدت الشاشة على الشبكة، لكن رمز الإقران " +
+                                    "لم يظهر بعد. افتح شاشة الإقران برمز " +
+                                    "على التلفزيون وأبقِها مفتوحة، ثم أعد " +
+                                    "المحاولة."
+                            )
+                            .setPositiveButton("إعادة المحاولة") { _, _ ->
+                                showWirelessAdbDialog()
+                            }
+                            .setNegativeButton("إغلاق", null)
+                            .show()
+                    } else {
+                        pairWirelessAdb(target.first, code, null)
+                    }
+                }
+            }, "XiaomiAirRemote-AutoPairing").start()
+        }
     }
 
     private fun reconnectWirelessAdb(hostAddress: String, silent: Boolean = false) {
@@ -6477,7 +7265,7 @@ class MainActivity : Activity() {
         themedBuilder()
             .setTitle("تعذر الإقران عبر Wi-Fi")
             .setMessage(AdbPairingInput.failureGuidance(error.message))
-            .setPositiveButton("إعادة المحاولة / إدخال يدوي") { _, _ ->
+            .setPositiveButton("إعادة المحاولة") { _, _ ->
                 showWirelessAdbDialog()
             }
             .setNegativeButton("إغلاق", null)
@@ -6537,13 +7325,12 @@ class MainActivity : Activity() {
      * connects alongside for the physical-remote feel.
      */
     private fun connectEverything() {
-        // The one button always (re)connects Bluetooth HID together
-        // with the companion and every other service.
+        // Wi-Fi + companion first, like Google Home; Bluetooth mouse
+        // connects alongside for the touchpad/air mouse only.
         userDisconnected = false
         hidConnectRequested = true
-        if (!hidConnected()) hidConnecting = true
-        renderConnectionState()
         if (!hidConnected()) {
+            hidConnecting = true
             if (registered) {
                 deviceChooserShown = false
                 showBondedDevices()
@@ -6551,15 +7338,25 @@ class MainActivity : Activity() {
                 registerHid()
             }
         }
+        renderConnectionState()
+        discoverCompanionHost { ready ->
+            if (ready) {
+                companionConnected = true
+                renderConnectionState()
+            }
+        }
         val host = adbHost()
         if (host == null) {
-            // One-time setup only, behind this same button: Wireless
-            // Debugging pairing for favorites/companion. Bluetooth
-            // above already connects on its own and is never re-asked.
+            if (atvRemote.isPaired) {
+                // Basic Wi-Fi remote already works; companion pairs
+                // itself automatically once installed on the TV.
+                wifiStatus = "Wi-Fi متصل"
+                renderConnectionState()
+                return
+            }
             showWirelessAdbDialog()
             return
         }
-        // Saved pairing: reconnect silently, no prompts per press.
         reconnectWirelessAdb(host, silent = true)
     }
 
@@ -6632,20 +7429,7 @@ class MainActivity : Activity() {
     }
 
     private fun handleConnectionButton() {
-        val device = host
-        if (device != null && hidService?.isConnected(device) == true) {
-            userDisconnected = true
-            hidConnectRequested = false
-            hidConnecting = false
-            releaseAllControls()
-            hidService?.disconnect(device)
-            host = null
-            deviceChooserShown = false
-            renderConnectionState()
-            stopAirMouseSensor()
-        } else {
-            connectEverything()
-        }
+        connectEverything()
     }
 
     override fun onPause() {
