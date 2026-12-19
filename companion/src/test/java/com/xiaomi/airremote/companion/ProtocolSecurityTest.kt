@@ -46,30 +46,41 @@ class ProtocolSecurityTest {
     }
 
     @Test fun bleSignatureVectorAndVerify() {
-        val sig = HmacAuth.bleSignature(
-            token, "11111111-2222-3333-4444-555555555555",
-            "launch", 1700000000000L
-        )
-        assertEquals(
-            "11e5b37456e075e857e90bf842b1fc1efe36f769cd6368cfc9d229ab" +
-                "9b0a7fd4",
-            sig
-        )
+        val body = "{\"cmd\":\"launch\",\"id\":\"11111111-2222-3333-4444-555555555555\",\"ts\":1700000000000,\"package\":\"net.mbc.shahidTV\"}"
+        val sig = HmacAuth.bleSignature(token, body)
+        assertEquals("427d2834951189bab400a3fad7f955ef180c85392a5b2f87f3772d3953734165", sig)
         assertTrue(HmacAuth.verify(sig, sig))
         assertTrue(HmacAuth.verify(sig, sig.uppercase()))
         assertFalse(HmacAuth.verify(sig, sig.dropLast(1) + "0"))
         assertFalse(HmacAuth.verify(sig, null))
         assertFalse(HmacAuth.verify(sig, ""))
-        // A different command or timestamp must not verify.
+        // Tampering with any field (here the package) must not verify.
+        val tampered = body.replace("net.mbc.shahidTV", "com.evil.app")
         assertFalse(
-            HmacAuth.verify(
-                sig,
-                HmacAuth.bleSignature(
-                    token, "11111111-2222-3333-4444-555555555555",
-                    "type", 1700000000000L
-                )
+            HmacAuth.verify(sig, HmacAuth.bleSignature(token, tampered))
+        )
+        // Canonical body strips only the sig field.
+        assertEquals(
+            body,
+            HmacAuth.canonicalBleBody(
+                body.dropLast(1) + ",\"sig\":\"$sig\"}"
             )
         )
+    }
+
+    @Test fun micTagBindsSessionAndPacket() {
+        val packet = byteArrayOf(1, 2, 3, 4)
+        val tag = HmacAuth.micTag(token, "session-1", packet)
+        assertEquals(8, tag.size)
+        assertTrue(tag.contentEquals(
+            HmacAuth.micTag(token, "session-1", packet)
+        ))
+        assertFalse(tag.contentEquals(
+            HmacAuth.micTag(token, "session-2", packet)
+        ))
+        assertFalse(tag.contentEquals(
+            HmacAuth.micTag(token, "session-1", byteArrayOf(1, 2, 3, 5))
+        ))
     }
 
     @Test fun nonceIsRandomHex() {

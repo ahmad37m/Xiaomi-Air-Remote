@@ -60,4 +60,4 @@
 
 ## البناء
 
-يبني GitHub Actions عند كل دفع تطبيق الجوال وتطبيق المرافق معاً في Artifact باسم `Xiaomi-Air-Remote-Android-Builds` يحتوي `app-debug.apk` و`companion-debug.apk` وحزمة Release. نسخة Debug من الجوال تضمّن مرافق Debug، ونسخة Release تضمّن مرافق Release. توقيع Release غير مهيأ بعد، فمرافق Release المضمّن غير موقّع ولا يمكن تثبيته على الشاشة حتى يُهيأ توقيع Release بمفتاح واحد لتطبيق الجوال والمرافق معاً. يتطلب الجوال Android 9 أو أحدث ودعم Bluetooth HID Device، ويعتمد توفره على الشركة المصنعة للجوال.
+يبني GitHub Actions عند كل دفع تطبيق الجوال وتطبيق المرافق معاً في Artifact باسم `Xiaomi-Air-Remote-Android-Builds` يحتوي `app-debug.apk` و`companion-debug.apk` وحزمة Release. نسخة Debug من الجوال تضمّن مرافق Debug، ونسخة Release تضمّن مرافق Release. مفتاح التوقيع محفوظ في أسرار CI فقط ولا يوجد في المستودع، ويوقّع تطبيق الجوال والمرافق معاً بمفتاح واحد، مع سلسلة توقيع تسمح بالتحديث فوق النسخ الموقعة بالمفتاح السابق دون فقدان البيانات. يتطلب الجوال Android 9 أو أحدث ودعم Bluetooth HID Device، ويعتمد توفره على الشركة المصنعة للجوال.

@@ -1579,14 +1579,73 @@ class CompanionService private constructor(private val appContext: Context) {
                 address, System.currentTimeMillis()
             )
 
-        fun clearBleAuthSession(address: String?) =
+        fun clearBleAuthSession(address: String?) {
             bleAuthSessions.clear(address)
+            if (!address.isNullOrBlank()) micSessions.remove(address)
+        }
 
-        fun clearBleAuthSessions() = bleAuthSessions.clearAll()
+        fun clearBleAuthSessions() {
+            bleAuthSessions.clearAll()
+            micSessions.clear()
+        }
+
+        // Authenticated mic sessions: opened only by a signed
+        // mic_begin command, each packet carries an 8-byte HMAC tag
+        // bound to the session id and its sequence header, replayed
+        // sequence numbers are rejected, and the session dies on
+        // mic_end, disconnect, or expiry.
+        private class MicSession(
+            val id: String,
+            val expiresAtMs: Long,
+        ) {
+            val seenSeq = HashSet<Int>()
+        }
+
+        private val micSessions =
+            java.util.concurrent.ConcurrentHashMap<String, MicSession>()
+        private const val MIC_SESSION_TTL_MS = 5 * 60_000L
+        const val MIC_TAG_SIZE = 8
+
+        /**
+         * Verify one mic packet's trailing HMAC tag and sequence.
+         * Returns the packet without its tag, or null to drop it.
+         */
+        fun verifyMicPacket(
+            context: Context, address: String, value: ByteArray
+        ): ByteArray? {
+            val session = micSessions[address] ?: return null
+            val now = System.currentTimeMillis()
+            if (now >= session.expiresAtMs) {
+                micSessions.remove(address)
+                return null
+            }
+            if (value.size <= MIC_TAG_SIZE) return null
+            val packet = value.copyOf(value.size - MIC_TAG_SIZE)
+            val presented = value.copyOfRange(
+                value.size - MIC_TAG_SIZE, value.size
+            )
+            val expected = HmacAuth.micTag(
+                CompanionPrefs.token(context), session.id, packet
+            )
+            if (!java.security.MessageDigest.isEqual(expected, presented)) {
+                return null
+            }
+            val header = BleAudioCodec.parseHeader(packet) ?: return null
+            synchronized(session) {
+                if (!session.seenSeq.add(header.seq)) return null
+                if (session.seenSeq.size > 4096) {
+                    // Bound memory: forget seqs far behind current.
+                    session.seenSeq.removeAll {
+                        ((header.seq - it) and 0xFFFF) > 2048
+                    }
+                }
+            }
+            return packet
+        }
 
         /**
          * Bluetooth-channel command: same command set and guards as
-         * Wi-Fi. Authentication is "sig" = HMAC over (id, cmd, ts)
+         * Wi-Fi. Authentication is "sig" = HMAC over the complete body
          * derived from the pairing token; the token itself is never
          * accepted on this channel. The command id doubles as the
          * replay key through the shared dedupe. A valid signature
@@ -1607,7 +1666,8 @@ class CompanionService private constructor(private val appContext: Context) {
                 return Protocol.errorJson("أمر بلا معرّف أو خارج النافذة")
             }
             val expected = HmacAuth.bleSignature(
-                CompanionPrefs.token(context), id, command.cmd, ts!!
+                CompanionPrefs.token(context),
+                HmacAuth.canonicalBleBody(body)
             )
             if (!HmacAuth.verify(expected, command.sig)) {
                 return Protocol.errorJson("توقيع غير صحيح")
@@ -1616,6 +1676,32 @@ class CompanionService private constructor(private val appContext: Context) {
             // unsigned mic characteristic until the session expires
             // or it disconnects.
             bleAuthSessions.recordAuthenticated(deviceAddress, now)
+            // Mic session lifecycle over signed commands only: the
+            // session id is covered by the full-body signature, and
+            // every mic packet must carry its HMAC tag (see
+            // BleCompanionServer.onMicWrite).
+            when (command.cmd) {
+                "mic_begin" -> {
+                    val sessionId = Protocol.stringField(body, "session")
+                    if (!sessionId.isNullOrBlank() &&
+                        !deviceAddress.isNullOrBlank()
+                    ) {
+                        micSessions[deviceAddress] =
+                            MicSession(sessionId, now + MIC_SESSION_TTL_MS)
+                    }
+                    return Protocol.withAck(
+                        Protocol.okJson(), command.seq
+                    )
+                }
+                "mic_end" -> {
+                    if (!deviceAddress.isNullOrBlank()) {
+                        micSessions.remove(deviceAddress)
+                    }
+                    return Protocol.withAck(
+                        Protocol.okJson(), command.seq
+                    )
+                }
+            }
             if (!rateLimiter.allow("ble", now)) {
                 return Protocol.errorJson("طلبات كثيرة؛ انتظر قليلاً")
             }

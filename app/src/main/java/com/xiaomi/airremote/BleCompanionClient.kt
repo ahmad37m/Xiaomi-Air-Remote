@@ -30,10 +30,12 @@ import javax.crypto.spec.SecretKeySpec
  * wire. The companion verifies the same construction:
  *
  *   key = SHA-256(token as UTF-8)
- *   sig = lowercase hex of HMAC-SHA256(key, "$id$cmd$ts" as UTF-8)
+ *   sig = lowercase hex of HMAC-SHA256(key, "ble-v2\n" + body)
  *
- * where id/cmd/ts are the string forms of the JSON fields (a numeric
- * id/ts contributes its digits, a quoted one its contents). Bodies
+ * where body is the complete canonical JSON command exactly as sent
+ * minus the sig field itself, so every field (text, app, volume...)
+ * is covered and tampering with any of them invalidates the
+ * signature. Bodies
  * from CompanionClient.buildCommand carry id and ts; when either is
  * missing it is added here before signing (id: monotonic number,
  * ts: current time in millis). Any pre-existing "token"/"sig" field
@@ -76,16 +78,21 @@ internal object BleCommandSigner {
             ts = System.currentTimeMillis().toString()
             additions += "\"ts\":$ts"
         }
+        // Canonical body: everything that will be sent except sig.
+        val inner = out.removeSuffix("}").trimEnd()
+        val separator = if (inner.endsWith("{")) "" else ","
+        val canonical = inner + separator +
+            additions.joinToString(",") + "}"
         val key = MessageDigest.getInstance("SHA-256")
             .digest(token.toByteArray(Charsets.UTF_8))
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(key, "HmacSHA256"))
-        val sig = mac.doFinal("$id$cmd$ts".toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
-        additions += "\"sig\":\"$sig\""
-        val inner = out.removeSuffix("}").trimEnd()
-        val separator = if (inner.endsWith("{")) "" else ","
-        return inner + separator + additions.joinToString(",") + "}"
+        val sig = mac.doFinal(
+            ("ble-v2\n" + canonical).toByteArray(Charsets.UTF_8)
+        ).joinToString("") { "%02x".format(it) }
+        val signedInner = canonical.removeSuffix("}").trimEnd()
+        val sigSeparator = if (signedInner.endsWith("{")) "" else ","
+        return signedInner + sigSeparator + "\"sig\":\"$sig\"}"
     }
 }
 
@@ -183,6 +190,10 @@ object BleCompanionClient {
     private val micEncoder = BleAudioCodec.Encoder()
     private var micSeq = 0
     private var lastMicSendAt = 0L
+    // Authenticated mic session: opened by a signed mic_begin
+    // command; every packet carries an 8-byte HMAC tag bound to it.
+    private var micSessionId: String? = null
+    private var micSessionExpiresAt = 0L
     @Volatile private var micFailuresRecent = 0
     @Volatile private var lastMicFailureAt = 0L
 
@@ -695,12 +706,29 @@ object BleCompanionClient {
                 micEncoder.reset()
                 micFailuresRecent = 0
             }
+            // Open/refresh the authenticated mic session before the
+            // first packet of a stream (and before it expires).
+            val pairingToken = token
+            if (pairingToken.isNullOrEmpty()) return false
+            if (streamStart || micSessionId == null ||
+                now >= micSessionExpiresAt
+            ) {
+                val sessionId = java.util.UUID.randomUUID().toString()
+                val reply = command(
+                    "{\"cmd\":\"mic_begin\",\"session\":\"$sessionId\"}",
+                    pairingToken
+                ) ?: return false
+                if (!reply.contains("\"ok\":true")) return false
+                micSessionId = sessionId
+                micSessionExpiresAt = now + 4 * 60_000L
+            }
             lastMicSendAt = now
             val samples = chunk.size / 2
             if (samples == 0) return true
             val maxPacket = (mtu - 3).coerceAtLeast(20)
+            // Reserve room for the 8-byte HMAC tag on every packet.
             val samplesPerFrame =
-                ((maxPacket - BleAudioCodec.HEADER_SIZE) * 2)
+                ((maxPacket - BleAudioCodec.HEADER_SIZE - 8) * 2)
                     .coerceAtLeast(2)
             var sentSamples = 0
             var firstFrame = true
@@ -712,7 +740,10 @@ object BleCompanionClient {
                 )
                 micSeq = (micSeq + 1) and 0xFFFF
                 firstFrame = false
-                if (!writeMicPacket(g, characteristic, packet)) {
+                val tagged = packet + HmacAuth.micTag(
+                    pairingToken, micSessionId!!, packet
+                )
+                if (!writeMicPacket(g, characteristic, tagged)) {
                     micFailuresRecent++
                     lastMicFailureAt = System.currentTimeMillis()
                     return false

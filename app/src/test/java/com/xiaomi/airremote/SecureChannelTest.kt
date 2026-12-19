@@ -37,12 +37,8 @@ class SecureChannelTest {
 
     @Test fun bleSignatureVector() {
         assertEquals(
-            "11e5b37456e075e857e90bf842b1fc1efe36f769cd6368cfc9d229ab" +
-                "9b0a7fd4",
-            HmacAuth.bleSignature(
-                token, "11111111-2222-3333-4444-555555555555",
-                "launch", 1700000000000L
-            )
+            "427d2834951189bab400a3fad7f955ef180c85392a5b2f87f3772d3953734165",
+            HmacAuth.bleSignature(token, "{\"cmd\":\"launch\",\"id\":\"11111111-2222-3333-4444-555555555555\",\"ts\":1700000000000,\"package\":\"net.mbc.shahidTV\"}")
         )
     }
 

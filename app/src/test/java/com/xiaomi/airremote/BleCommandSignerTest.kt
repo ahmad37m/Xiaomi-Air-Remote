@@ -11,15 +11,14 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
 class BleCommandSignerTest {
-    private fun expectedSig(
-        token: String, id: String, cmd: String, ts: String
-    ): String {
+    private fun expectedSig(token: String, canonicalBody: String): String {
         val key = MessageDigest.getInstance("SHA-256")
             .digest(token.toByteArray(Charsets.UTF_8))
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(key, "HmacSHA256"))
-        return mac.doFinal("$id$cmd$ts".toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
+        return mac.doFinal(
+            ("ble-v2\n" + canonicalBody).toByteArray(Charsets.UTF_8)
+        ).joinToString("") { "%02x".format(it) }
     }
 
     @Test fun signsIdCmdTsAndNeverIncludesToken() {
@@ -34,7 +33,10 @@ class BleCommandSignerTest {
         assertTrue(
             signed.contains(
                 "\"sig\":\"" +
-                    expectedSig("secret-token", "42", "ping", "123456") +
+                    expectedSig(
+                        "secret-token",
+                        "{\"cmd\":\"ping\",\"id\":42,\"ts\":123456}"
+                    ) +
                     "\""
             )
         )
@@ -47,7 +49,11 @@ class BleCommandSignerTest {
         )!!
         assertTrue(
             signed.contains(
-                "\"sig\":\"" + expectedSig("tok", "abc", "key", "99") +
+                "\"sig\":\"" + expectedSig(
+                        "tok",
+                        "{\"cmd\":\"key\",\"id\":\"abc\",\"ts\":99," +
+                            "\"text\":\"home\"}"
+                    ) +
                     "\""
             )
         )
@@ -64,7 +70,10 @@ class BleCommandSignerTest {
             .groupValues[1]
         assertTrue(
             signed.contains(
-                "\"sig\":\"" + expectedSig("tok", id, "ping", ts) + "\""
+                "\"sig\":\"" + expectedSig(
+                    "tok",
+                    "{\"cmd\":\"ping\",\"seq\":5,\"id\":$id,\"ts\":$ts}"
+                ) + "\""
             )
         )
     }
@@ -93,6 +102,18 @@ class BleCommandSignerTest {
                 "{\"cmd\":\"volume_get\",\"id\":1,\"ts\":2}", "tok"
             )
         )
+    }
+
+    @Test fun tamperingWithAnyFieldChangesSignature() {
+        val a = BleCommandSigner.sign(
+            "{\"cmd\":\"launch\",\"id\":1,\"ts\":2," +
+                "\"package\":\"net.mbc.shahidTV\"}", "tok"
+        )!!
+        val b = BleCommandSigner.sign(
+            "{\"cmd\":\"launch\",\"id\":1,\"ts\":2," +
+                "\"package\":\"com.evil.app\"}", "tok"
+        )!!
+        assertNotEquals(a, b)
     }
 
     @Test fun malformedInputRejected() {

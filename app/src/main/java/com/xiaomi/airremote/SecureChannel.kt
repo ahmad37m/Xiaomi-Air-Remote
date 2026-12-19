@@ -60,16 +60,30 @@ object HmacAuth {
     )
 
     /**
-     * BLE construction, byte-identical to BleCommandSigner:
-     * key = SHA-256(token), message = id+cmd+ts concatenated.
+     * BLE construction, byte-identical to BleCommandSigner and the
+     * companion: key = SHA-256(token), message = "ble-v2\n" + the
+     * complete canonical JSON body minus the sig field.
      */
-    fun bleSignature(
-        token: String, id: String, cmd: String, ts: Long
-    ): String = hmacSha256Hex(
-        MessageDigest.getInstance("SHA-256")
-            .digest(token.toByteArray(Charsets.UTF_8)),
-        "$id$cmd$ts".toByteArray(Charsets.UTF_8)
-    )
+    fun bleSignature(token: String, canonicalBody: String): String =
+        hmacSha256Hex(
+            MessageDigest.getInstance("SHA-256")
+                .digest(token.toByteArray(Charsets.UTF_8)),
+            ("ble-v2\n" + canonicalBody).toByteArray(Charsets.UTF_8)
+        )
+
+    /** Mic packet tag key, bound to one authenticated session. */
+    fun micTag(
+        token: String, sessionId: String, packet: ByteArray
+    ): ByteArray {
+        val key = MessageDigest.getInstance("SHA-256")
+            .digest(
+                "mi-remote-mic-v1:$token:$sessionId"
+                    .toByteArray(Charsets.UTF_8)
+            )
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+        mac.init(javax.crypto.spec.SecretKeySpec(key, "HmacSHA256"))
+        return mac.doFinal(packet).copyOf(8)
+    }
 
     /** Constant-time comparison of a presented hex signature. */
     fun verify(expectedHex: String, presented: String?): Boolean {

@@ -59,14 +59,15 @@ object CompanionClient {
     }
 
     /**
-     * BLE authentication: HMAC over (id, cmd, ts) derived from the
-     * token. The token itself must never be put in the BLE payload.
+     * BLE authentication: HMAC over the complete canonical body
+     * (every field except sig) derived from the token. The token
+     * itself must never be put in the BLE payload.
      */
     fun bleSignature(token: String, body: String): String? {
-        val id = idOf(body) ?: return null
-        val cmd = stringField(body, "cmd") ?: return null
-        val ts = tsOf(body) ?: return null
-        return HmacAuth.bleSignature(token, id, cmd, ts)
+        if (idOf(body) == null || stringField(body, "cmd") == null ||
+            tsOf(body) == null
+        ) return null
+        return HmacAuth.bleSignature(token, body.trim())
     }
 
     /** Return [body] with its BLE "sig" field injected. */

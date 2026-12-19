@@ -481,12 +481,14 @@ object BleCompanionServer {
      * from an older phone build and plays as-is.
      */
     private fun onMicWrite(address: String, value: ByteArray) {
-        if (!CompanionService.isBleAuthenticated(address)) {
+        // Every packet must carry the HMAC tag of a session opened
+        // by a signed mic_begin command; legacy unsigned raw PCM is
+        // rejected outright.
+        val ctx = appContext
+        val packet = if (ctx == null) null else
+            CompanionService.verifyMicPacket(ctx, address, value)
+        if (packet == null || !BleAudioCodec.isAdpcmPacket(packet)) {
             micDroppedUnauthenticated++
-            return
-        }
-        if (!BleAudioCodec.isAdpcmPacket(value)) {
-            CompanionService.playMicChunk(value)
             return
         }
         val buffer = synchronized(micBuffers) {
@@ -494,7 +496,7 @@ object BleCompanionServer {
         }
         val lostBefore = buffer.lostPackets
         val lateBefore = buffer.latePackets
-        val ready = buffer.offer(value)
+        val ready = buffer.offer(packet)
         micLostPackets += buffer.lostPackets - lostBefore
         micLatePackets += buffer.latePackets - lateBefore
         for (pcm in ready) {

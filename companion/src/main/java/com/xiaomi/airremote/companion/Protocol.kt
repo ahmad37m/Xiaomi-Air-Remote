@@ -135,7 +135,7 @@ object Protocol {
  * during the pairing window. Every later request carries a random
  * nonce plus HMAC-SHA256 over (nonce, path, material) where material
  * is the hex SHA-256 of the body, or the file name for upload /
- * download. BLE commands carry HMAC over (id, cmd, ts) instead.
+ * download. BLE commands carry HMAC over the complete canonical body.
  *
  * MUST stay byte-identical to the phone copy in
  * app/.../SecureChannel.kt; both test suites pin the same vectors.
@@ -172,16 +172,43 @@ object HmacAuth {
 
     /**
      * BLE construction, byte-identical to the phone's
-     * BleCommandSigner: key = SHA-256(token), message = id+cmd+ts
-     * concatenated with no separators.
+     * BleCommandSigner: key = SHA-256(token), message =
+     * "ble-v2\n" + the complete canonical JSON body exactly as
+     * received minus the sig field, so every command field is
+     * covered by the signature.
      */
-    fun bleSignature(
-        token: String, id: String, cmd: String, ts: Long
-    ): String = hmacSha256Hex(
-        java.security.MessageDigest.getInstance("SHA-256")
-            .digest(token.toByteArray(Charsets.UTF_8)),
-        "$id$cmd$ts".toByteArray(Charsets.UTF_8)
-    )
+    fun bleSignature(token: String, canonicalBody: String): String =
+        hmacSha256Hex(
+            java.security.MessageDigest.getInstance("SHA-256")
+                .digest(token.toByteArray(Charsets.UTF_8)),
+            ("ble-v2\n" + canonicalBody).toByteArray(Charsets.UTF_8)
+        )
+
+    /** Body as signed: the received JSON without its sig field. */
+    fun canonicalBleBody(body: String): String {
+        var out = body.trim()
+        out = Regex(
+            ",\\s*\"sig\"\\s*:\\s*\"(?:\\\\.|[^\"\\\\])*\"\\s*(?=})"
+        ).replace(out, "")
+        out = Regex(
+            "\"sig\"\\s*:\\s*\"(?:\\\\.|[^\"\\\\])*\"\\s*,"
+        ).replace(out, "")
+        return out
+    }
+
+    /** Mic packet tag key, bound to one authenticated session. */
+    fun micTag(
+        token: String, sessionId: String, packet: ByteArray
+    ): ByteArray {
+        val key = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(
+                "mi-remote-mic-v1:$token:$sessionId"
+                    .toByteArray(Charsets.UTF_8)
+            )
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+        mac.init(javax.crypto.spec.SecretKeySpec(key, "HmacSHA256"))
+        return mac.doFinal(packet).copyOf(8)
+    }
 
     /** Constant-time comparison of a presented hex signature. */
     fun verify(expectedHex: String, presented: String?): Boolean {
