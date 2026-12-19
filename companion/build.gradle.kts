@@ -1,3 +1,5 @@
+import java.util.Base64
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -11,7 +13,7 @@ plugins {
 // text; it is a personal sideload key, not a store key.
 val fixedKeystore = file("fixed-signing.jks")
 fixedKeystore.writeBytes(
-    java.util.Base64.getMimeDecoder().decode(
+    Base64.getMimeDecoder().decode(
         rootProject.file("keystore/mi-remote.jks.b64").readText()
     )
 )
