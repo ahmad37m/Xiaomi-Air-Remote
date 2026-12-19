@@ -440,7 +440,7 @@ class CompanionService private constructor(private val appContext: Context) {
             // The token itself is never accepted on the wire.
             val material = when (path) {
                 "/command", "/frame" -> HmacAuth.bodyHash(bodyBytes)
-                "/upload", "/download" -> fileName
+                "/upload", "/download", "/update-apk" -> fileName
                 else -> HmacAuth.EMPTY_BODY_HASH
             }
             val nonce = headers["x-nonce"].orEmpty()
@@ -489,6 +489,14 @@ class CompanionService private constructor(private val appContext: Context) {
             }
             val (status, payload) = when (path) {
                 "/status" -> 200 to statusJson()
+                "/update-apk" -> receiveSelfUpdate(
+                    input, contentLength
+                ).also { result ->
+                    SecureChannel.audit(
+                        appContext, address, "self_update",
+                        "bytes=$contentLength status=${result.first}"
+                    )
+                }
                 "/upload" -> receiveUpload(
                     input, contentLength, fileName,
                     headers["x-overwrite"] == "1",
@@ -585,6 +593,108 @@ class CompanionService private constructor(private val appContext: Context) {
             read += n
         }
         return bytes.copyOf(read)
+    }
+
+    /**
+     * Self-update over Wi-Fi: the paired phone sends the new companion
+     * APK on the authenticated channel; the companion verifies it is
+     * its own package signed with its own certificate, then hands it
+     * to the system installer on the TV. No wireless debugging, no
+     * manual file transfer. The user confirms once on the TV screen.
+     */
+    private fun receiveSelfUpdate(
+        input: java.io.InputStream, length: Long
+    ): Pair<Int, String> {
+        if (length <= 0 || length > 64L * 1024 * 1024) {
+            return 413 to Protocol.errorJson("ملف التحديث غير صالح الحجم")
+        }
+        val dir = java.io.File(appContext.cacheDir, "update").apply { mkdirs() }
+        val file = java.io.File(dir, "companion-update.apk")
+        var received = 0L
+        try {
+            java.io.FileOutputStream(file).use { out ->
+                val buffer = ByteArray(64 * 1024)
+                while (received < length) {
+                    val n = input.read(
+                        buffer, 0,
+                        minOf(buffer.size.toLong(), length - received).toInt()
+                    )
+                    if (n < 0) break
+                    out.write(buffer, 0, n)
+                    received += n
+                }
+            }
+        } catch (e: Exception) {
+            file.delete()
+            return 500 to Protocol.errorJson("انقطع نقل التحديث؛ أعد المحاولة")
+        }
+        if (received != length) {
+            file.delete()
+            return 500 to Protocol.errorJson("انقطع نقل التحديث؛ أعد المحاولة")
+        }
+        val pm = packageManager
+        val archive = runCatching {
+            pm.getPackageArchiveInfo(
+                file.absolutePath,
+                android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+            )
+        }.getOrNull()
+        if (archive == null || archive.packageName != appContext.packageName) {
+            file.delete()
+            return 400 to Protocol.errorJson("ملف التحديث ليس للمرافق")
+        }
+        fun fingerprints(info: android.content.pm.SigningInfo?): Set<String> {
+            val signers = info?.apkContentsSigners?.toList().orEmpty()
+                .ifEmpty { info?.signingCertificateHistory?.toList().orEmpty() }
+            return signers.map { cert ->
+                java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(cert.toByteArray())
+                    .joinToString("") { "%02x".format(it) }
+            }.toSet()
+        }
+        val own = runCatching {
+            pm.getPackageInfo(
+                appContext.packageName,
+                android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+            ).signingInfo
+        }.getOrNull()
+        val ownPrints = fingerprints(own)
+        if (ownPrints.isEmpty() ||
+            fingerprints(archive.signingInfo).intersect(ownPrints).isEmpty()
+        ) {
+            file.delete()
+            return 400 to Protocol.errorJson("توقيع التحديث لا يطابق المرافق")
+        }
+        return try {
+            val installer = pm.packageInstaller
+            val params = android.content.pm.PackageInstaller.SessionParams(
+                android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL
+            ).apply { setAppPackageName(appContext.packageName) }
+            val sessionId = installer.createSession(params)
+            installer.openSession(sessionId).use { session ->
+                session.openWrite("companion-update", 0, file.length())
+                    .use { out ->
+                        java.io.FileInputStream(file).use { it.copyTo(out) }
+                        session.fsync(out)
+                    }
+                val intent = Intent(
+                    appContext, InstallResultReceiver::class.java
+                ).setAction(InstallResultReceiver.ACTION)
+                val pending = android.app.PendingIntent.getBroadcast(
+                    appContext, sessionId, intent,
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or
+                        android.app.PendingIntent.FLAG_MUTABLE
+                )
+                session.commit(pending.intentSender)
+            }
+            200 to Protocol.okJson()
+        } catch (e: Exception) {
+            CompanionPrefs.recordError(appContext, "تحديث المرافق", e)
+            500 to Protocol.errorJson(
+                "تعذر بدء تثبيت التحديث على الشاشة: " +
+                    (e.message ?: "خطأ غير معروف")
+            )
+        }
     }
 
     /** Existing received file with this name, if any (Downloads/Mi Remote). */
@@ -934,11 +1044,6 @@ class CompanionService private constructor(private val appContext: Context) {
                 .firstOrNull { !it.isLoopbackAddress && it is java.net.Inet4Address }
                 ?.hostAddress.orEmpty()
         }.getOrDefault("")
-        val wirelessDebugging = runCatching {
-            android.provider.Settings.Global.getInt(
-                contentResolver, "adb_wifi_enabled", 0
-            ) == 1
-        }.getOrDefault(false)
         return Protocol.okJson(
             "\"app\":\"mi-remote-companion\",\"version\":\"1.0.9\"," +
                 "\"model\":\"${Protocol.escape(
@@ -948,7 +1053,6 @@ class CompanionService private constructor(private val appContext: Context) {
                 "\"width\":${resources.displayMetrics.widthPixels}," +
                 "\"height\":${resources.displayMetrics.heightPixels}," +
                 "\"accessibility\":${TypingAccessibilityService.instance != null}," +
-                "\"wirelessDebugging\":$wirelessDebugging," +
                 "\"ip\":\"${Protocol.escape(ip)}\"," +
                 "\"storageFreeMb\":$storage,\"memoryFreeMb\":$memory," +
                 "\"lastError\":\"${Protocol.escape(
@@ -1022,6 +1126,100 @@ class CompanionService private constructor(private val appContext: Context) {
                         0,
                     )
                     200 to Protocol.okJson(volumeExtra())
+                }
+                "apps_list" -> {
+                    // Launchable TV apps from the companion itself, so
+                    // favorites discovery never needs anything else.
+                    val seen = linkedMapOf<String, String>()
+                    for (category in listOf(
+                        Intent.CATEGORY_LEANBACK_LAUNCHER,
+                        Intent.CATEGORY_LAUNCHER
+                    )) {
+                        val query = Intent(Intent.ACTION_MAIN)
+                            .addCategory(category)
+                        @Suppress("DEPRECATION")
+                        val resolved = runCatching {
+                            packageManager.queryIntentActivities(query, 0)
+                        }.getOrDefault(emptyList())
+                        for (info in resolved) {
+                            val pkg = info.activityInfo.packageName
+                            if (pkg == appContext.packageName) continue
+                            val label = info.loadLabel(packageManager)
+                                .toString().replace(";", " ").replace("|", " ")
+                            seen.putIfAbsent(pkg, label)
+                        }
+                    }
+                    val apps = seen.entries
+                        .sortedBy { it.value.lowercase() }
+                        .joinToString(";") { "${it.key}|${it.value}" }
+                    200 to Protocol.okJson(
+                        "\"apps\":\"${Protocol.escape(apps)}\""
+                    )
+                }
+                "bg_apps" -> {
+                    val am = getSystemService(
+                        Context.ACTIVITY_SERVICE
+                    ) as android.app.ActivityManager
+                    @Suppress("DEPRECATION")
+                    val running = runCatching {
+                        am.getRunningAppProcesses().orEmpty()
+                    }.getOrDefault(emptyList())
+                    val foreground =
+                        TypingAccessibilityService.foregroundPackage
+                    val apps = running
+                        .flatMap { it.pkgList?.toList().orEmpty() }
+                        .distinct()
+                        .filter {
+                            it != appContext.packageName && it != foreground
+                        }
+                        .mapNotNull { pkg ->
+                            val info = runCatching {
+                                packageManager.getApplicationInfo(pkg, 0)
+                            }.getOrNull() ?: return@mapNotNull null
+                            if (info.flags and
+                                android.content.pm.ApplicationInfo.FLAG_SYSTEM != 0
+                            ) return@mapNotNull null
+                            val label = packageManager
+                                .getApplicationLabel(info).toString()
+                                .replace(";", " ").replace("|", " ")
+                            "$pkg|$label"
+                        }
+                        .sorted()
+                        .joinToString(";")
+                    200 to Protocol.okJson(
+                        "\"apps\":\"${Protocol.escape(apps)}\""
+                    )
+                }
+                "kill_app" -> {
+                    val pkg = command.pkg.orEmpty()
+                    if (pkg.isBlank() || pkg == appContext.packageName) {
+                        400 to Protocol.errorJson("تطبيق غير صالح")
+                    } else {
+                        val am = getSystemService(
+                            Context.ACTIVITY_SERVICE
+                        ) as android.app.ActivityManager
+                        runCatching { am.killBackgroundProcesses(pkg) }
+                        200 to Protocol.okJson()
+                    }
+                }
+                "trim_cache" -> {
+                    // Own cache only: Android gives no app the right
+                    // to trim other apps' caches, and no data is
+                    // deleted. Report free space before/after.
+                    fun freeMb() = runCatching {
+                        android.os.StatFs(
+                            android.os.Environment.getDataDirectory().path
+                        ).availableBytes / (1024 * 1024)
+                    }.getOrDefault(-1L)
+                    val before = freeMb()
+                    runCatching {
+                        appContext.cacheDir.deleteRecursively()
+                        appContext.externalCacheDir?.deleteRecursively()
+                    }
+                    200 to Protocol.okJson(
+                        "\"freeBeforeMb\":$before," +
+                            "\"freeAfterMb\":${freeMb()}"
+                    )
                 }
                 "launch" -> {
                     val pkg = command.pkg.orEmpty()

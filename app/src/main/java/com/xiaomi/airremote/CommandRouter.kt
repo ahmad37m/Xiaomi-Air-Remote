@@ -85,6 +85,7 @@ object CommandRouter {
         "cast_media", "cast_stop",
         // TV system state and maintenance.
         "ping", "foreground", "maintenance", "trim_caches",
+        "apps_list", "bg_apps", "kill_app", "trim_cache",
         "kill_background",
         // Pairing housekeeping.
         "pairing_code", "unpair",

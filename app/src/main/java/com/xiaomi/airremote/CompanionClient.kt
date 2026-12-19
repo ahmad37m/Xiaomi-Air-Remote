@@ -375,6 +375,41 @@ object CompanionClient {
     }
 
     /**
+     * Companion self-update over Wi-Fi: sends the verified embedded
+     * companion APK to the already-installed companion on the
+     * authenticated channel; it verifies its own package/signature
+     * and installs itself. Blocking; call from IO dispatcher.
+     */
+    fun uploadCompanionUpdate(
+        host: String, token: String, apk: java.io.File
+    ): String {
+        SecureChannel.connect(host, PORT, 5000, pairing = false)
+            .use { socket ->
+                socket.soTimeout = 120_000
+                val name = "companion-update.apk"
+                val nonce = HmacAuth.newNonce()
+                val sig = HmacAuth.requestSignature(
+                    token, nonce, "/update-apk", name
+                )
+                val head = "POST /update-apk HTTP/1.1\r\n" +
+                    "Host: $host:$PORT\r\n" +
+                    "X-Nonce: $nonce\r\n" +
+                    "X-Sig: $sig\r\n" +
+                    "X-File-Name: $name\r\n" +
+                    "Content-Type: application/vnd.android.package-archive\r\n" +
+                    "Content-Length: ${apk.length()}\r\n" +
+                    "Connection: close\r\n\r\n"
+                val out = socket.getOutputStream()
+                out.write(head.toByteArray(Charsets.UTF_8))
+                java.io.FileInputStream(apk).use { it.copyTo(out) }
+                out.flush()
+                val response = socket.getInputStream().readBytes()
+                    .toString(Charsets.UTF_8)
+                return response.substringAfter("\r\n\r\n", response)
+            }
+    }
+
+    /**
      * TV -> phone: stream one file stored on the TV back to the phone.
      * The signature covers the file name. Returns null on success, or
      * the companion error text. Blocking; call from IO dispatcher.
