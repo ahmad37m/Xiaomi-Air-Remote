@@ -122,7 +122,8 @@ object TvLaunchCommands {
         val commands = mutableListOf<String>()
         val safeComponent = component?.takeIf { it.matches(componentRegex) }
         if (safeComponent != null) {
-            commands += "am start -n $packageName/$safeComponent"
+            commands += "am start -n " +
+                AdbCommands.shellQuote("$packageName/$safeComponent")
         }
         commands += "monkey -p $packageName " +
             "-c android.intent.category.LEANBACK_LAUNCHER 1"

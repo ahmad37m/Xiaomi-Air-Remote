@@ -219,7 +219,7 @@ class TvAppsManager(context: Context) {
     /**
      * Installs the companion APK embedded in this app onto the TV over
      * the existing Wireless ADB connection (push + pm install). ADB
-     * installs bypass the Play Protect sideload block Ahmad hit when
+     * installs bypass the Play Protect sideload block the user hit when
      * installing manually on the TV. Returns the pm output.
      */
     suspend fun installCompanion(
@@ -275,7 +275,7 @@ class TvAppsManager(context: Context) {
                         " && settings put secure accessibility_enabled 1"
                 )
             }
-            // Open it once so Ahmad sees the address/token and the
+            // Open it once so the user sees the address/token and the
             // accessibility activation button on the TV.
             runCatching {
                 client.shell(
@@ -289,7 +289,7 @@ class TvAppsManager(context: Context) {
     /**
      * Reads the companion pairing token over ADB (debug build, so
      * run-as works) so the phone can configure itself after install
-     * instead of Ahmad copying address + code by hand.
+     * instead of the user copying address + code by hand.
      */
     suspend fun companionToken(host: String): String? =
         withContext(Dispatchers.IO) {

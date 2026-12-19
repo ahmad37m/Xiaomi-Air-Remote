@@ -75,4 +75,17 @@ class AdbCommandsTest {
         assertNull(AdbCommands.parseVolume(""))
         assertNull(AdbCommands.parseVolume("no volume here"))
     }
+
+    @Test
+    fun asciiTextEscapesForInputTextAndShell() {
+        assertEquals(
+            "input text 'hello%sworld'",
+            AdbCommands.asciiTextCommand("hello world")
+        )
+        // Quote is shell-escaped by shellQuote, never backslash-typed.
+        assertEquals(
+            "input text 'it'\\''s%%'",
+            AdbCommands.asciiTextCommand("it's%")
+        )
+    }
 }

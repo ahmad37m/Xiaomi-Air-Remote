@@ -1076,7 +1076,8 @@ class CompanionService private constructor(private val appContext: Context) {
                 ?.hostAddress.orEmpty()
         }.getOrDefault("")
         return Protocol.okJson(
-            "\"app\":\"mi-remote-companion\",\"version\":\"1.0.9\"," +
+            "\"app\":\"mi-remote-companion\",\"version\":\"" +
+                Protocol.escape(companionVersion()) + "\"," +
                 "\"model\":\"${Protocol.escape(
                     android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL
                 )}\"," +
@@ -1094,6 +1095,12 @@ class CompanionService private constructor(private val appContext: Context) {
                 )}\"," + volumeExtra()
         )
     }
+
+    private fun companionVersion(): String = runCatching {
+        @Suppress("DEPRECATION")
+        appContext.packageManager
+            .getPackageInfo(appContext.packageName, 0).versionName
+    }.getOrNull() ?: "unknown"
 
     private fun execute(body: String): Pair<Int, String> {
         val command = Protocol.parseCommand(body)
@@ -1494,15 +1501,7 @@ class CompanionService private constructor(private val appContext: Context) {
                     // Wipe the pairing secret and the pinned phone
                     // certificate. The next token() call mints a
                     // fresh token; re-pairing needs the window.
-                    appContext.getSharedPreferences(
-                        "companion", Context.MODE_PRIVATE
-                    ).edit()
-                        .remove("token")
-                        .remove("paired")
-                        .remove("pair_until")
-                        .remove("pair_code")
-                        .remove("pair_attempts")
-                        .apply()
+                    CompanionPrefs.resetPairing(appContext)
                     SecureChannel.clearPairingPins(appContext)
                     200 to Protocol.okJson()
                 }

@@ -9,7 +9,7 @@ import java.util.Locale
 /**
  * Persistent in-app error/event report (Settings -> «تقرير الأخطاء»).
  *
- * Records the important connection events Ahmad actually hits --
+ * Records the important connection events the user actually hits --
  * Bluetooth/Wi-Fi connect and drop, HID registration, pairing and
  * companion failures -- each with its time and a clear Arabic reason,
  * so a failure can be copied/shared instead of described from memory.

@@ -73,7 +73,7 @@ class MainActivity : Activity() {
     // One-connection state: Bluetooth HID and the companion hub are
     // tracked separately but rendered as a single header status, so a
     // companion success can never mask a missing Bluetooth link (the
-    // regression Ahmad reported as "Bluetooth was cancelled").
+    // regression the user reported as "Bluetooth was cancelled").
     private var companionConnected = false
     // Wi-Fi queued behind Bluetooth: connect the first, then the second.
     // Each connection is independent and only maintained when the
@@ -90,7 +90,7 @@ class MainActivity : Activity() {
     // when the user uses a feature that needs Bluetooth.
     private var explicitBluetoothAttempt = false
     private var userDisconnected = false
-    // Device Ahmad picked from the Bluetooth list; connected as soon
+    // Device the user picked from the Bluetooth list; connected as soon
     // as HID registration completes (list shows immediately, it does
     // not wait for registration like the old chooser did).
     private var pendingBluetoothDevice: BluetoothDevice? = null
@@ -149,7 +149,7 @@ class MainActivity : Activity() {
     private val volumeBubbleHandler = Handler(Looper.getMainLooper())
     private var tvVolume: AdbCommands.VolumeLevel? = null
 
-    // Fixed at Ahmad's request: sensitivity is always 1000.
+    // Fixed at the user's request: sensitivity is always 1000.
     private val airSensitivity = 1000f
 
         private val airMouse by lazy {
@@ -483,7 +483,7 @@ class MainActivity : Activity() {
         loadSavedShortcuts()
         buildInterface()
         // First run after install: ask directly for every permission
-        // the app actually uses -- no explanation screens (Ahmad:
+        // the app actually uses -- no explanation screens (the user:
         // "بدون شرح"). He never digs into system permission settings
         // to enable the microphone himself.
         val wizardPrefs = getSharedPreferences(
@@ -710,7 +710,7 @@ class MainActivity : Activity() {
     /**
      * Button background with the icon drawable centered exactly in the
      * button. A compound drawable on an empty TextView sticks to the
-     * start edge in RTL instead of centering, which is what Ahmad saw.
+     * start edge in RTL instead of centering, which is what the user saw.
      */
     private fun centeredIconBackground(
         color: Int, stroke: Int, icon: BitmapDrawable,
@@ -1118,7 +1118,7 @@ class MainActivity : Activity() {
         expandTouchArea(horizontalScrollStrip, dp(10))
 
 
-        // Air mode: no click/OK button (Ahmad asked to remove it);
+        // Air mode: no click/OK button (the user asked to remove it);
         // tapping the air surface itself clicks at the cursor.
         airControlsRow = horizontalRow().apply {
             visibility = View.GONE
@@ -1260,7 +1260,7 @@ class MainActivity : Activity() {
         mediaRow.addView(mediaButton("⏭", 0x00B5), LinearLayout.LayoutParams(0, dp(48), 1f).apply {
             setMargins(dp(2), 0, dp(2), 0)
         })
-        // Volume per Ahmad's spec: buttons only, no permanent bar.
+        // Volume per the user's spec: buttons only, no permanent bar.
         // Tapping +/- shows the percent instantly (predicted, then
         // corrected by the real reading) in a bubble that fades;
         // long-pressing a volume button opens a temporary slider.
@@ -1350,7 +1350,7 @@ class MainActivity : Activity() {
             background = null
             setPadding(dp(6), dp(4), dp(6), dp(2))
         }
-        // Four equal actions (Menu removed by Ahmad's choice), reorderable
+        // Four equal actions (Menu removed by the user's choice), reorderable
         // by long-press + clear drag; order persists across restarts.
         val bottomItems = linkedMapOf<String, TextView>()
         val homeHolder = LinearLayout(this)
@@ -3118,7 +3118,7 @@ class MainActivity : Activity() {
     private var hidWheelRemainderX = 0f
 
     /**
-     * Bluetooth HID wheel/pan scrolling -- the path Ahmad confirmed
+     * Bluetooth HID wheel/pan scrolling -- the path the user confirmed
      * works over Bluetooth. Kept intact: used whenever the companion
      * gesture is unavailable or unconfirmed, before direction keys.
      * Natural direction: content follows the finger.
@@ -5994,7 +5994,10 @@ class MainActivity : Activity() {
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
-                    status.text = "انقطع العرض مؤقتاً — جارٍ إعادة المحاولة…"
+                    withContext(Dispatchers.Main) {
+                        status.text =
+                            "انقطع العرض مؤقتاً — جارٍ إعادة المحاولة…"
+                    }
                 }
                 delay(700)
             }
@@ -6051,6 +6054,25 @@ class MainActivity : Activity() {
     private fun startShareScreen(resultCode: Int, data: Intent) {
         val target = companionTarget() ?: return
         startForegroundService(Intent(this, CaptureService::class.java))
+        activityScope.launch {
+            val foregroundReady = withContext(Dispatchers.IO) {
+                CaptureService.awaitStarted(3_000)
+            }
+            if (!foregroundReady) {
+                show("تعذر بدء مشاركة الشاشة")
+                stopService(
+                    Intent(this@MainActivity, CaptureService::class.java)
+                )
+                return@launch
+            }
+            beginShareScreen(target, resultCode, data)
+        }
+    }
+
+    @android.annotation.SuppressLint("NewApi")
+    private fun beginShareScreen(
+        target: Pair<String, String>, resultCode: Int, data: Intent
+    ) {
         val manager = getSystemService(
             android.media.projection.MediaProjectionManager::class.java
         ) ?: return
@@ -6061,6 +6083,16 @@ class MainActivity : Activity() {
                 return
             }
         mediaProjection = projection
+        // Android 14+ throws if a virtual display is created before a
+        // callback is registered; onStop covers system revocation.
+        projection.registerCallback(
+            object : android.media.projection.MediaProjection.Callback() {
+                override fun onStop() {
+                    if (shareActive) stopShareScreen()
+                }
+            },
+            android.os.Handler(android.os.Looper.getMainLooper())
+        )
         shareActive = true
         val metrics = resources.displayMetrics
         val width = 720
@@ -6092,7 +6124,8 @@ class MainActivity : Activity() {
             .setOnDismissListener { stopShareScreen() }
             .create()
         dialog.show()
-        activityScope.launch {
+        // Frame capture/compression off the main thread.
+        activityScope.launch(Dispatchers.Default) {
             while (shareActive) {
                 try {
                     val image = reader.acquireLatestImage()
@@ -6125,7 +6158,10 @@ class MainActivity : Activity() {
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
-                    status.text = "انقطع العرض مؤقتاً — جارٍ إعادة المحاولة…"
+                    withContext(Dispatchers.Main) {
+                        status.text =
+                            "انقطع العرض مؤقتاً — جارٍ إعادة المحاولة…"
+                    }
                 }
                 delay(500)
             }
@@ -6464,7 +6500,7 @@ class MainActivity : Activity() {
 
             if (autoOnly) {
                 // No saved TV yet: register quietly on entry and only
-                // show the picker when Ahmad presses the one button.
+                // show the picker when the user presses the one button.
                 hidConnecting = false
                 renderConnectionState()
                 return
@@ -6508,7 +6544,7 @@ class MainActivity : Activity() {
         }
 
     /**
-     * Bluetooth device list, shown immediately when Ahmad chooses
+     * Bluetooth device list, shown immediately when the user chooses
      * «اتصال بلوتوث»: bonded devices first, nearby devices appear as
      * discovery finds them. Picking one connects directly -- HID
      * registration runs in parallel and the picked device connects
@@ -7981,7 +8017,7 @@ class MainActivity : Activity() {
         }
         hidConnecting = true
         if (showDeviceList) {
-            // Ahmad's original flow: the Bluetooth device list
+            // the user's original flow: the Bluetooth device list
             // appears immediately, he picks the device, and it
             // connects directly. Registration runs in parallel;
             // the picked device connects the moment it completes.

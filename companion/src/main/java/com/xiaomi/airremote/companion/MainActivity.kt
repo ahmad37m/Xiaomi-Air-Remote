@@ -84,6 +84,15 @@ class MainActivity : Activity() {
             }
         })
         layout.addView(Button(this).apply {
+            text = "إعادة الإقران مع جوال جديد"
+            setOnClickListener {
+                CompanionPrefs.resetPairing(this@MainActivity)
+                SecureChannel.clearPairingPins(this@MainActivity)
+                CompanionPrefs.openPairingWindow(this@MainActivity)
+                refreshStatus()
+            }
+        })
+        layout.addView(Button(this).apply {
             text = "مسح سجل الأخطاء"
             setOnClickListener {
                 CompanionPrefs.clearError(this@MainActivity)

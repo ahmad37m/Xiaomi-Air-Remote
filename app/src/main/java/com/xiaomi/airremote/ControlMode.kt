@@ -6,7 +6,7 @@ enum class ControlMode { TOUCH, NAV, AIR }
 /**
  * Pure save/restore logic for the last chosen control mode.
  *
- * Ahmad reported that leaving and returning kept touch/nav but lost
+ * the user reported that leaving and returning kept touch/nav but lost
  * air: stopping the air sensor on pause also switched the mode back
  * to touch. The mode itself must survive; only the sensor stops.
  */

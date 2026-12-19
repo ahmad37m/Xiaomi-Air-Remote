@@ -393,8 +393,14 @@ class TypingAccessibilityService : AccessibilityService() {
         "next" -> mediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
         "prev" -> mediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
         "stop" -> mediaKey(KeyEvent.KEYCODE_MEDIA_STOP)
-        "assistant" -> mediaKey(KeyEvent.KEYCODE_VOICE_ASSIST)
-        "power" -> mediaKey(KeyEvent.KEYCODE_POWER)
+        // dispatchMediaKeyEvent cannot inject these two; use the
+        // real routes and report failure honestly instead of ok.
+        "assistant" -> openAssistant()
+        "power" -> if (android.os.Build.VERSION.SDK_INT >= 28) {
+            performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
+        } else {
+            false
+        }
         "apps" -> openAllApps()
         else -> false
     }
@@ -483,21 +489,13 @@ class TypingAccessibilityService : AccessibilityService() {
         completed
     }.getOrDefault(false)
 
-    private fun tapCenter(): Boolean {
-        val metrics = resources.displayMetrics
-        val path = Path().apply {
-            moveTo(metrics.widthPixels / 2f, metrics.heightPixels / 2f)
-        }
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 60))
-            .build()
-        // Prefer clicking the focused node when available.
-        val focused = rootInActiveWindow
-            ?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-        if (focused?.isClickable == true &&
-            focused.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-        ) return true
-        return dispatchGesture(gesture, null, null)
+    private fun openAssistant(): Boolean {
+        val intent = android.content.Intent(
+            android.content.Intent.ACTION_VOICE_COMMAND
+        ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching { startActivity(intent); true }
+            .getOrDefault(false) ||
+            mediaKey(KeyEvent.KEYCODE_VOICE_ASSIST)
     }
 
     /**

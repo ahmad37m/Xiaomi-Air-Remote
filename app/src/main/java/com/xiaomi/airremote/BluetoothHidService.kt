@@ -134,7 +134,7 @@ class BluetoothHidService : Service() {
      * onAppStatusChanged(false) (bounded by a grace timeout) before
      * any re-register. The stack records the holder by UID, so
      * re-registering while our own request is still recorded is
-     * refused instantly -- the false bursts in Ahmad's report.
+     * refused instantly -- the false bursts in the user's report.
      */
     private fun beginUnregisterThenRetry() {
         if (destroyed || unregistering) return
@@ -214,7 +214,7 @@ class BluetoothHidService : Service() {
 
     /**
      * Start an attempt by registering directly, exactly as the
-     * original flow that connected on Ahmad's phone. The previous
+     * original flow that connected on the user's phone. The previous
      * round called unregisterApp() before every registerApp() to
      * clear a "stale" holder; on the S24 Ultra that broke
      * registration entirely -- the late onAppStatusChanged(false)

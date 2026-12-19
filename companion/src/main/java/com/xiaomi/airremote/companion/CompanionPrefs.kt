@@ -122,6 +122,17 @@ object CompanionPrefs {
         (PairingCode.MAX_ATTEMPTS -
             prefs(context).getInt("pair_attempts", 0)).coerceAtLeast(0)
 
+    /** Forget the paired phone so re-pairing from the TV works. */
+    fun resetPairing(context: Context) {
+        prefs(context).edit()
+            .remove("token")
+            .remove("paired")
+            .remove("pair_until")
+            .remove("pair_code")
+            .remove("pair_attempts")
+            .commit()
+    }
+
     fun markPaired(context: Context) {
         prefs(context).edit()
             .putBoolean("paired", true)

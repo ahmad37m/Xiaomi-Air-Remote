@@ -51,10 +51,11 @@ object AdbCommands {
 
     /** ASCII fallback through `input text` (%s encodes spaces). */
     fun asciiTextCommand(value: String): String {
+        // shellQuote already escapes single quotes for the shell;
+        // adding a backslash would type it literally on the TV.
         val escaped = value
             .replace("%", "%%")
             .replace(" ", "%s")
-            .replace("'", "\\'")
         return "input text " + shellQuote(escaped)
     }
 

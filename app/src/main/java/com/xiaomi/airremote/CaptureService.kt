@@ -13,6 +13,11 @@ import android.os.IBinder
 class CaptureService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onDestroy() {
+        startedLatch = java.util.concurrent.CountDownLatch(1)
+        super.onDestroy()
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val channelId = "share_screen"
         val manager = getSystemService(NotificationManager::class.java)
@@ -35,6 +40,21 @@ class CaptureService : Service() {
         } else {
             startForeground(42, notification)
         }
+        startedLatch.countDown()
         return START_NOT_STICKY
+    }
+
+    companion object {
+        @Volatile
+        private var startedLatch = java.util.concurrent.CountDownLatch(1)
+
+        /** Waits until startForeground ran (Android 14+ requires the
+         *  media-projection foreground service before getMediaProjection). */
+        fun awaitStarted(timeoutMs: Long): Boolean =
+            runCatching {
+                startedLatch.await(
+                    timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS
+                )
+            }.getOrDefault(false)
     }
 }

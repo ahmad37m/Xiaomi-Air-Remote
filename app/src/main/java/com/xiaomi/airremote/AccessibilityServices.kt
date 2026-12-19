@@ -6,7 +6,7 @@ package com.xiaomi.airremote
  *
  * Writing only our own component into that setting REPLACES the whole
  * list and silently switches off every other app's accessibility
- * service (on Ahmad's box: the MONET launcher service and TVSERVICE).
+ * service (on the user's box: the MONET launcher service and TVSERVICE).
  * The same loss happens when the service is toggled from the TV
  * settings screen on firmware that rewrites the list with a single
  * entry. Every write must therefore start from the current list and

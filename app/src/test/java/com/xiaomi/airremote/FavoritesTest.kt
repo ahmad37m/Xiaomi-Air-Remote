@@ -77,7 +77,7 @@ class FavoritesTest {
     fun launchAttemptsAreOrdered() {
         assertEquals(
             listOf(
-                "am start -n com.netflix.ninja/.MainActivity",
+                "am start -n 'com.netflix.ninja/.MainActivity'",
                 "monkey -p com.netflix.ninja " +
                     "-c android.intent.category.LEANBACK_LAUNCHER 1",
                 "monkey -p com.netflix.ninja 1"
@@ -87,6 +87,11 @@ class FavoritesTest {
         assertEquals(
             2,
             TvLaunchCommands.attempts("com.netflix.ninja", "bad;rm").size
+        )
+        // A $ in an inner-class component must not expand in the shell.
+        assertEquals(
+            "am start -n 'com.example/.Main\$Inner'",
+            TvLaunchCommands.attempts("com.example", ".Main\$Inner").first()
         )
     }
 
