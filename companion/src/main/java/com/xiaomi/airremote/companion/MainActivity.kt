@@ -83,6 +83,13 @@ class MainActivity : Activity() {
                 refreshStatus()
             }
         })
+        layout.addView(Button(this).apply {
+            text = "مسح سجل الأخطاء"
+            setOnClickListener {
+                CompanionPrefs.clearError(this@MainActivity)
+                refreshStatus()
+            }
+        })
         setContentView(ScrollView(this).apply { addView(layout) })
         // Start after the UI is visible; a failure is shown in Arabic
         // on this screen, never a silent close.
@@ -193,8 +200,13 @@ class MainActivity : Activity() {
                 else -> ""
             }
         }
+        val crash = CompanionPrefs.lastCrash(this)
         val error = CompanionPrefs.lastError(this)
         errorView.text = when {
+            !crash.isNullOrBlank() ->
+                "آخر إغلاق غير متوقع: $crash\n" +
+                    "صوّر هذه الشاشة وأرسلها، ثم اضغط " +
+                    "«مسح سجل الأخطاء»."
             !error.isNullOrBlank() ->
                 "آخر خطأ مسجل: $error\n" +
                     "جرّب زر «إعادة تشغيل خدمة المرافق»."

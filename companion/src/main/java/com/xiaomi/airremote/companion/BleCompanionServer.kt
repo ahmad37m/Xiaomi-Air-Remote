@@ -182,6 +182,18 @@ object BleCompanionServer {
         started = false
         starting = false
         CompanionPrefs.recordError(context, "قناة بيانات البلوتوث", error)
+        // Permanent failures (no adapter, no BLE advertiser on this
+        // box) never heal by retrying: an endless retry loop churns
+        // the TV, overwrites the error record and starves other
+        // apps. Stop until the next explicit start() call.
+        val permanent = error is IllegalStateException &&
+            (error.message?.contains("لا محوّل بلوتوث") == true ||
+                error.message?.contains("لا خدمة بلوتوث") == true ||
+                error.message?.contains("لا يدعم إعلان BLE") == true)
+        if (permanent) {
+            desiredRunning = false
+            return
+        }
         if (desiredRunning) {
             handler.removeCallbacks(retryRunnable)
             handler.postDelayed(retryRunnable, retryDelayMs)

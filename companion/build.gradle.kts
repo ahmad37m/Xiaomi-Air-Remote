@@ -26,7 +26,7 @@ android {
         minSdk = 28
         targetSdk = 36
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 9
-        versionName = "1.0.9"
+        versionName = "1.0.10"
     }
     // Same fixed key as the phone app (see app/build.gradle.kts):
     // updates install over the previous companion without uninstall.

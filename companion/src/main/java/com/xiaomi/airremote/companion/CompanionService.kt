@@ -230,7 +230,10 @@ class CompanionService private constructor(private val appContext: Context) {
                         }
                     }
                 }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // Throwable, not just Exception: a linkage or keystore
+                // Error on this thread used to kill the whole process
+                // (accessibility binding included) with no record.
                 if (!running) return
                 state = "المنفذ ${Protocol.PORT} مشغول أو تعذر فتحه، إعادة محاولة…"
                 CompanionPrefs.recordError(appContext, "فتح منفذ المرافق", e)

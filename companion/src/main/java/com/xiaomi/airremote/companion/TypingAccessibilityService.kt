@@ -17,22 +17,36 @@ import android.view.accessibility.AccessibilityNodeInfo
 class TypingAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
-        // Keep this minimal and never let it throw: if binding fails the
-        // system flips the accessibility toggle straight back off.
+        // Keep this truly minimal and never let it throw or block:
+        // this runs on the main thread the moment the user enables
+        // the service, and a slow or failing bind flips the toggle
+        // straight back off and looks like the companion closing.
+        // Only publish the instance here; the server start is
+        // deferred to a background thread.
         instance = this
-        // The server is in-process now: starting it here cannot throw
-        // a background-service restriction or get the process killed,
-        // and this bound service keeps it alive. Fully guarded anyway
-        // so a failure can never break the accessibility binding.
-        runCatching { CompanionService.start(this) }
-            .onFailure {
-                CompanionPrefs.recordError(this, "بدء خادم المرافق", it)
-            }
+        val appContext = applicationContext
+        kotlin.concurrent.thread(name = "companion-a11y-start", isDaemon = true) {
+            // Small delay so the system finishes the accessibility
+            // bind before BLE/NSD/TLS setup begins.
+            runCatching { Thread.sleep(600) }
+            runCatching { CompanionService.start(appContext) }
+                .onFailure {
+                    CompanionPrefs.recordError(
+                        appContext, "بدء خادم المرافق", it
+                    )
+                }
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            event.packageName?.toString()?.let { foregroundPackage = it }
+        runCatching {
+            if (event?.eventType ==
+                AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+            ) {
+                event.packageName?.toString()?.let {
+                    foregroundPackage = it
+                }
+            }
         }
     }
 

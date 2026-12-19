@@ -131,22 +131,68 @@ object CompanionPrefs {
             .apply()
     }
 
-    /** Last unexpected error, shown on the TV screen instead of a silent close. */
+    /**
+     * Last unexpected error, shown on the TV screen instead of a
+     * silent close. Written with commit(), not apply(): apply() is
+     * asynchronous and the record was lost when the process died
+     * right after recording, so the next launch showed nothing.
+     */
     fun recordError(context: Context, where: String, error: Throwable) {
         runCatching {
+            val time = java.text.SimpleDateFormat(
+                "yyyy/MM/dd HH:mm:ss", java.util.Locale.US
+            ).format(java.util.Date())
             prefs(context).edit()
                 .putString(
                     "last_error",
-                    "$where: ${error.javaClass.simpleName}: ${error.message ?: ""}",
+                    "$time • $where: ${error.javaClass.simpleName}: " +
+                        (error.message ?: ""),
                 )
-                .apply()
+                .commit()
+        }
+    }
+
+    /**
+     * Fatal crash record, kept apart from [recordError] so later
+     * retry noise (BLE advertising, port bind) can never overwrite
+     * the crash that actually closed the companion. Committed
+     * synchronously from the uncaught-exception handler.
+     */
+    fun recordCrash(context: Context, threadName: String, error: Throwable) {
+        runCatching {
+            val time = java.text.SimpleDateFormat(
+                "yyyy/MM/dd HH:mm:ss", java.util.Locale.US
+            ).format(java.util.Date())
+            val frame = error.stackTrace.firstOrNull {
+                it.className.startsWith("com.xiaomi.airremote")
+            } ?: error.stackTrace.firstOrNull()
+            prefs(context).edit()
+                .putString(
+                    "last_crash",
+                    "$time • خيط $threadName: " +
+                        "${error.javaClass.simpleName}: " +
+                        (error.message ?: "") +
+                        (frame?.let {
+                            " @ ${it.className.substringAfterLast('.')}" +
+                                ".${it.methodName}:${it.lineNumber}"
+                        } ?: ""),
+                )
+                .commit()
         }
     }
 
     fun lastError(context: Context): String? =
         runCatching { prefs(context).getString("last_error", null) }.getOrNull()
 
+    fun lastCrash(context: Context): String? =
+        runCatching { prefs(context).getString("last_crash", null) }.getOrNull()
+
     fun clearError(context: Context) {
-        runCatching { prefs(context).edit().remove("last_error").apply() }
+        runCatching {
+            prefs(context).edit()
+                .remove("last_error")
+                .remove("last_crash")
+                .commit()
+        }
     }
 }
