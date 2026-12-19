@@ -2842,8 +2842,15 @@ class MainActivity : Activity() {
     }
 
     private fun openTvAppsDrawer() {
-        // KEYCODE_ALL_APPS (284) opens the TV apps drawer where supported.
-        sendWifiKeyEvent(284, "درج التطبيقات APPS")
+        // Works with whichever connection is up, one path only:
+        // companion over Wi-Fi (apps global action), else the
+        // Wi-Fi remote KEYCODE_ALL_APPS (284), else Bluetooth HID
+        // consumer usage. This used to try the Wi-Fi remote alone,
+        // so APPS did nothing whenever that pairing was absent.
+        if (companionKey("apps")) return
+        if (wifiKeyEvent(284)) return
+        if (hidConsumer(0x019C)) return
+        needEither()
     }
 
     private fun showWifiSetupNeededDialog(reason: String) {
@@ -3458,6 +3465,7 @@ class MainActivity : Activity() {
             3 -> "home"; 4 -> "back"; 187 -> "recents"
             23, 66 -> "ok"; 85 -> "play_pause"; 87 -> "next"
             88 -> "prev"; 86 -> "stop"; 231, 219 -> "assistant"
+            284 -> "apps"
             else -> null
         }
         return name != null && companionKey(name)
@@ -7431,6 +7439,26 @@ class MainActivity : Activity() {
         onError: ((String) -> Unit)? = null
     ) {
         allowPairingAgain()
+        if (onSuccess == null) show("جارٍ البحث عن المرافق على الشبكة…")
+        // Discovery FIRST. This used to check only the saved
+        // host/token and the old ADB setup host, so with the
+        // companion running on the TV but no saved token it
+        // reported «لم يُعثر على المرافق» without ever looking.
+        discoverCompanionHost { ready ->
+            ErrorLog.record(
+                "اكتشاف المرافق",
+                "اكتمل الاكتشاف قبل التثبيت/التحديث: " +
+                    "جاهز=$ready، هدف محفوظ=${companionTarget() != null}، " +
+                    "مضيف إعداد محفوظ=${savedSetupHost() != null}"
+            )
+            installCompanionAfterDiscovery(onSuccess, onError)
+        }
+    }
+
+    private fun installCompanionAfterDiscovery(
+        onSuccess: (() -> Unit)? = null,
+        onError: ((String) -> Unit)? = null
+    ) {
         if (onSuccess == null) show("جارٍ إرسال المرافق إلى الشاشة…")
         activityScope.launch {
             try {
@@ -7451,9 +7479,27 @@ class MainActivity : Activity() {
                         }
                     } else {
                         val host = savedSetupHost()
-                            ?: throw IllegalStateException(
-                                "لم يُعثر على المرافق على الشاشة بعد"
-                            )
+                            ?: run {
+                                val prefs = getSharedPreferences(
+                                    "xiaomi_air_remote",
+                                    Context.MODE_PRIVATE
+                                )
+                                ErrorLog.record(
+                                    "اكتشاف المرافق",
+                                    "لم يُعثر على المرافق بعد الاكتشاف: " +
+                                        "عنوان مرافق محفوظ=" +
+                                        "${!prefs.getString("companion_host", null).isNullOrBlank()}، " +
+                                        "رمز محفوظ=" +
+                                        "${(prefs.getString("companion_token", null)?.length ?: 0) >= 32}، " +
+                                        "عنوان وايفاي محفوظ=" +
+                                        "${!prefs.getString("wifi_host", null).isNullOrBlank()}، " +
+                                        "إقران إعداد سابق=" +
+                                        "${prefs.getBoolean("wifi_adb_paired", false)}"
+                                )
+                                throw IllegalStateException(
+                                    "لم يُعثر على المرافق على الشاشة بعد"
+                                )
+                            }
                         TvAppsManager(this@MainActivity).installCompanion(
                             host, FileInputStream(apkFile)
                         )

@@ -395,6 +395,7 @@ class TypingAccessibilityService : AccessibilityService() {
         "stop" -> mediaKey(KeyEvent.KEYCODE_MEDIA_STOP)
         "assistant" -> mediaKey(KeyEvent.KEYCODE_VOICE_ASSIST)
         "power" -> mediaKey(KeyEvent.KEYCODE_POWER)
+        "apps" -> openAllApps()
         else -> false
     }
 
@@ -497,6 +498,22 @@ class TypingAccessibilityService : AccessibilityService() {
             focused.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         ) return true
         return dispatchGesture(gesture, null, null)
+    }
+
+    /**
+     * APPS drawer: the accessibility all-apps global action where
+     * the platform offers it, else the ALL_APPS key event. Either
+     * way the drawer opens from the companion alone, so the phone's
+     * APPS button works over Wi-Fi without Bluetooth.
+     */
+    private fun openAllApps(): Boolean {
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            val done = runCatching {
+                performGlobalAction(GLOBAL_ACTION_ACCESSIBILITY_ALL_APPS)
+            }.getOrDefault(false)
+            if (done) return true
+        }
+        return mediaKey(KeyEvent.KEYCODE_ALL_APPS)
     }
 
     private fun mediaKey(code: Int): Boolean {

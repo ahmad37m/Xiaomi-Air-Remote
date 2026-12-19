@@ -8,7 +8,6 @@ import android.app.NotificationManager
 import android.app.Service
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothHidDevice
-import android.bluetooth.BluetoothHidDeviceAppQosSettings
 import android.bluetooth.BluetoothHidDeviceAppSdpSettings
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
@@ -40,9 +39,15 @@ class BluetoothHidService : Service() {
 
     private val binder = LocalBinder()
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val callbackExecutor = Executor { command ->
-        mainHandler.post(command)
-    }
+    // Dedicated callback thread, kept alive for the service's whole
+    // life. Callbacks used to be posted to the main handler; if the
+    // main thread is busy (or the executor is garbage), the stack's
+    // onAppStatusChanged can be delayed past every timeout and the
+    // report shows "accepted, then silence" forever.
+    private val callbackExecutor: Executor =
+        java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "hid-callback").apply { isDaemon = true }
+        }
 
     private var hid: BluetoothHidDevice? = null
     private var listener: Listener? = null
@@ -359,6 +364,19 @@ class BluetoothHidService : Service() {
             pluggedDevice: BluetoothDevice?,
             isRegistered: Boolean
         ) {
+            // Log arrival on the callback thread itself, before
+            // hopping to main: if this line ever appears, the stack
+            // DID answer and any remaining fault is downstream.
+            logStage("وصل رد النظام عن التسجيل: مسجل=$isRegistered")
+            mainHandler.post {
+                handleAppStatusChanged(pluggedDevice, isRegistered)
+            }
+        }
+
+        private fun handleAppStatusChanged(
+            pluggedDevice: BluetoothDevice?,
+            isRegistered: Boolean
+        ) {
             if (destroyed) return
 
             if (!isRegistered && unregistering) {
@@ -428,6 +446,10 @@ class BluetoothHidService : Service() {
             device: BluetoothDevice,
             state: Int
         ) {
+            if (Looper.myLooper() != Looper.getMainLooper()) {
+                mainHandler.post { onConnectionStateChanged(device, state) }
+                return
+            }
             if (destroyed) return
 
             listener?.onConnectionChanged(device, state)
@@ -478,6 +500,7 @@ class BluetoothHidService : Service() {
             }
 
             hid = newHid
+            logStage("تم الحصول على وكيل ملف HID من النظام")
             // Same attempt that requested the profile: register
             // directly instead of counting a second attempt.
             if (descriptor != null && registrationCycleActive &&
@@ -702,18 +725,31 @@ class BluetoothHidService : Service() {
                 reportDescriptor
             )
 
-            // Explicit best-effort QoS for outgoing reports, the
-            // pattern proven HID apps use; descriptor and subclass
-            // are unchanged from the version that connected.
-            val outQos = BluetoothHidDeviceAppQosSettings(
-                BluetoothHidDeviceAppQosSettings.SERVICE_BEST_EFFORT,
-                0, 21, 0, 11250,
-                BluetoothHidDeviceAppQosSettings.MAX
+            // Null QoS = stack defaults, exactly as the version
+            // that connected on this phone. The custom QoS added in
+            // the stability round (tokenBucketSize=21, latency=
+            // 11250) is the prime suspect for the stack accepting
+            // registerApp and then never answering on Samsung /
+            // Android 17: an L2CAP QoS the stack cannot honour can
+            // stall registration silently.
+            val importance = runCatching {
+                val am = getSystemService(
+                    android.app.ActivityManager::class.java
+                )
+                am?.runningAppProcesses
+                    ?.firstOrNull { it.pid == android.os.Process.myPid() }
+                    ?.importance
+            }.getOrNull()
+            logStage(
+                "طلب التسجيل: وكيل HID موجود=${hid != null}، " +
+                    "أهمية العملية=$importance، " +
+                    "حجم الواصف=${reportDescriptor.size}، " +
+                    "الفئة الفرعية=$subclass"
             )
             val accepted = hid?.registerApp(
                 settings,
                 null,
-                outQos,
+                null,
                 callbackExecutor,
                 callback
             ) ?: false
