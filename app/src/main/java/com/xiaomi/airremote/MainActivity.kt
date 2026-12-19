@@ -76,9 +76,19 @@ class MainActivity : Activity() {
     // regression Ahmad reported as "Bluetooth was cancelled").
     private var companionConnected = false
     // Wi-Fi queued behind Bluetooth: connect the first, then the second.
-    private var wifiQueuedAfterBluetooth = false
+    // Each connection is independent and only maintained when the
+    // user chose it (or chose it in a previous session): neither
+    // is ever forced to accompany the other.
+    private var bluetoothWanted = false
+    private var wifiWanted = false
     private var hidConnecting = false
     private var hidConnectRequested = false
+    private var hidExplicitRequest = false
+    // True only while a Bluetooth attempt the user explicitly
+    // started is running. Automatic retries are silent: no dialog
+    // or toast repeats in the background. One notice appears only
+    // when the user uses a feature that needs Bluetooth.
+    private var explicitBluetoothAttempt = false
     private var userDisconnected = false
     // Device Ahmad picked from the Bluetooth list; connected as soon
     // as HID registration completes (list shows immediately, it does
@@ -201,7 +211,7 @@ class MainActivity : Activity() {
         val wifi = companionConnected || atvRemote.isPaired
         val bluetooth = hidConnected()
         return when {
-            bluetooth && wifi -> "البلوتوث والوايفاي متصلان معاً"
+            bluetooth && wifi -> "البلوتوث متصل • الوايفاي متصل"
             bluetooth -> "البلوتوث متصل • الوايفاي غير متصل"
             wifi -> "الوايفاي متصل • البلوتوث غير متصل"
             else -> "البلوتوث والوايفاي غير متصلين"
@@ -240,13 +250,29 @@ class MainActivity : Activity() {
 
                 override fun onRegistrationChanged(value: Boolean) {
                     runOnUiThread {
+                        if (registered != value) {
+                            ErrorLog.record(
+                                "تسجيل HID",
+                                if (value) {
+                                    "تم تسجيل الريموت كجهاز بلوتوث"
+                                } else {
+                                    "أُلغي تسجيل الريموت كجهاز بلوتوث"
+                                }
+                            )
+                        }
                         registered = value
-                        ErrorLog.record(
-                            "تسجيل HID",
-                            if (value) "تم تسجيل الريموت كجهاز بلوتوث"
-                            else "أُلغي تسجيل الريموت كجهاز بلوتوث"
-                        )
                         if (value) {
+                            // Bluetooth first: the BLE data channel
+                            // starts only after HID registration, so
+                            // its scan never competes with the
+                            // registration request on the stack.
+                            if (bluetoothWanted &&
+                                hasBluetoothPermissions()
+                            ) {
+                                BleCompanionClient.ensureConnected(
+                                    this@MainActivity
+                                )
+                            }
                             renderConnectionState()
                             val picked = pendingBluetoothDevice
                             if (picked != null &&
@@ -282,6 +308,7 @@ class MainActivity : Activity() {
                     runOnUiThread {
                         when (state) {
                             BluetoothProfile.STATE_CONNECTED -> {
+                                explicitBluetoothAttempt = false
                                 ErrorLog.record(
                                     "بلوتوث", "اتصل البلوتوث بالشاشة"
                                 )
@@ -297,10 +324,6 @@ class MainActivity : Activity() {
                                     .putString("saved_tv_address", device.address)
                                     .apply()
                                 renderConnectionState()
-                                if (wifiQueuedAfterBluetooth) {
-                                    wifiQueuedAfterBluetooth = false
-                                    startWifiConnection()
-                                }
                                 // Sync the estimated cursor with the real
                                 // one from the start, so a companion tap
                                 // lands where the visible cursor is.
@@ -346,23 +369,47 @@ class MainActivity : Activity() {
                 }
 
                 override fun onError(message: String) {
+                    // Always recorded, never announced repeatedly:
+                    // automatic retries stay silent in the
+                    // background. The user sees one notice only
+                    // for an attempt he explicitly started, or
+                    // when he uses a Bluetooth feature.
                     ErrorLog.record("تسجيل HID", message)
                     runOnUiThread {
                         switchingHidMode = false
                         hidConnecting = false
                         deviceChooserShown = false
                         renderConnectionState()
+                        if (message ==
+                            HidRegistrationPolicy.FINAL_ERROR &&
+                            bluetoothWanted &&
+                            hasBluetoothPermissions()
+                        ) {
+                            BleCompanionClient.ensureConnected(
+                                this@MainActivity
+                            )
+                        }
+                        if (!explicitBluetoothAttempt) {
+                            return@runOnUiThread
+                        }
+                        explicitBluetoothAttempt = false
                         when {
-                            message == HidRegistrationPolicy.FINAL_ERROR ->
+                            message ==
+                                HidRegistrationPolicy.FINAL_ERROR ->
                                 themedBuilder()
                                     .setTitle("اتصال بلوتوث")
                                     .setMessage(message)
-                                    .setPositiveButton("إعادة محاولة التسجيل") { _, _ ->
+                                    .setPositiveButton(
+                                        "إعادة محاولة التسجيل"
+                                    ) { _, _ ->
+                                        explicitBluetoothAttempt = true
                                         hidService?.retryRegistration()
                                     }
                                     .setNegativeButton("إغلاق", null)
                                     .show()
-                            message.contains("صلاحيات الأجهزة القريبة") -> {
+                            message.contains(
+                                "صلاحيات الأجهزة القريبة"
+                            ) -> {
                                 show(message)
                                 requestBluetoothPermissions()
                             }
@@ -382,8 +429,10 @@ class MainActivity : Activity() {
 
             if (!registered) {
                 hidService?.startRegistration(
-                    currentDescriptor(), currentSubclass(), !shahidMode
+                    currentDescriptor(), currentSubclass(), !shahidMode,
+                    explicit = hidExplicitRequest
                 )
+                hidExplicitRequest = false
             } else if (hidService?.isMouseEnabled() == shahidMode) {
                 // Service survived with the other mode's descriptor.
                 switchingHidMode = connected != null
@@ -450,9 +499,10 @@ class MainActivity : Activity() {
         // Bluetooth HID is part of the one connection, never cancelled:
         // start it on entry (when permitted) so the saved TV reconnects
         // automatically instead of waiting for a separate action.
-        if (hasBluetoothPermissions()) registerHid()
-        // Two connections only: Bluetooth first, then Wi-Fi. Nothing
-        // else is connected or requested on entry.
+        loadWantedConnections()
+        if (bluetoothWanted && hasBluetoothPermissions()) registerHid()
+        // Independent connections: only the ones the user chose are
+        // maintained; neither accompanies the other by force.
         // EShare model: opening the app finds the TV on the local
         // network by IP automatically and connects silently -- no
         // button press, no data entry. The connect button remains
@@ -471,30 +521,65 @@ class MainActivity : Activity() {
      * shows ready. Never shows a dialog or prompt.
      */
 
+    /** One clear notice naming only the connection a feature needs. */
+    private fun needBluetooth() = show("اتصل بالبلوتوث")
+    private fun needWifi() = show("اتصل بالوايفاي")
+    private fun needEither() = show("اتصل بالبلوتوث أو الوايفاي")
+
+    private fun loadWantedConnections() {
+        val prefs = getSharedPreferences(
+            "xiaomi_air_remote", Context.MODE_PRIVATE
+        )
+        bluetoothWanted = prefs.getBoolean(
+            "bluetooth_wanted",
+            prefs.getString("saved_tv_address", null) != null
+        )
+        wifiWanted = prefs.getBoolean(
+            "wifi_wanted",
+            prefs.getString("wifi_host", null) != null ||
+                prefs.getString("companion_token", null) != null
+        )
+    }
+
+    private fun setWanted(bluetooth: Boolean? = null, wifi: Boolean? = null) {
+        val editor = getSharedPreferences(
+            "xiaomi_air_remote", Context.MODE_PRIVATE
+        ).edit()
+        bluetooth?.let {
+            bluetoothWanted = it
+            editor.putBoolean("bluetooth_wanted", it)
+        }
+        wifi?.let {
+            wifiWanted = it
+            editor.putBoolean("wifi_wanted", it)
+        }
+        editor.apply()
+    }
+
     /**
-     * Wi-Fi and Bluetooth always connect together in parallel, each
-     * reconnecting automatically on its own; neither substitutes for
-     * the other in setup.
+     * Maintain only the connections the user chose, each on its
+     * own: Bluetooth alone, Wi-Fi alone, or both if he chose both.
+     * Neither is started merely because the other is connected.
      */
-    private var lastBothConnectAt = 0L
+    private var lastMaintainAt = 0L
     private fun ensureBothConnected() {
         if (userDisconnected) return
         val now = System.currentTimeMillis()
-        if (now - lastBothConnectAt < 10_000) return
-        lastBothConnectAt = now
-        // Preferred order, independent connections: Bluetooth is
-        // started first, then Wi-Fi starts right after without
-        // waiting for Bluetooth to succeed. Failure of either one
-        // never blocks the other.
-        if (!hidConnected()) {
-            wifiQueuedAfterBluetooth = true
+        if (now - lastMaintainAt < 10_000) return
+        lastMaintainAt = now
+        if (bluetoothWanted && !hidConnected()) {
             if (registered) showBondedDevices(autoOnly = true)
             else if (hasBluetoothPermissions()) registerHid()
         }
-        if (hasBluetoothPermissions()) {
+        // BLE scan waits for HID registration so it never competes
+        // with it; it starts from the registration callback, or
+        // after a final registration failure.
+        if (bluetoothWanted && registered &&
+            hasBluetoothPermissions()
+        ) {
             BleCompanionClient.ensureConnected(this)
         }
-        if (!companionConnected) {
+        if (wifiWanted && !companionConnected) {
             discoverCompanionHost { ready ->
                 if (ready) {
                     companionConnected = true
@@ -502,7 +587,7 @@ class MainActivity : Activity() {
                 }
             }
         }
-        if (atvRemote.isPaired) {
+        if (wifiWanted && atvRemote.isPaired) {
             activityScope.launch(Dispatchers.IO) {
                 runCatching { atvRemote.ensureConnected() }
                 runOnUiThread { renderConnectionState() }
@@ -513,7 +598,7 @@ class MainActivity : Activity() {
     private fun autoConnectOnOpen(retry: Boolean = true) {
         ensureBothConnected()
         lastAutoConnectAt = System.currentTimeMillis()
-        // Wi-Fi discovery proceeds independently of Bluetooth.
+        if (!wifiWanted) return
         discoverCompanionHost {
             val target = companionTarget()
             if (target == null) {
@@ -727,6 +812,18 @@ class MainActivity : Activity() {
      * horizontal strip. Drawn on Canvas (thick, centered) instead of
      * text glyphs, which rendered tiny and faint at 11sp.
      */
+    /** Invisibly widen a slim strip's touch area on every side. */
+    private fun expandTouchArea(view: View, extraPx: Int) {
+        view.post {
+            val parent = view.parent as? View ?: return@post
+            val rect = android.graphics.Rect()
+            view.getHitRect(rect)
+            rect.inset(-extraPx, -extraPx)
+            parent.touchDelegate =
+                android.view.TouchDelegate(rect, view)
+        }
+    }
+
     private fun makeScrollLinesView(vertical: Boolean): View {
         return object : View(this) {
             private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -738,9 +835,9 @@ class MainActivity : Activity() {
             override fun onDraw(canvas: Canvas) {
                 super.onDraw(canvas)
                 if (vertical) {
-                    val count = 6
-                    val spacing = dp(26).toFloat()
-                    val halfLength = dp(11).toFloat()
+                    val count = 10
+                    val spacing = dp(20).toFloat()
+                    val halfLength = dp(8).toFloat()
                     val centerX = width / 2f
                     val firstY = height / 2f - spacing * (count - 1) / 2f
                     for (i in 0 until count) {
@@ -751,9 +848,9 @@ class MainActivity : Activity() {
                         )
                     }
                 } else {
-                    val count = 11
-                    val spacing = dp(24).toFloat()
-                    val halfLength = dp(9).toFloat()
+                    val count = 17
+                    val spacing = dp(16).toFloat()
+                    val halfLength = dp(7).toFloat()
                     val centerY = height / 2f
                     val firstX = width / 2f - spacing * (count - 1) / 2f
                     for (i in 0 until count) {
@@ -1005,16 +1102,20 @@ class MainActivity : Activity() {
         verticalScrollStrip = makeScrollLinesView(vertical = true).apply {
             setOnTouchListener { view, event -> handleVerticalScroll(view, event) }
         }
-        touchTopRow.addView(verticalScrollStrip, LinearLayout.LayoutParams(dp(54), -1).apply {
+        // Slimmer strip; the touch area is expanded invisibly
+        // below so it stays easy to hit with a finger.
+        touchTopRow.addView(verticalScrollStrip, LinearLayout.LayoutParams(dp(38), -1).apply {
             setMargins(0, 0, 0, dp(8))
         })
+        expandTouchArea(verticalScrollStrip, dp(10))
         touchControlLayout.addView(touchTopRow, LinearLayout.LayoutParams(-1, 0, 1f))
         horizontalScrollStrip = makeScrollLinesView(vertical = false).apply {
             setOnTouchListener { view, event -> handleHorizontalScroll(view, event) }
         }
         touchControlLayout.addView(
-            horizontalScrollStrip, LinearLayout.LayoutParams(-1, dp(44))
+            horizontalScrollStrip, LinearLayout.LayoutParams(-1, dp(34))
         )
+        expandTouchArea(horizontalScrollStrip, dp(10))
 
 
         // Air mode: no click/OK button (Ahmad asked to remove it);
@@ -1439,88 +1540,155 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(10), dp(20), dp(4))
         }
-        val connectionText = makeText(
-            "الحالة: ${connectionStatusText()}\n" +
-                "البلوتوث هو الاتصال الأساسي للريموت والفأرة " +
-                    "والهوائي ولوحة اللمس، والوايفاي مساعد " +
-                    "للمميزات المتقدمة والمرافق، ويعملان معاً دائماً. " +
-                "الاكتشاف تلقائي والعنوان محفوظ ولا يُطلب في كل مرة. " +
-                "اتصالان فقط: بلوتوث أولاً ثم وايفاي، ويعملان معاً.",
-            13f, mutedColor, true
-        ).apply {
-            gravity = Gravity.CENTER_VERTICAL or Gravity.START
-            includeFontPadding = true
-            setLineSpacing(0f, 1.2f)
-        }
-        form.addView(connectionText, LinearLayout.LayoutParams(-1, -2).apply {
-            bottomMargin = dp(8)
-        })
         lateinit var dialog: AlertDialog
-        val connectAllButton = makeButton("اتصال بلوتوث ثم وايفاي") {
-            dialog.dismiss()
-            connectEverything()
-        }.apply {
-            background = shape(accentColor, 16, Color.rgb(240, 214, 130))
-            setTextColor(Color.rgb(24, 20, 8))
-            textSize = 15f
-            includeFontPadding = true
+
+        fun section(title: String) {
+            form.addView(
+                makeText(title, 15f, accentColor, true).apply {
+                    gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                    includeFontPadding = true
+                },
+                LinearLayout.LayoutParams(-1, -2).apply {
+                    topMargin = dp(10)
+                    bottomMargin = dp(6)
+                }
+            )
         }
-        form.addView(connectAllButton, LinearLayout.LayoutParams(-1, dp(56)).apply {
-            bottomMargin = dp(12)
-        })
-        // Clear one-tap companion install/update from this phone --
-        // no manual install on the TV.
-        val installCompanionButton = makeButton(
-            "⬇  تثبيت/تحديث المساعد على الشاشة"
-        ) {
-            dialog.dismiss()
-            showCompanionSetupDialog()
-        }.apply {
-            background = shape(accentColor, 16, Color.rgb(240, 214, 130))
-            setTextColor(Color.rgb(24, 20, 8))
-            textSize = 15f
-            includeFontPadding = true
+
+        fun addButton(button: TextView, height: Int = 52) {
+            form.addView(
+                button,
+                LinearLayout.LayoutParams(-1, dp(height)).apply {
+                    bottomMargin = dp(10)
+                }
+            )
         }
+
+        fun goldButton(label: String, action: () -> Unit) =
+            makeButton(label, action).apply {
+                background = shape(accentColor, 16, Color.rgb(240, 214, 130))
+                setTextColor(Color.rgb(24, 20, 8))
+                textSize = 15f
+                includeFontPadding = true
+            }
+
+        fun plainButton(label: String, action: () -> Unit) =
+            makeButton(label, action).apply {
+                background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
+                setTextColor(accentColor)
+                includeFontPadding = true
+            }
+
+        // ---- الاتصال ----
+        section("الاتصال")
         form.addView(
-            installCompanionButton,
-            LinearLayout.LayoutParams(-1, dp(56)).apply {
-                bottomMargin = dp(12)
+            makeText(
+                "الحالة: ${connectionStatusText()}",
+                13f, mutedColor, true
+            ).apply {
+                gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                includeFontPadding = true
+            },
+            LinearLayout.LayoutParams(-1, -2).apply {
+                bottomMargin = dp(8)
             }
         )
-        val shahidToggle = makeButton(
-            if (shahidMode) {
-                "وضع شاهد (بدون فأرة): مفعّل — اضغط للإيقاف"
-            } else {
-                "وضع شاهد (بدون فأرة): متوقف — اضغط للتفعيل"
+        addButton(goldButton("الاتصال") {
+            dialog.dismiss()
+            showConnectionOptions()
+        }, 56)
+        form.addView(
+            makeText(
+                requiredPermissions().joinToString("\n") {
+                    val granted = checkSelfPermission(it.first) ==
+                        PackageManager.PERMISSION_GRANTED
+                    "${if (granted) "✅" else "⏳"} ${it.second}"
+                },
+                12.5f, mutedColor, true
+            ).apply {
+                gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+                includeFontPadding = true
+                setLineSpacing(0f, 1.2f)
+            },
+            LinearLayout.LayoutParams(-1, -2).apply {
+                bottomMargin = dp(8)
             }
+        )
+        addButton(plainButton("طلب الصلاحيات الناقصة") {
+            dialog.dismiss()
+            requestMissingPermissions()
+        }, 48)
+        addButton(plainButton("فتح إعدادات أذونات التطبيق") {
+            dialog.dismiss()
+            openAppPermissionSettings()
+        }, 48)
+        addButton(makeButton("إبطال الاقتران") {
+            dialog.dismiss()
+            confirmUnpair()
+        }.apply {
+            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
+            setTextColor(Color.rgb(232, 120, 110))
+            includeFontPadding = true
+        })
+
+        // ---- المرافق ----
+        section("المرافق")
+        addButton(goldButton("⬇  تثبيت/تحديث المساعد على الشاشة") {
+            dialog.dismiss()
+            showCompanionSetupDialog()
+        }, 56)
+        addButton(plainButton("مشاركة الشاشة") {
+            dialog.dismiss()
+            showShareScreenDialog()
+        })
+        addButton(plainButton("صيانة الشاشة") {
+            dialog.dismiss()
+            showMaintenanceDialog()
+        })
+        form.addView(
+            makeText(
+                "حالة نظام الشاشة:\n$lastSystemState",
+                12.5f, mutedColor, true
+            ).apply {
+                gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+                includeFontPadding = true
+                setLineSpacing(0f, 1.2f)
+            },
+            LinearLayout.LayoutParams(-1, -2).apply {
+                bottomMargin = dp(8)
+            }
+        )
+
+        // ---- المظهر والويدجت ----
+        section("المظهر والويدجت")
+        addButton(makeButton(
+            if (shahidMode) "وضع شاهد: مفعّل" else "وضع شاهد: متوقف"
         ) {
             dialog.dismiss()
             toggleShahidMode()
         }.apply {
             background = shape(
-                if (shahidMode) Color.rgb(58, 48, 24) else Color.rgb(42, 42, 48),
+                if (shahidMode) Color.rgb(58, 48, 24)
+                else Color.rgb(42, 42, 48),
                 16,
                 if (shahidMode) accentColor else goldStroke()
             )
             setTextColor(if (shahidMode) accentColor else whiteColor)
-        }
-        form.addView(shahidToggle, LinearLayout.LayoutParams(-1, dp(60)).apply {
-            bottomMargin = dp(12)
-        })
-
-        val appearanceToggle = makeButton(
+            includeFontPadding = true
+        }, 56)
+        addButton(makeButton(
             if (widgetPitchBlack) {
-                "مظهر الويدجت المصغر: أسود قاتم AMOLED — اضغط للفحمي"
+                "مظهر الويدجت: أسود قاتم AMOLED"
             } else {
-                "مظهر الويدجت المصغر: فحمي — اضغط للأسود القاتم AMOLED"
+                "مظهر الويدجت: فحمي"
             }
         ) {
             val next = !widgetPitchBlack
             widgetPitchBlack = next
             prefs.edit().putBoolean("widget_pitch_black", next).apply()
             RemoteWidgetProvider.refreshAll(this)
-            // The remote app itself stays charcoal; only the mini
-            // widget reads this preference.
             show(
                 if (next) "الويدجت المصغر: أسود قاتم AMOLED"
                 else "الويدجت المصغر: فحمي"
@@ -1528,45 +1696,19 @@ class MainActivity : Activity() {
             dialog.dismiss()
         }.apply {
             background = shape(
-                if (widgetPitchBlack) Color.BLACK else Color.rgb(42, 42, 48),
+                if (widgetPitchBlack) Color.BLACK
+                else Color.rgb(42, 42, 48),
                 16,
                 if (widgetPitchBlack) accentColor else goldStroke()
             )
-            setTextColor(if (widgetPitchBlack) accentColor else whiteColor)
+            setTextColor(
+                if (widgetPitchBlack) accentColor else whiteColor
+            )
             includeFontPadding = true
-        }
-        form.addView(
-            appearanceToggle,
-            LinearLayout.LayoutParams(-1, dp(56)).apply {
-                bottomMargin = dp(12)
-            }
-        )
+        }, 56)
 
-        val systemStateText = makeText(
-            "حالة نظام الشاشة:\n$lastSystemState", 12.5f, mutedColor, true
-        ).apply {
-            gravity = Gravity.CENTER_VERTICAL or Gravity.START
-            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
-            includeFontPadding = true
-            setLineSpacing(0f, 1.2f)
-        }
-        form.addView(systemStateText, LinearLayout.LayoutParams(-1, -2).apply {
-            bottomMargin = dp(8)
-        })
-        // Error report: last connection/HID/pairing/companion events
-        // with times and clear Arabic reasons. One tap copies the
-        // whole report so Ahmad can paste it to us when a fault
-        // happens; share and clear sit beside it. Sanitized at
-        // record time -- no tokens, codes or addresses.
-        val errorReportTitle = makeText(
-            "تقرير الأخطاء", 15f, accentColor, true
-        ).apply {
-            gravity = Gravity.CENTER_VERTICAL or Gravity.START
-            includeFontPadding = true
-        }
-        form.addView(errorReportTitle, LinearLayout.LayoutParams(-1, -2).apply {
-            bottomMargin = dp(4)
-        })
+        // ---- تقرير الأخطاء ----
+        section("تقرير الأخطاء")
         val errorReportText = makeText(
             ErrorLog.previewText(this), 12.5f, mutedColor, true
         ).apply {
@@ -1584,7 +1726,7 @@ class MainActivity : Activity() {
                 "حالة الربط: $linkStateText\n" +
                 "حالة نظام الشاشة:\n$lastSystemState"
         )
-        val copyErrorReport = makeButton("نسخ تقرير الأخطاء") {
+        addButton(goldButton("نسخ تقرير الأخطاء") {
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE)
                 as android.content.ClipboardManager
             clipboard.setPrimaryClip(
@@ -1593,146 +1735,42 @@ class MainActivity : Activity() {
                     fullErrorReport()
                 )
             )
-            show("نُسخ تقرير الأخطاء، الصقه لنا عند أي عطل")
-        }.apply {
-            background = shape(accentColor, 16, Color.rgb(240, 214, 130))
-            setTextColor(Color.rgb(24, 20, 8))
-            textSize = 15f
-            includeFontPadding = true
-        }
-        form.addView(copyErrorReport, LinearLayout.LayoutParams(-1, dp(56)).apply {
-            bottomMargin = dp(8)
-        })
+            show("نُسخ تقرير الأخطاء")
+        }, 56)
         val errorReportRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }
-        val shareErrorReport = makeButton("مشاركة التقرير") {
-            val send = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_SUBJECT, "تقرير أخطاء Mi Remote")
-                putExtra(Intent.EXTRA_TEXT, fullErrorReport())
-            }
-            startActivity(Intent.createChooser(send, "مشاركة تقرير الأخطاء"))
-        }.apply {
-            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
-            setTextColor(accentColor)
-            includeFontPadding = true
-        }
         errorReportRow.addView(
-            shareErrorReport,
+            plainButton("مشاركة التقرير") {
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, "تقرير أخطاء Mi Remote")
+                    putExtra(Intent.EXTRA_TEXT, fullErrorReport())
+                }
+                startActivity(
+                    Intent.createChooser(send, "مشاركة تقرير الأخطاء")
+                )
+            },
             LinearLayout.LayoutParams(0, dp(48), 1f).apply {
                 marginEnd = dp(8)
             }
         )
-        val clearErrorReport = makeButton("مسح السجل") {
-            ErrorLog.clear(this)
-            errorReportText.text = ErrorLog.previewText(this)
-            show("مُسح سجل الأخطاء")
-        }.apply {
-            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
-            setTextColor(Color.rgb(232, 120, 110))
-            includeFontPadding = true
-        }
         errorReportRow.addView(
-            clearErrorReport,
+            makeButton("مسح السجل") {
+                ErrorLog.clear(this)
+                errorReportText.text = ErrorLog.previewText(this)
+                show("مُسح سجل الأخطاء")
+            }.apply {
+                background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
+                setTextColor(Color.rgb(232, 120, 110))
+                includeFontPadding = true
+            },
             LinearLayout.LayoutParams(0, dp(48), 1f)
         )
         form.addView(errorReportRow, LinearLayout.LayoutParams(-1, -2).apply {
             bottomMargin = dp(12)
         })
 
-        val maintenanceButton = makeButton("صيانة الشاشة: تطبيقات الخلفية وتنظيف الكاش") {
-            dialog.dismiss()
-            showMaintenanceDialog()
-        }.apply {
-            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
-            setTextColor(accentColor)
-            includeFontPadding = true
-        }
-        form.addView(maintenanceButton, LinearLayout.LayoutParams(-1, dp(52)).apply {
-            bottomMargin = dp(12)
-        })
-
-        val permissionsText = makeText(
-            "الصلاحيات:\n" + requiredPermissions().joinToString("\n") {
-                val granted = checkSelfPermission(it.first) ==
-                    PackageManager.PERMISSION_GRANTED
-                "${if (granted) "✅" else "⏳"} ${it.second}"
-            },
-            12.5f, mutedColor, true
-        ).apply {
-            gravity = Gravity.CENTER_VERTICAL or Gravity.START
-            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
-            includeFontPadding = true
-            setLineSpacing(0f, 1.2f)
-        }
-        form.addView(
-            permissionsText,
-            LinearLayout.LayoutParams(-1, -2).apply {
-                bottomMargin = dp(8)
-            }
-        )
-        val permissionsButton = makeButton("طلب الصلاحيات الناقصة") {
-            dialog.dismiss()
-            requestMissingPermissions()
-        }.apply {
-            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
-            setTextColor(accentColor)
-            includeFontPadding = true
-        }
-        form.addView(
-            permissionsButton,
-            LinearLayout.LayoutParams(-1, dp(48)).apply {
-                bottomMargin = dp(10)
-            }
-        )
-        val permissionSettingsButton = makeButton(
-            "فتح إعدادات أذونات التطبيق"
-        ) {
-            dialog.dismiss()
-            openAppPermissionSettings()
-        }.apply {
-            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
-            setTextColor(accentColor)
-            includeFontPadding = true
-        }
-        form.addView(
-            permissionSettingsButton,
-            LinearLayout.LayoutParams(-1, dp(48)).apply {
-                bottomMargin = dp(12)
-            }
-        )
-
-        val shareButton = makeButton("Share Screen / TV Mirror — مشاركة الشاشة") {
-            dialog.dismiss()
-            showShareScreenDialog()
-        }.apply {
-            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
-            setTextColor(accentColor)
-            includeFontPadding = true
-        }
-        form.addView(shareButton, LinearLayout.LayoutParams(-1, dp(52)).apply {
-            bottomMargin = dp(12)
-        })
-
-        val unpairButton = makeButton("إبطال الاقتران") {
-            dialog.dismiss()
-            confirmUnpair()
-        }.apply {
-            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
-            setTextColor(Color.rgb(232, 120, 110))
-            includeFontPadding = true
-        }
-        form.addView(unpairButton, LinearLayout.LayoutParams(-1, dp(52)).apply {
-            bottomMargin = dp(12)
-        })
-
-        for (button in listOf(connectAllButton, shahidToggle)) {
-            button.includeFontPadding = true
-            button.setLineSpacing(0f, 1.15f)
-            button.setPadding(dp(12), dp(6), dp(12), dp(6))
-            if (button.textSize > 13.5f) button.textSize = 13.5f
-        }
         val scroll = ScrollView(this).apply { addView(form) }
         dialog = themedBuilder()
             .setTitle("الإعدادات")
@@ -1757,7 +1795,7 @@ class MainActivity : Activity() {
                     "إلى المرافق إن أمكن، وتُمسح بيانات الاقتران " +
                     "المحلية (الرمز والعنوان والبصمات المثبتة). " +
                     "لن يعيد التطبيق الاقتران تلقائياً؛ ستحتاج إلى " +
-                    "«اتصال واحد» من جديد عند رغبتك. متابعة؟"
+                    "الاتصال من جديد عند رغبتك. متابعة؟"
             )
             .setPositiveButton("إبطال الاقتران") { _, _ -> unpairNow() }
             .setNegativeButton("إلغاء", null)
@@ -2741,12 +2779,12 @@ class MainActivity : Activity() {
         val host = atvRemote.pairedHost ?: prefs.getString("wifi_host", null)
         if (host.isNullOrBlank()) {
             themedBuilder()
-                .setTitle("اتصال واحد أولاً")
+                .setTitle("اتصال وايفاي")
                 .setMessage(
-                    "اضغط زر الاتصال الواحد وسيتم ربط كل الخدمات، " +
-                        "ومنها مساعد Google، دون إدخال أي بيانات يدوياً."
+                    "مساعد Google الصوتي يحتاج الوايفاي؛ " +
+                        "اتصل بالوايفاي دون إدخال أي بيانات يدوياً."
                 )
-                .setPositiveButton("اتصال بلوتوث ثم وايفاي") { _, _ -> connectEverything() }
+                .setPositiveButton("اتصال وايفاي") { _, _ -> startWifiConnection() }
                 .setNegativeButton("إلغاء", null)
                 .show()
             return
@@ -2812,10 +2850,10 @@ class MainActivity : Activity() {
         themedBuilder()
             .setTitle("يلزم إعداد Wi-Fi بالشاشة")
             .setMessage(
-                reason + "\n\nاتصل بالبلوتوث أولاً ثم الوايفاي من " +
-                    "أيقونة الاتصال، على نفس شبكة Wi-Fi. اتصالان فقط."
+                reason + "\n\nاتصل بالوايفاي من أيقونة الاتصال، " +
+                    "على نفس شبكة Wi-Fi."
             )
-            .setPositiveButton("اتصال بلوتوث ثم وايفاي") { _, _ -> connectEverything() }
+            .setPositiveButton("اتصال وايفاي") { _, _ -> startWifiConnection() }
             .setNegativeButton("إلغاء", null)
             .show()
     }
@@ -3426,8 +3464,7 @@ class MainActivity : Activity() {
     }
 
     private fun wifiUnavailable() {
-        show("اتصل بالشاشة عبر Wi-Fi أولاً بزر الاتصال")
-        autoConnectOnOpen()
+        needWifi()
     }
 
     private fun sendKeyDown(code: Int) {
@@ -4633,12 +4670,12 @@ class MainActivity : Activity() {
                     .setTitle("إعداد لمرة واحدة")
                     .setMessage(
                         "لم يُعثر على مستقبِل Mi Remote على الشاشة بعد. " +
-                            "اضغط «اتصال واحد» مرة واحدة لتثبيت المرافق " +
+                            "اتصل بالوايفاي مرة واحدة لتثبيت المرافق " +
                             "وضبطه، وبعدها تُرسل الملفات مباشرة عبر " +
-                            "الشبكة المحلية عبر الوايفاي مع البلوتوث."
+                            "الشبكة المحلية."
                     )
-                    .setPositiveButton("اتصال واحد") { _, _ ->
-                        connectEverything()
+                    .setPositiveButton("اتصال وايفاي") { _, _ ->
+                        startWifiConnection()
                     }
                     .setNegativeButton("لاحقاً", null)
                     .show()
@@ -4859,13 +4896,12 @@ class MainActivity : Activity() {
                     .setTitle("إعداد لمرة واحدة")
                     .setMessage(
                         "لم يُعثر على مرافق Mi Remote على الشاشة بعد. " +
-                            "اضغط «اتصال واحد» مرة واحدة لتثبيت المرافق " +
+                            "اتصل بالوايفاي مرة واحدة لتثبيت المرافق " +
                             "وضبطه، وبعدها تُنقل الملفات بالاتجاهين " +
-                            "مباشرة عبر الشبكة المحلية بالوايفاي " +
-                            "أخطاء في كل مرة."
+                            "مباشرة عبر الشبكة المحلية."
                     )
-                    .setPositiveButton("اتصال واحد") { _, _ ->
-                        connectEverything()
+                    .setPositiveButton("اتصال وايفاي") { _, _ ->
+                        startWifiConnection()
                     }
                     .setNegativeButton("لاحقاً", null)
                     .show()
@@ -6068,7 +6104,9 @@ class MainActivity : Activity() {
             when (attempted) {
                 CommandRouter.Channel.BLE -> {
                     if (!BleCompanionClient.isConnected) {
-                        if (hasBluetoothPermissions()) {
+                        if (bluetoothWanted &&
+                            hasBluetoothPermissions()
+                        ) {
                             BleCompanionClient.ensureConnected(this)
                         }
                         outcome = CommandRouter.Outcome.NOT_READY
@@ -6235,7 +6273,7 @@ class MainActivity : Activity() {
     }
 
     @SuppressLint("MissingPermission") // checked via hasBluetoothPermissions()
-    private fun registerHid() {
+    private fun registerHid(explicit: Boolean = false) {
         if (Build.VERSION.SDK_INT < 28) {
             show("يتطلب Android 9 أو أحدث")
             return
@@ -6262,6 +6300,7 @@ class MainActivity : Activity() {
                 return
             }
 
+            if (explicit) hidExplicitRequest = true
             hidConnecting = true
             renderConnectionState()
 
@@ -6287,7 +6326,8 @@ class MainActivity : Activity() {
                 // was auto-unregistered in background: ask again
                 // instead of doing nothing.
                 hidService?.startRegistration(
-                    currentDescriptor(), currentSubclass(), !shahidMode
+                    currentDescriptor(), currentSubclass(), !shahidMode,
+                    explicit = explicit
                 )
             }
 
@@ -6541,13 +6581,24 @@ class MainActivity : Activity() {
             .show()
         deviceChooserShown = true
         refreshList()
+        // Classic discovery competes with HID registration on the
+        // stack; bonded devices are already listed, so nearby
+        // search waits until registration has completed.
+        val searching = registered
         ErrorLog.record(
             "بلوتوث",
-            "عُرضت قائمة الأجهزة: ${devices.size} مقترن، " +
-                "والبحث عن القريبة جارٍ"
+            "عُرضت قائمة الأجهزة: ${devices.size} مقترن" +
+                if (searching) {
+                    "، والبحث عن القريبة جارٍ"
+                } else {
+                    "، والبحث عن القريبة مؤجل حتى اكتمال التسجيل"
+                }
         )
-        if (checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) ==
-            PackageManager.PERMISSION_GRANTED
+        if (!searching) {
+            runCatching { adapter.cancelDiscovery() }
+        } else if (checkSelfPermission(
+                Manifest.permission.BLUETOOTH_SCAN
+            ) == PackageManager.PERMISSION_GRANTED
         ) {
             runCatching {
                 if (adapter.isDiscovering) adapter.cancelDiscovery()
@@ -6562,8 +6613,9 @@ class MainActivity : Activity() {
     @SuppressLint("MissingPermission") // checked in the list
     private fun selectBluetoothDevice(device: BluetoothDevice) {
         allowPairingAgain()
+        setWanted(bluetooth = true)
+        explicitBluetoothAttempt = true
         hidConnectRequested = true
-        wifiQueuedAfterBluetooth = true
         pendingBluetoothDevice = device
         host = device
         getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
@@ -6629,7 +6681,7 @@ class MainActivity : Activity() {
         if (registered) {
             hidService?.connect(device)
         } else {
-            registerHid()
+            registerHid(explicit = true)
         }
     }
 
@@ -6914,10 +6966,10 @@ class MainActivity : Activity() {
                     "جوالك لا يدعم دور جهاز Bluetooth HID، لكن الريموت " +
                         "يعمل كاملاً عبر التطبيق المرافق على الشاشة " +
                         "(تنقّل، OK، رجوع، رئيسية، صوت، كتابة عربية). " +
-                        "اضغط زر الاتصال الواحد وسيُثبّت المرافق ويُضبط تلقائياً."
+                        "اتصل بالوايفاي وسيُثبّت المرافق ويُضبط تلقائياً."
                 )
-                .setPositiveButton("اتصال واحد") { _, _ ->
-                    connectEverything()
+                .setPositiveButton("اتصال وايفاي") { _, _ ->
+                    startWifiConnection()
                 }
                 .setNegativeButton("لاحقاً", null)
                 .show()
@@ -6933,7 +6985,7 @@ class MainActivity : Activity() {
             else -> null
         }
         if (androidCode == null || !wifiKeyEvent(androidCode)) {
-            wifiUnavailable()
+            needEither()
         }
     }
 
@@ -7023,7 +7075,7 @@ class MainActivity : Activity() {
                     "واحدة من الإعدادات، وبعدها يتصل تلقائياً عبر " +
                     "الوايفاي مع البلوتوث."
             )
-            .setPositiveButton("اتصال بلوتوث ثم وايفاي") { _, _ -> connectEverything() }
+            .setPositiveButton("اتصال وايفاي") { _, _ -> startWifiConnection() }
             .setNegativeButton("لاحقاً", null)
             .show()
     }
@@ -7072,8 +7124,8 @@ class MainActivity : Activity() {
                 onError = { message ->
                     setInstalling(false)
                     status.text = "تعذر تثبيت/تحديث المرافق: $message\n\n" +
-                        "تأكد أن الجوال والشاشة على نفس الوايفاي وأن " +
-                        "البلوتوث والوايفاي متصلان، ثم أعد المحاولة. " +
+                        "تأكد أن الجوال والشاشة على نفس الوايفاي " +
+                        "وأن الوايفاي متصل، ثم أعد المحاولة. " +
                         "للتثبيت الأول فقط يمكن مشاركة ملف المرافق " +
                         "بالزر بالأسفل."
                     secondaryButton.text = "مشاركة ملف المرافق للتثبيت الأول"
@@ -7118,8 +7170,8 @@ class MainActivity : Activity() {
             .create()
         dialog.show()
         if (companionTarget() == null) {
-            status.text = "المرافق غير متصل بعد. اتصل بالبلوتوث أولاً " +
-                "ثم الوايفاي، وإن كان المرافق مثبّتاً افتحه على " +
+            status.text = "المرافق غير متصل بعد. اتصل بالوايفاي، " +
+                "وإن كان المرافق مثبّتاً افتحه على " +
                 "الشاشة مرة واحدة ليقترن تلقائياً. اضغط الزر الذهبي " +
                 "للتثبيت/التحديث من جوالك."
             secondaryButton.text = "مشاركة ملف المرافق للتثبيت الأول"
@@ -7134,7 +7186,7 @@ class MainActivity : Activity() {
                     "المرافق متصل عبر الوايفاي وإمكانية الوصول مفعّلة ✅ " +
                         "التحديث يتم من المرافق نفسه عبر الوايفاي."
                 ok -> companionActivationSteps()
-                else -> "المرافق غير متصل؛ اتصل بالبلوتوث ثم الوايفاي."
+                else -> "المرافق غير متصل؛ اتصل بالوايفاي."
             }
             if (ok) {
                 installButton.text = "⬇  تحديث المرافق عبر الوايفاي"
@@ -7437,7 +7489,7 @@ class MainActivity : Activity() {
                         .setMessage(
                             message +
                                 "\n\nتأكد أن الجوال والشاشة على نفس " +
-                                "الوايفاي وأن البلوتوث والوايفاي متصلان."
+                                "الوايفاي وأن الوايفاي متصل."
                         )
                         .setPositiveButton("إعادة المحاولة") { _, _ ->
                             installCompanionFromPhone()
@@ -7803,26 +7855,20 @@ class MainActivity : Activity() {
     }
 
     /**
-     * Two connections only, in Ahmad's order: Bluetooth first, then
-     * Wi-Fi; once both are up they work together. The companion on
-     * the TV is the hub for advanced features over Wi-Fi/Bluetooth.
+     * Bluetooth alone: connecting it never starts Wi-Fi, and
+     * connecting Wi-Fi never starts Bluetooth. Each works on its
+     * own; a feature that needs a missing connection shows one
+     * notice naming only that connection.
      */
-    private fun connectEverything() {
-        // Order Ahmad set: connect Bluetooth first, then Wi-Fi;
-        // after both complete they work together.
+    private fun startBluetoothOnly(showDeviceList: Boolean = false) {
         allowPairingAgain()
-        startBluetoothThenWifi()
-    }
-
-    /** Step 1: Bluetooth first; Wi-Fi follows independently. */
-    private fun startBluetoothThenWifi(showDeviceList: Boolean = false) {
-        allowPairingAgain()
+        setWanted(bluetooth = true)
+        explicitBluetoothAttempt = true
         hidConnectRequested = true
         if (hidConnected()) {
-            startWifiConnection()
+            renderConnectionState()
             return
         }
-        wifiQueuedAfterBluetooth = true
         hidConnecting = true
         if (showDeviceList) {
             // Ahmad's original flow: the Bluetooth device list
@@ -7830,27 +7876,20 @@ class MainActivity : Activity() {
             // connects directly. Registration runs in parallel;
             // the picked device connects the moment it completes.
             showBluetoothDeviceList()
-            if (!registered) registerHid()
+            if (!registered) registerHid(explicit = true)
         } else if (registered) {
             deviceChooserShown = false
             showBondedDevices()
         } else {
-            registerHid()
+            registerHid(explicit = true)
         }
         renderConnectionState()
-        // Preferred order only: give Bluetooth a head start, then
-        // connect Wi-Fi whether Bluetooth succeeded or not.
-        Handler(Looper.getMainLooper()).postDelayed({
-            if (wifiQueuedAfterBluetooth) {
-                wifiQueuedAfterBluetooth = false
-                startWifiConnection()
-            }
-        }, 6_000)
     }
 
-    /** Wi-Fi connects independently; Bluetooth is never required. */
+    /** Wi-Fi alone; Bluetooth is never required or started. */
     private fun startWifiConnection() {
         allowPairingAgain()
+        setWanted(wifi = true)
         discoverCompanionHost { ready ->
             if (ready) {
                 companionConnected = true
@@ -7866,8 +7905,8 @@ class MainActivity : Activity() {
     }
 
     /**
-     * Connect icon: two clear options, Bluetooth first then Wi-Fi,
-     * each showing its own state. They work together once both up.
+     * Connect icon: two independent options, each showing its own
+     * state. Choosing one never starts or requires the other.
      */
     private fun showConnectionOptions() {
         val bluetoothState = when {
@@ -7885,10 +7924,10 @@ class MainActivity : Activity() {
         }
         lateinit var dialog: AlertDialog
         val bluetoothButton = makeButton(
-            "١ • اتصال بلوتوث — $bluetoothState"
+            "اتصال بلوتوث — $bluetoothState"
         ) {
             dialog.dismiss()
-            startBluetoothThenWifi(showDeviceList = true)
+            startBluetoothOnly(showDeviceList = true)
         }
         form.addView(
             bluetoothButton,
@@ -7896,7 +7935,7 @@ class MainActivity : Activity() {
                 bottomMargin = dp(10)
             }
         )
-        val wifiButton = makeButton("٢ • اتصال وايفاي — $wifiState") {
+        val wifiButton = makeButton("اتصال وايفاي — $wifiState") {
             dialog.dismiss()
             // Independent: Wi-Fi connects even if Bluetooth failed.
             startWifiConnection()
@@ -7942,7 +7981,7 @@ class MainActivity : Activity() {
                     .setTitle("تعذر ربط المرافق")
                     .setMessage(
                         "تأكد أن الجوال والشاشة على نفس الوايفاي وأن " +
-                            "البلوتوث والوايفاي متصلان، ثم أعد المحاولة."
+                            "الوايفاي متصل، ثم أعد المحاولة."
                     )
                     .setPositiveButton("إعادة المحاولة") { _, _ ->
                         ensureCompanionReady()

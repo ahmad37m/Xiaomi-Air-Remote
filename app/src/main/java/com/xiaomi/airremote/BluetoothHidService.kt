@@ -8,6 +8,7 @@ import android.app.NotificationManager
 import android.app.Service
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothHidDevice
+import android.bluetooth.BluetoothHidDeviceAppQosSettings
 import android.bluetooth.BluetoothHidDeviceAppSdpSettings
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
@@ -62,6 +63,14 @@ class BluetoothHidService : Service() {
     private var registrationRetryScheduled = false
     private var connectionRetryScheduled = false
     private var registrationCycleActive = false
+    // True between our unregisterApp() and its callback (or the
+    // grace timeout): no new registerApp() may be issued meanwhile,
+    // because the stack still records this app as the HID holder
+    // and would refuse instantly.
+    private var unregistering = false
+    // After a final failure, automatic restarts cool down; only an
+    // explicit user retry clears this early.
+    private var exhaustedUntilMs = 0L
     // Last registration stage, recorded in the error report so a
     // failure names exactly where it stopped instead of guessing.
     private var lastRegistrationStage = "لم يبدأ التسجيل بعد"
@@ -78,38 +87,79 @@ class BluetoothHidService : Service() {
 
     private val registrationTimeout = Runnable {
         if (!destroyed && registrationPending && !registered) {
-            registrationPending = false
             switching = false
             logStage(
                 "انتهت مهلة محاولة التسجيل $registrationAttempt " +
-                    "دون رد من النظام"
+                    "دون رد من النظام؛ ألغي الطلب مرة واحدة " +
+                    "وأنتظر رد الإلغاء"
             )
-            // Clear the pending request before retrying, as the
-            // original working flow did.
-            try {
-                hid?.unregisterApp()
-            } catch (e: Exception) {
-                Log.w(TAG, "Clearing timed-out HID registration failed", e)
-            }
-            failRegistrationAttempt()
+            beginUnregisterThenRetry()
         }
     }
 
     private val unregisterTimeout = Runnable {
-        if (!destroyed && switching) {
-            // The system never confirmed the unregistration; try registering
-            // the new descriptor anyway instead of staying stuck.
+        if (destroyed) return@Runnable
+        if (switching) {
+            // The system never confirmed the unregistration; try
+            // registering the new descriptor anyway instead of
+            // staying stuck.
             switching = false
             registered = false
             registrationPending = false
             descriptor?.let { register(it) }
+        } else if (unregistering) {
+            logStage(
+                "لم يصل رد إلغاء التسجيل خلال المهلة؛ " +
+                    "أتابع دون هدم محاولة جديدة"
+            )
+            proceedAfterUnregister()
         }
     }
 
     private val registrationRetry = Runnable {
         registrationRetryScheduled = false
-        if (destroyed || registered || registrationPending) return@Runnable
+        if (destroyed || registered || registrationPending ||
+            unregistering || switching
+        ) return@Runnable
         beginRegistrationAttempt()
+    }
+
+    /**
+     * Unregister exactly once and wait for the system's
+     * onAppStatusChanged(false) (bounded by a grace timeout) before
+     * any re-register. The stack records the holder by UID, so
+     * re-registering while our own request is still recorded is
+     * refused instantly -- the false bursts in Ahmad's report.
+     */
+    private fun beginUnregisterThenRetry() {
+        if (destroyed || unregistering) return
+        registrationPending = false
+        mainHandler.removeCallbacks(registrationTimeout)
+        val accepted = try {
+            hid?.unregisterApp() ?: false
+        } catch (e: Exception) {
+            Log.w(TAG, "unregisterApp failed", e)
+            false
+        }
+        logStage("أُرسل إلغاء التسجيل وقبله النظام مبدئياً=$accepted")
+        if (!accepted) {
+            // No holder recorded for this app (or another app holds
+            // it): nothing to wait for.
+            proceedAfterUnregister()
+            return
+        }
+        unregistering = true
+        mainHandler.removeCallbacks(unregisterTimeout)
+        mainHandler.postDelayed(
+            unregisterTimeout,
+            HidRegistrationPolicy.UNREGISTER_WAIT_MS
+        )
+    }
+
+    private fun proceedAfterUnregister() {
+        unregistering = false
+        mainHandler.removeCallbacks(unregisterTimeout)
+        failRegistrationAttempt()
     }
 
     private val connectionTimeout = Runnable {
@@ -138,6 +188,8 @@ class BluetoothHidService : Service() {
         mainHandler.removeCallbacks(registrationTimeout)
         if (!HidRegistrationPolicy.shouldRetry(registrationAttempt)) {
             registrationCycleActive = false
+            exhaustedUntilMs = System.currentTimeMillis() +
+                HidRegistrationPolicy.AUTO_RETRY_COOLDOWN_MS
             logStage(
                 "فشل التسجيل بعد $registrationAttempt محاولات؛ " +
                     "آخر مرحلة: $lastRegistrationStage"
@@ -166,7 +218,9 @@ class BluetoothHidService : Service() {
      * the final error blamed another remote app.
      */
     private fun beginRegistrationAttempt() {
-        if (destroyed || registered || registrationPending) return
+        if (destroyed || registered || registrationPending ||
+            unregistering || switching
+        ) return
         if (!hasHidPermissions()) {
             registrationCycleActive = false
             logStage("صلاحية BLUETOOTH_CONNECT غير ممنوحة")
@@ -189,12 +243,16 @@ class BluetoothHidService : Service() {
         ErrorLog.record(this, "تسجيل HID", stage)
     }
 
+    /**
+     * Reset counters only. This must never clear registrationPending
+     * or unregistering: the stack still records this app as holder,
+     * and forgetting that locally is what produced instant-refusal
+     * bursts when a retry re-registered over our own request.
+     */
     private fun resetRegistrationRetries() {
         mainHandler.removeCallbacks(registrationRetry)
         registrationRetryScheduled = false
-        mainHandler.removeCallbacks(registrationTimeout)
         registrationAttempt = 0
-        registrationPending = false
         registrationCycleActive = false
     }
 
@@ -208,15 +266,27 @@ class BluetoothHidService : Service() {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
-    /** Manual retry from the UI: fresh attempts, stale cleared. */
+    /**
+     * Explicit retry from the UI. While a request is pending or an
+     * unregister is being awaited this is a no-op: the in-flight
+     * attempt is left undisturbed instead of being torn down and
+     * re-asked over our own holder record.
+     */
     fun retryRegistration() {
         runOnMain {
-            if (destroyed || registered) return@runOnMain
+            if (destroyed || registered || registrationPending ||
+                unregistering || switching
+            ) return@runOnMain
+            exhaustedUntilMs = 0L
             resetRegistrationRetries()
             registrationCycleActive = true
             beginRegistrationAttempt()
         }
     }
+
+    /** True while one registration request owns the process. */
+    fun isRegistrationInFlight(): Boolean =
+        registrationPending || unregistering || switching
 
     private fun scheduleConnectionTimeout() {
         mainHandler.removeCallbacks(connectionTimeout)
@@ -291,6 +361,12 @@ class BluetoothHidService : Service() {
         ) {
             if (destroyed) return
 
+            if (!isRegistered && unregistering) {
+                logStage("وصل رد إلغاء التسجيل من النظام")
+                proceedAfterUnregister()
+                return
+            }
+
             if (!isRegistered && switching) {
                 // Expected unregistration while switching descriptors:
                 // register the new descriptor immediately.
@@ -342,7 +418,8 @@ class BluetoothHidService : Service() {
                 connectedDevice = null
                 logStage("ألغى النظام التسجيل القائم")
                 // Unsolicited unregister (e.g. app left foreground):
-                // re-register automatically with backoff.
+                // the holder record is already cleared by the
+                // system, so one re-register may follow.
                 if (registrationCycleActive) failRegistrationAttempt()
             }
         }
@@ -401,7 +478,14 @@ class BluetoothHidService : Service() {
             }
 
             hid = newHid
-            if (descriptor != null) beginRegistrationAttempt()
+            // Same attempt that requested the profile: register
+            // directly instead of counting a second attempt.
+            if (descriptor != null && registrationCycleActive &&
+                !registered && !registrationPending &&
+                !unregistering && !switching
+            ) {
+                descriptor?.let { register(it) }
+            }
         }
 
         override fun onServiceDisconnected(profile: Int) {
@@ -410,6 +494,7 @@ class BluetoothHidService : Service() {
             mainHandler.removeCallbacks(registrationTimeout)
             profileRequested = false
             registrationPending = false
+            unregistering = false
             registered = false
             switching = false
             connectedDevice = null
@@ -474,7 +559,10 @@ class BluetoothHidService : Service() {
     fun setListener(value: Listener?) {
         runOnMain {
             listener = value
-            value?.onRegistrationChanged(registered)
+            // Only report a real registration. Reporting the initial
+            // false here looked like an unregister at every app open
+            // in the error report and reset UI state needlessly.
+            if (registered) value?.onRegistrationChanged(true)
             connectedDevice?.let {
                 value?.onConnectionChanged(it, BluetoothProfile.STATE_CONNECTED)
             }
@@ -488,15 +576,34 @@ class BluetoothHidService : Service() {
     fun startRegistration(
         reportDescriptor: ByteArray,
         subclass: Byte = BluetoothHidDevice.SUBCLASS1_COMBO,
-        mouseEnabled: Boolean = true
+        mouseEnabled: Boolean = true,
+        explicit: Boolean = false
     ) {
         runOnMain {
             val changed = descriptor?.contentEquals(reportDescriptor) != true ||
                 this.subclass != subclass || this.mouseEnabled != mouseEnabled
-            if (changed && (registered || registrationPending || switching)) {
+            if (!changed && (registered || registrationPending ||
+                    unregistering || switching)
+            ) {
+                // Single-flight: one registration request per
+                // process. Repeated automatic calls (heartbeat,
+                // reopening, device list) must not disturb it.
+                Log.i(TAG, "Duplicate HID registration request ignored")
+                return@runOnMain
+            }
+            if (changed && (registered || registrationPending ||
+                    unregistering || switching)
+            ) {
                 switchRegistration(reportDescriptor, subclass, mouseEnabled, null)
                 return@runOnMain
             }
+            if (!explicit &&
+                System.currentTimeMillis() < exhaustedUntilMs
+            ) {
+                Log.i(TAG, "HID registration cooling down after failure")
+                return@runOnMain
+            }
+            if (explicit) exhaustedUntilMs = 0L
             descriptor = reportDescriptor.copyOf()
             this.subclass = subclass
             this.mouseEnabled = mouseEnabled
@@ -527,7 +634,10 @@ class BluetoothHidService : Service() {
             this.mouseEnabled = mouseEnabled
             pendingReconnect = target
             pendingDevice = null
-            val wasRegisteredOrPending = registered || registrationPending
+            val wasRegisteredOrPending =
+                registered || registrationPending || unregistering
+            unregistering = false
+            mainHandler.removeCallbacks(unregisterTimeout)
             resetConnectionRetries()
             resetRegistrationRetries()
             registrationCycleActive = true
@@ -575,7 +685,9 @@ class BluetoothHidService : Service() {
     }
 
     private fun register(reportDescriptor: ByteArray) {
-        if (destroyed || registered || registrationPending || hid == null) return
+        if (destroyed || registered || registrationPending ||
+            unregistering || hid == null
+        ) return
 
         try {
             val settings = BluetoothHidDeviceAppSdpSettings(
@@ -590,10 +702,18 @@ class BluetoothHidService : Service() {
                 reportDescriptor
             )
 
+            // Explicit best-effort QoS for outgoing reports, the
+            // pattern proven HID apps use; descriptor and subclass
+            // are unchanged from the version that connected.
+            val outQos = BluetoothHidDeviceAppQosSettings(
+                BluetoothHidDeviceAppQosSettings.SERVICE_BEST_EFFORT,
+                0, 21, 0, 11250,
+                BluetoothHidDeviceAppQosSettings.MAX
+            )
             val accepted = hid?.registerApp(
                 settings,
                 null,
-                null,
+                outQos,
                 callbackExecutor,
                 callback
             ) ?: false
@@ -610,11 +730,17 @@ class BluetoothHidService : Service() {
                     HidRegistrationPolicy.timeoutMs(registrationAttempt.coerceAtLeast(1))
                 )
             } else {
+                // Instant refusal means a holder is already recorded
+                // (possibly this app's own earlier request whose
+                // callback never arrived) or the app is not
+                // foreground. Clear our own holder once and wait
+                // for the unregister callback before one re-register;
+                // never burst retries over the recorded holder.
                 logStage(
-                    "رفض النظام طلب التسجيل فوراً؛ غالباً تطبيق " +
-                        "آخر مسجل كجهاز HID"
+                    "رفض النظام طلب التسجيل فوراً؛ تسجيل قائم " +
+                        "مسجل، ألغيه مرة واحدة وأنتظر الرد"
                 )
-                failRegistrationAttempt()
+                beginUnregisterThenRetry()
             }
         } catch (e: SecurityException) {
             registrationCycleActive = false
@@ -773,7 +899,13 @@ class BluetoothHidService : Service() {
                 startForeground(NOTIFICATION_ID, notification)
             }
         } catch (e: Exception) {
+            // HID registration requires a foreground app; record
+            // this stage so the report names it if it ever fails.
             Log.e(TAG, "Foreground start failed", e)
+            logStage(
+                "فشل تشغيل الخدمة الأمامية: " +
+                    e.javaClass.simpleName
+            )
             reportError("تعذر تشغيل خدمة التحكم في الخلفية")
         }
     }
@@ -814,10 +946,12 @@ class BluetoothHidService : Service() {
                     Log.w(TAG, "Unable to release HID reports during shutdown", e)
                 }
             }
-            try {
-                currentHid.unregisterApp()
-            } catch (e: Exception) {
-                Log.w(TAG, "Unable to unregister HID app", e)
+            if (registered || registrationPending || unregistering) {
+                try {
+                    currentHid.unregisterApp()
+                } catch (e: Exception) {
+                    Log.w(TAG, "Unable to unregister HID app", e)
+                }
             }
             closeProxy(currentHid)
         }
