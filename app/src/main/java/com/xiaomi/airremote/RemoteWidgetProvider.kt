@@ -54,23 +54,62 @@ class RemoteWidgetProvider : AppWidgetProvider() {
 
     private fun handleAction(context: Context, name: String) {
         runCatching { CompanionClient.init(context) }
+        ErrorLog.init(context)
         val prefs = context.getSharedPreferences(
             "xiaomi_air_remote", Context.MODE_PRIVATE
         )
-        val host = prefs.getString("companion_host", null)
-        val token = prefs.getString("companion_token", null)
+        var host = prefs.getString("companion_host", null)
+        var token = prefs.getString("companion_token", null)
 
+        // The widget used to depend entirely on a saved host/token:
+        // with the companion running on the TV but nothing saved,
+        // every button silently did nothing. Discover and pair
+        // from the widget itself on first use, then act.
+        if (host.isNullOrBlank() || (token?.length ?: 0) < 32) {
+            val found = runCatching {
+                kotlinx.coroutines.runBlocking {
+                    TvDiscovery.discover(context)
+                }
+            }.getOrNull()
+            if (found != null) {
+                host = found.host
+                prefs.edit()
+                    .putString("companion_host", found.host)
+                    .putString("wifi_host", found.host)
+                    .apply()
+                if ((token?.length ?: 0) < 32 && found.viaCompanion) {
+                    val result = runCatching {
+                        CompanionClient.autoPair(found.host)
+                    }.getOrNull()
+                    if (result is CompanionClient.AutoPairResult.Paired) {
+                        token = result.token
+                        prefs.edit()
+                            .putString("companion_token", result.token)
+                            .apply()
+                    }
+                }
+            }
+            ErrorLog.record(
+                "الويدجت",
+                "زر $name: اكتشاف المرافق=" +
+                    "${found != null}، رمز جاهز=${(token?.length ?: 0) >= 32}"
+            )
+        }
+
+        var acted = false
         fun companion(cmd: String, text: String? = null, pkg: String? = null): Boolean {
             if (host.isNullOrBlank() || (token?.length ?: 0) < 32) return false
-            return runCatching {
+            val ok = runCatching {
                 CompanionClient.isOk(
                     CompanionClient.commandWithRetry(
-                        host, token!!,
+                        host!!, token!!,
                         CompanionClient.buildCommand(cmd, text = text, pkg = pkg),
-                        attempts = 1
+                        attempts = 2
                     )
                 )
             }.getOrDefault(false)
+            if (ok) acted = true
+            return ok
         }
 
 
@@ -95,6 +134,24 @@ name == "assistant" -> companion("key", "assistant")
             name == "vol_up" -> companion("volume_up")
             name == "vol_down" -> companion("volume_down")
             name == "mute" -> companion("mute")
+        }
+        if (!acted) {
+            // One notice naming the needed connection, and the
+            // reason in the error report -- never silent death.
+            ErrorLog.record(
+                "الويدجت",
+                "زر $name لم يعمل: عنوان محفوظ=" +
+                    "${!host.isNullOrBlank()}، رمز جاهز=" +
+                    "${(token?.length ?: 0) >= 32}"
+            )
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                runCatching {
+                    android.widget.Toast.makeText(
+                        context, "اتصل بالوايفاي",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
         }
     }
 
