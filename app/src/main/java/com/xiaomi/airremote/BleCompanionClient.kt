@@ -81,8 +81,8 @@ internal object BleCommandSigner {
         // Canonical body: everything that will be sent except sig.
         val inner = out.removeSuffix("}").trimEnd()
         val separator = if (inner.endsWith("{")) "" else ","
-        val canonical = inner + separator +
-            additions.joinToString(",") + "}"
+        val canonical = if (additions.isEmpty()) out else
+            inner + separator + additions.joinToString(",") + "}"
         val key = MessageDigest.getInstance("SHA-256")
             .digest(token.toByteArray(Charsets.UTF_8))
         val mac = Mac.getInstance("HmacSHA256")
