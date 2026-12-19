@@ -64,10 +64,9 @@ class BleCommandSignerTest {
         val signed = BleCommandSigner.sign(
             "{\"cmd\":\"ping\",\"seq\":5}", "tok"
         )!!
-        val id = Regex("\"id\"\\s*:\\s*(\\d+)").find(signed)!!
-            .groupValues[1]
-        val ts = Regex("\"ts\"\\s*:\\s*(\\d+)").find(signed)!!
-            .groupValues[1]
+        val signedObj = ProtocolJson.parseObject(signed)!!
+        val id = signedObj.long("id")!!
+        val ts = signedObj.long("ts")!!
         assertTrue(
             signed.contains(
                 "\"sig\":\"" + expectedSig(
@@ -87,7 +86,9 @@ class BleCommandSignerTest {
         assertFalse(signed.contains("leaked"))
         assertFalse(signed.contains("\"old\""))
         assertEquals(
-            1, Regex("\"sig\"").findAll(signed).count()
+            1,
+            ProtocolJson.parseObject(signed)!!.entries
+                .count { it.first == "sig" }
         )
     }
 
@@ -122,5 +123,89 @@ class BleCommandSignerTest {
         assertNull(
             BleCommandSigner.sign("{\"cmd\":\"ping\"}", "")
         )
+        // Duplicate keys and a cmd that is not a top-level string
+        // partially matched the historical regex; now rejected.
+        assertNull(BleCommandSigner.sign(
+            "{\"cmd\":\"ping\",\"cmd\":\"launch\"}", "tok"
+        ))
+        assertNull(BleCommandSigner.sign(
+            "{\"nested\":{\"cmd\":\"ping\"}}", "tok"
+        ))
+        assertNull(BleCommandSigner.sign(
+            "{\"cmd\":42,\"id\":1,\"ts\":2}", "tok"
+        ))
+        assertNull(BleCommandSigner.sign(
+            "{\"cmd\":\"ping\",}", "tok"
+        ))
+    }
+
+    @Test fun tokenAndSigStrippedWhateverTheirType() {
+        // The regex strip only removed string/number values, so an
+        // object-valued token would have travelled over BLE.
+        val signed = BleCommandSigner.sign(
+            "{\"cmd\":\"ping\",\"id\":1,\"ts\":2," +
+                "\"token\":{\"leaked\":true},\"sig\":[\"old\"]}",
+            "tok"
+        )!!
+        assertFalse(signed.contains("leaked"))
+        assertFalse(signed.contains("old"))
+        val obj = ProtocolJson.parseObject(signed)!!
+        assertNull(obj["token"])
+        assertEquals(
+            expectedSig(
+                "tok", "{\"cmd\":\"ping\",\"id\":1,\"ts\":2}"
+            ),
+            obj.string("sig")
+        )
+    }
+
+    @Test fun canonicalBodyIsWhatCompanionRederives() {
+        // Companion canonicalization: parse, drop sig, serialize.
+        // It must reproduce exactly the text the signer signed, for
+        // every producer shape, or verification would break.
+        val bodies = listOf(
+            "{\"cmd\":\"ping\"}",
+            "{\"cmd\":\"type\",\"seq\":7,\"id\":\"abc\"," +
+                "\"ts\":1700000000000,\"text\":\"بحث \\\"شاهد\\\"\\n\"}",
+            "{\"cmd\":\"launch\",\"seq\":8,\"id\":\"abc\"," +
+                "\"ts\":1700000000000," +
+                "\"package\":\"net.mbc.shahidTV\"}",
+            "{\"cmd\":\"mic_begin\",\"session\":\"s-1\"}",
+        )
+        for (body in bodies) {
+            val signed = BleCommandSigner.sign(body, "tok")!!
+            val obj = ProtocolJson.parseObject(signed)!!
+            val canonical = ProtocolJson.stringify(obj.without("sig"))
+            assertEquals(
+                expectedSig("tok", canonical), obj.string("sig")
+            )
+        }
+    }
+
+    @Test fun tamperingAfterSigningInvalidatesSignature() {
+        val signed = BleCommandSigner.sign(
+            "{\"cmd\":\"launch\",\"seq\":1,\"id\":\"abc\",\"ts\":99," +
+                "\"package\":\"net.mbc.shahidTV\",\"percent\":48}",
+            "tok"
+        )!!
+        val obj = ProtocolJson.parseObject(signed)!!
+        val sig = obj.string("sig")!!
+        val tampered = listOf(
+            obj.with("cmd", ProtocolJson.str("unpair")),
+            obj.with("seq", ProtocolJson.num(2)),
+            obj.with("id", ProtocolJson.str("evil")),
+            obj.with("ts", ProtocolJson.num(100)),
+            obj.with("package", ProtocolJson.str("com.evil.app")),
+            obj.with("percent", ProtocolJson.num(100)),
+            // Adding or removing a field is tampering too.
+            obj.with("text", ProtocolJson.str("injected")),
+            obj.without("percent"),
+        )
+        for (evil in tampered) {
+            val canonical = ProtocolJson.stringify(
+                evil.without("sig")
+            )
+            assertNotEquals(sig, expectedSig("tok", canonical))
+        }
     }
 }

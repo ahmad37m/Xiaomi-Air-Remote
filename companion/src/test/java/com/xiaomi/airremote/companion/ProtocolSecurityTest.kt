@@ -179,6 +179,62 @@ class ProtocolSecurityTest {
         assertEquals(2L * 1024 * 1024 * 1024, Protocol.MAX_UPLOAD_BYTES)
     }
 
+    @Test fun canonicalBleBodyDropsSigWhereverItSits() {
+        val canonical = "{\"cmd\":\"launch\",\"seq\":1," +
+            "\"id\":\"abc\",\"ts\":99," +
+            "\"package\":\"net.mbc.shahidTV\"}"
+        val sig = HmacAuth.bleSignature(token, canonical)
+        // Sig last (what the phone signer emits), first, and middle
+        // all re-derive the same canonical body and verify.
+        val variants = listOf(
+            canonical.dropLast(1) + ",\"sig\":\"$sig\"}",
+            "{\"sig\":\"$sig\"," + canonical.drop(1),
+            "{\"cmd\":\"launch\",\"sig\":\"$sig\",\"seq\":1," +
+                "\"id\":\"abc\",\"ts\":99," +
+                "\"package\":\"net.mbc.shahidTV\"}",
+        )
+        for (body in variants) {
+            assertEquals(canonical, HmacAuth.canonicalBleBody(body))
+            assertTrue(HmacAuth.verify(
+                HmacAuth.bleSignature(
+                    token, HmacAuth.canonicalBleBody(body)
+                ),
+                Protocol.parseCommand(body)?.sig
+            ))
+        }
+    }
+
+    @Test fun tamperingWithAnySignedFieldFailsVerification() {
+        val canonical = "{\"cmd\":\"type\",\"seq\":1,\"id\":\"abc\"," +
+            "\"ts\":1700000000000,\"text\":\"شاهد\",\"percent\":48}"
+        val sig = HmacAuth.bleSignature(token, canonical)
+        val signed = canonical.dropLast(1) + ",\"sig\":\"$sig\"}"
+        fun verifies(body: String): Boolean = HmacAuth.verify(
+            HmacAuth.bleSignature(
+                token, HmacAuth.canonicalBleBody(body)
+            ),
+            Protocol.parseCommand(body)?.sig
+        )
+        assertTrue(verifies(signed))
+        val tampered = listOf(
+            signed.replace("\"type\"", "\"unpair\""),
+            signed.replace("\"seq\":1", "\"seq\":2"),
+            signed.replace("\"abc\"", "\"evil\""),
+            signed.replace("1700000000000", "1700000000001"),
+            signed.replace("شاهد", "شرير"),
+            signed.replace("\"percent\":48", "\"percent\":100"),
+            // Field added after signing, and field removed.
+            signed.dropLast(1) + ",\"package\":\"com.evil\"}",
+            signed.replace(",\"percent\":48", ""),
+            // Duplicate cmd smuggled in after signing: the whole
+            // body is rejected before verification even runs.
+            signed.dropLast(1) + ",\"cmd\":\"unpair\"}",
+        )
+        for (body in tampered) {
+            assertFalse(body, verifies(body))
+        }
+    }
+
     @Test fun parseCommandReadsIdTsSig() {
         val command = Protocol.parseCommand(
             "{\"cmd\":\"launch\",\"seq\":7,\"id\":\"abc-123\"," +

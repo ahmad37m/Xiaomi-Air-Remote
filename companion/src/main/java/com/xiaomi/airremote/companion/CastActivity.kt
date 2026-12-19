@@ -26,6 +26,7 @@ object CastStore {
 class CastActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private var player: MediaPlayer? = null
+    private var wifiLock: WifiLockGuard.Handle? = null
     private val tick = object : Runnable {
         override fun run() {
             if (CastStore.stopped) {
@@ -38,6 +39,7 @@ class CastActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        wifiLock = WifiLockGuard.acquire(this)
         val url = intent.getStringExtra("url").orEmpty()
         val mime = intent.getStringExtra("mime").orEmpty()
         when {
@@ -103,6 +105,8 @@ class CastActivity : Activity() {
 
     override fun onDestroy() {
         handler.removeCallbacks(tick)
+        runCatching { wifiLock?.release() }
+        wifiLock = null
         runCatching { player?.release() }
         player = null
         CastStore.stopped = true

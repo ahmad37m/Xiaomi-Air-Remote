@@ -153,8 +153,7 @@ object CommandRouter {
         return route.fallback
     }
 
-    /** Extracts the cmd name from a companion JSON command body. */
+    /** Extracts the top-level cmd name from a companion JSON body. */
     fun commandName(body: String): String =
-        Regex("\"cmd\"\\s*:\\s*\"([a-z_]+)\"")
-            .find(body)?.groupValues?.get(1).orEmpty()
+        ProtocolJson.stringField(body, "cmd").orEmpty()
 }

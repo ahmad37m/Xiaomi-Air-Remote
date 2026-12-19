@@ -44,45 +44,32 @@ import javax.crypto.spec.SecretKeySpec
 internal object BleCommandSigner {
     private val fallbackIds = AtomicLong(System.currentTimeMillis())
 
-    private fun field(body: String, name: String): String? {
-        Regex("\"$name\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")
-            .find(body)?.let { return it.groupValues[1] }
-        return Regex("\"$name\"\\s*:\\s*(-?\\d+)")
-            .find(body)?.groupValues?.get(1)
-    }
-
-    private fun stripField(body: String, name: String): String {
-        var out = Regex(
-            "\"$name\"\\s*:\\s*(\"(?:\\\\.|[^\"\\\\])*\"|-?\\d+)\\s*,?"
-        ).replace(body, "")
-        // Removing the last field can leave "{... ,}"; fix that.
-        out = out.replace(Regex(",\\s*}"), "}")
-        out = out.replace(Regex("\\{\\s*,"), "{")
-        return out
-    }
-
     fun sign(body: String, token: String): String? {
         if (token.isEmpty()) return null
-        var out = body.trim()
-        if (!out.startsWith("{") || !out.endsWith("}")) return null
-        val cmd = field(out, "cmd") ?: return null
-        out = stripField(stripField(out, "token"), "sig")
-        val additions = mutableListOf<String>()
-        var id = field(out, "id")
-        if (id == null) {
-            id = fallbackIds.incrementAndGet().toString()
-            additions += "\"id\":$id"
+        // A real parse: malformed JSON, duplicate keys and a cmd
+        // buried in a nested object or string are all rejected,
+        // where the historical regex partially matched them.
+        val parsed = ProtocolJson.parseObject(body) ?: return null
+        if (parsed.string("cmd") == null) return null
+        // The token never travels over BLE and a stale sig is
+        // replaced, whatever JSON type either field carried.
+        var obj = parsed.without("token", "sig")
+        if (obj.string("id") == null && obj.long("id") == null) {
+            obj = obj.with(
+                "id", ProtocolJson.num(fallbackIds.incrementAndGet())
+            )
         }
-        var ts = field(out, "ts")
-        if (ts == null) {
-            ts = System.currentTimeMillis().toString()
-            additions += "\"ts\":$ts"
+        if (obj.long("ts") == null) {
+            obj = obj.with(
+                "ts", ProtocolJson.num(System.currentTimeMillis())
+            )
         }
         // Canonical body: everything that will be sent except sig.
-        val inner = out.removeSuffix("}").trimEnd()
-        val separator = if (inner.endsWith("{")) "" else ","
-        val canonical = if (additions.isEmpty()) out else
-            inner + separator + additions.joinToString(",") + "}"
+        // Field order and number lexemes are preserved and string
+        // escaping matches the historical escape(), so for every
+        // body our producers emit this is byte-identical to the
+        // text the historical signer signed.
+        val canonical = ProtocolJson.stringify(obj)
         val key = MessageDigest.getInstance("SHA-256")
             .digest(token.toByteArray(Charsets.UTF_8))
         val mac = Mac.getInstance("HmacSHA256")
@@ -90,9 +77,9 @@ internal object BleCommandSigner {
         val sig = mac.doFinal(
             ("ble-v2\n" + canonical).toByteArray(Charsets.UTF_8)
         ).joinToString("") { "%02x".format(it) }
-        val signedInner = canonical.removeSuffix("}").trimEnd()
-        val sigSeparator = if (signedInner.endsWith("{")) "" else ","
-        return signedInner + sigSeparator + "\"sig\":\"$sig\"}"
+        return ProtocolJson.stringify(
+            obj.with("sig", ProtocolJson.str(sig))
+        )
     }
 }
 
@@ -561,7 +548,7 @@ object BleCompanionClient {
     }
 
     private fun isOk(response: String): Boolean =
-        Regex("\"ok\"\\s*:\\s*true").containsMatchIn(response)
+        ProtocolJson.boolField(response, "ok")
 
     private fun scheduleHeartbeat(gen: Long) {
         mainHandler.postDelayed({
@@ -718,7 +705,7 @@ object BleCompanionClient {
                     "{\"cmd\":\"mic_begin\",\"session\":\"$sessionId\"}",
                     pairingToken
                 ) ?: return false
-                if (!reply.contains("\"ok\":true")) return false
+                if (!isOk(reply)) return false
                 micSessionId = sessionId
                 micSessionExpiresAt = now + 4 * 60_000L
             }

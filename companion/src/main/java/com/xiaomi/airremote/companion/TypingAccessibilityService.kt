@@ -79,6 +79,20 @@ class TypingAccessibilityService : AccessibilityService() {
      */
     @android.annotation.SuppressLint("NewApi")
     fun screenshotJpegBase64(callback: (String?) -> Unit) {
+        screenshotJpegBytes { bytes ->
+            callback(
+                bytes?.let {
+                    android.util.Base64.encodeToString(
+                        it, android.util.Base64.NO_WRAP
+                    )
+                }
+            )
+        }
+    }
+
+    /** Raw JPEG screenshot for the persistent mirror stream. */
+    @android.annotation.SuppressLint("NewApi")
+    fun screenshotJpegBytes(callback: (ByteArray?) -> Unit) {
         if (android.os.Build.VERSION.SDK_INT < 30) {
             callback(null); return
         }
@@ -112,11 +126,7 @@ class TypingAccessibilityService : AccessibilityService() {
                         scaled.compress(
                             android.graphics.Bitmap.CompressFormat.JPEG, 60, out
                         )
-                        callback(
-                            android.util.Base64.encodeToString(
-                                out.toByteArray(), android.util.Base64.NO_WRAP
-                            )
-                        )
+                        callback(out.toByteArray())
                     }
 
                     override fun onFailure(errorCode: Int) {

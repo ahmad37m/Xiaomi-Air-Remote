@@ -450,9 +450,34 @@ class CompanionService private constructor(private val appContext: Context) {
             )
             // Mutual authentication, step 2: nonce + HMAC signature.
             // The token itself is never accepted on the wire.
-            val material = when (path) {
-                "/command", "/frame" -> HmacAuth.bodyHash(bodyBytes)
-                "/upload", "/download", "/update-apk" -> fileName
+            // Resume parameters, when present, are bound into the
+            // signature (v2 material); a legacy request without
+            // them keeps signing the bare file name exactly as
+            // before, so older phone builds keep working.
+            val offsetHeader = headers["x-offset"]?.toLongOrNull()
+            val totalHeader = headers["x-file-size"]?.toLongOrNull()
+            val shaHeader = headers["x-file-sha256"]?.lowercase()
+            val material = when {
+                path == "/command" || path == "/frame" ->
+                    HmacAuth.bodyHash(bodyBytes)
+                path == "/upload" && offsetHeader != null &&
+                    totalHeader != null && shaHeader != null ->
+                    TransferResume.uploadMaterial(
+                        fileName, offsetHeader, totalHeader, shaHeader
+                    )
+                path == "/upload-status" && totalHeader != null &&
+                    shaHeader != null ->
+                    TransferResume.uploadStatusMaterial(
+                        fileName, totalHeader, shaHeader
+                    )
+                path == "/download" && offsetHeader != null ->
+                    TransferResume.downloadMaterial(
+                        fileName, offsetHeader
+                    )
+                path == "/upload" || path == "/download" ||
+                    path == "/update-apk" -> fileName
+                // /status, /mic, /frame-stream, /mirror-stream:
+                // body-less or streaming, signed over empty material.
                 else -> HmacAuth.EMPTY_BODY_HASH
             }
             val nonce = headers["x-nonce"].orEmpty()
@@ -488,7 +513,9 @@ class CompanionService private constructor(private val appContext: Context) {
             authFailures.remove(address)
             s.soTimeout = 60_000
             if (path == "/mic") {
-                playMicStream(input)
+                WifiLockGuard.withLock(appContext) {
+                    playMicStream(input)
+                }
                 return
             }
             if (path == "/download") {
@@ -496,7 +523,17 @@ class CompanionService private constructor(private val appContext: Context) {
                     appContext, address, "download",
                     Protocol.sanitizeFileName(fileName)
                 )
-                streamDownload(s, fileName)
+                WifiLockGuard.withLock(appContext) {
+                    streamDownload(s, fileName, offsetHeader)
+                }
+                return
+            }
+            if (path == "/frame-stream") {
+                receiveFrameStream(input)
+                return
+            }
+            if (path == "/mirror-stream") {
+                streamMirror(s)
                 return
             }
             val (status, payload) = when (path) {
@@ -509,11 +546,18 @@ class CompanionService private constructor(private val appContext: Context) {
                         "bytes=$contentLength status=${result.first}"
                     )
                 }
-                "/upload" -> receiveUpload(
-                    input, contentLength, fileName,
-                    headers["x-overwrite"] == "1",
-                    headers["content-type"] ?: "application/octet-stream"
-                ).also { result ->
+                "/upload-status" -> uploadStatus(
+                    fileName, totalHeader, shaHeader
+                )
+                "/upload" -> WifiLockGuard.withLock(appContext) {
+                    receiveUpload(
+                        input, contentLength, fileName,
+                        headers["x-overwrite"] == "1",
+                        headers["content-type"]
+                            ?: "application/octet-stream",
+                        offsetHeader, totalHeader, shaHeader
+                    )
+                }.also { result ->
                     SecureChannel.audit(
                         appContext, address, "upload",
                         "${Protocol.sanitizeFileName(fileName)} " +
@@ -523,7 +567,9 @@ class CompanionService private constructor(private val appContext: Context) {
                 "/frame" -> {
                     FrameStore.base64 =
                         bodyBytes.toString(Charsets.UTF_8).trim()
+                    FrameStore.jpeg = null
                     FrameStore.version++
+                    holdFrameWifiLock()
                     val wasStopped = FrameStore.stopped
                     FrameStore.stopped = false
                     if (wasStopped) {
@@ -740,127 +786,302 @@ class CompanionService private constructor(private val appContext: Context) {
             ), "Mi Remote"
         ).apply { mkdirs() }
 
+    // One upload at a time: two retries of the same file must
+    // never append to the same partial concurrently.
+    private val uploadLock = Any()
+
+    /** Private partials, never visible in Downloads until complete. */
+    private fun partialDir(): java.io.File =
+        java.io.File(appContext.filesDir, "partial-uploads")
+            .apply { mkdirs() }
+
+    private fun partialFile(
+        name: String, total: Long, sha256: String
+    ): java.io.File = java.io.File(
+        partialDir(),
+        TransferResume.partialKey(name, total, sha256) + ".part"
+    )
+
+    private fun cleanupStalePartials() {
+        val now = System.currentTimeMillis()
+        runCatching {
+            partialDir().listFiles()?.forEach { file ->
+                if (TransferResume.isStalePartial(
+                        file.lastModified(), now
+                    )
+                ) runCatching { file.delete() }
+            }
+        }
+    }
+
     /**
-     * Stream an uploaded file into Downloads/Mi Remote on the TV internal
-     * storage. Never overwrites an existing file unless the phone sent
-     * X-Overwrite after the user confirmed.
+     * How many bytes of this exact file (name+size+SHA-256) are
+     * already held in the private partial, so the phone streams
+     * only the remainder. A partial longer than the declared total
+     * cannot belong to this file and is discarded.
+     */
+    private fun uploadStatus(
+        rawName: String, total: Long?, sha256: String?
+    ): Pair<Int, String> {
+        val name = Protocol.sanitizeFileName(rawName)
+        if (total == null || total <= 0 ||
+            total > Protocol.MAX_UPLOAD_BYTES ||
+            !TransferResume.isSha256Hex(sha256)
+        ) {
+            return 400 to Protocol.errorJson("بيانات ملف غير صالحة")
+        }
+        cleanupStalePartials()
+        val partial = partialFile(name, total, sha256!!)
+        val held = if (partial.isFile) partial.length() else 0L
+        val offset = TransferResume.resumeOffset(held, total)
+        if (offset != held) runCatching { partial.delete() }
+        return 200 to Protocol.okJson(
+            "\"offset\":$offset,\"bytes\":$offset," +
+                "\"exists\":${existingDownload(name) != null}," +
+                "\"sha256\":\"$sha256\""
+        )
+    }
+
+    /**
+     * Receive one upload chunk into the private partial and, once
+     * the assembled file matches the declared size and SHA-256,
+     * publish it into Downloads/Mi Remote. An interrupted chunk
+     * keeps its partial for resume; an existing file is replaced
+     * only at publish time, never before, so it cannot be
+     * corrupted by a dropped transfer. Legacy requests (no resume
+     * headers) are a single chunk from offset 0, size-checked and
+     * published the same safe way.
      */
     private fun receiveUpload(
         input: java.io.InputStream, length: Long, rawName: String,
-        overwrite: Boolean, mimeType: String
-    ): Pair<Int, String> {
+        overwrite: Boolean, mimeType: String,
+        offset: Long? = null, total: Long? = null,
+        sha256: String? = null
+    ): Pair<Int, String> = synchronized(uploadLock) {
         val name = Protocol.sanitizeFileName(rawName)
-        if (length <= 0) return 400 to Protocol.errorJson("الملف فارغ")
-        // Hard cap, rejected before creating/writing anything: an
-        // unbounded Content-Length must not fill the TV storage.
-        if (length > Protocol.MAX_UPLOAD_BYTES) {
-            return 413 to Protocol.errorJson(
+        val effectiveTotal = total ?: length
+        val effectiveOffset = offset ?: 0L
+        if (effectiveTotal <= 0) {
+            return@synchronized 400 to Protocol.errorJson("الملف فارغ")
+        }
+        // Hard cap, rejected before writing anything: an unbounded
+        // Content-Length must not fill the TV storage.
+        if (effectiveTotal > Protocol.MAX_UPLOAD_BYTES) {
+            return@synchronized 413 to Protocol.errorJson(
                 "الملف أكبر من الحد الأقصى " +
                     "(${Protocol.MAX_UPLOAD_BYTES / (1024 * 1024)} ميغابايت)"
             )
+        }
+        if (sha256 != null && !TransferResume.isSha256Hex(sha256)) {
+            return@synchronized 400 to
+                Protocol.errorJson("بصمة ملف غير صالحة")
+        }
+        if (!TransferResume.isCoherentChunk(
+                effectiveOffset, effectiveTotal, length
+            )
+        ) {
+            return@synchronized 400 to
+                Protocol.errorJson("طلب نقل غير متسق؛ أعد المحاولة")
         }
         val freeBytes = runCatching {
             android.os.StatFs(
                 android.os.Environment.getDataDirectory().path
             ).availableBytes
         }.getOrDefault(Long.MAX_VALUE)
-        // Keep a reserve so an upload cannot wedge the TV at 0 free.
+        // Keep a reserve so an upload cannot wedge the TV at 0
+        // free. Only the remainder needs new space; the partial
+        // already on disk is counted in used space.
         if (length > freeBytes - 256L * 1024 * 1024) {
-            return 507 to Protocol.errorJson(
+            return@synchronized 507 to Protocol.errorJson(
                 "مساحة الشاشة غير كافية لهذا الملف"
             )
         }
-        val existing = existingDownload(name)
-        if (existing != null && !overwrite) {
-            return 409 to Protocol.errorJson(
-                "يوجد ملف بنفس الاسم على الشاشة: $name"
+        cleanupStalePartials()
+        // Legacy uploads have no declared hash: key the partial by
+        // name+total and never resume onto it (offset is 0).
+        val keySha = sha256 ?: HmacAuth.sha256Hex(
+            "legacy\n$name\n$effectiveTotal".toByteArray(Charsets.UTF_8)
+        )
+        val partial = partialFile(name, effectiveTotal, keySha)
+        val held = if (partial.isFile) partial.length() else 0L
+        if (effectiveOffset > held) {
+            // The phone believes we hold bytes we do not: make it
+            // re-ask /upload-status and resume from the truth.
+            return@synchronized 409 to Protocol.errorJson(
+                "انقطع النقل؛ أعد المحاولة للاستئناف من حيث توقف"
             )
         }
-        return try {
-            val output: java.io.OutputStream
-            var pendingUri: android.net.Uri? = null
-            if (android.os.Build.VERSION.SDK_INT >= 29) {
-                if (existing != null) {
-                    runCatching { contentResolver.delete(existing, null, null) }
-                }
-                val values = android.content.ContentValues().apply {
-                    put(
-                        android.provider.MediaStore.MediaColumns.DISPLAY_NAME,
-                        name
-                    )
-                    put(
-                        android.provider.MediaStore.MediaColumns.MIME_TYPE,
-                        mimeType
-                    )
-                    put(
-                        android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
-                        android.os.Environment.DIRECTORY_DOWNLOADS +
-                            "/Mi Remote"
-                    )
-                    put(
-                        android.provider.MediaStore.MediaColumns.IS_PENDING, 1
-                    )
-                }
-                val uri = contentResolver.insert(
-                    android.provider.MediaStore.Downloads.getContentUri(
-                        android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY
-                    ), values
-                ) ?: return 500 to Protocol.errorJson(
-                    "تعذر إنشاء الملف على الشاشة"
-                )
-                pendingUri = uri
-                output = contentResolver.openOutputStream(uri)
-                    ?: return 500 to Protocol.errorJson(
-                        "تعذر فتح الملف على الشاشة للكتابة"
-                    )
-            } else {
-                output = java.io.FileOutputStream(
-                    java.io.File(downloadDir(), name)
-                )
-            }
-            var received = 0L
-            output.use { out ->
+        var received = 0L
+        try {
+            java.io.RandomAccessFile(partial, "rw").use { file ->
+                file.setLength(effectiveOffset)
+                file.seek(effectiveOffset)
                 val buffer = ByteArray(64 * 1024)
                 while (received < length) {
                     val n = input.read(
                         buffer, 0,
-                        minOf(buffer.size.toLong(), length - received).toInt()
+                        minOf(buffer.size.toLong(), length - received)
+                            .toInt()
                     )
                     if (n < 0) break
-                    out.write(buffer, 0, n)
+                    file.write(buffer, 0, n)
                     received += n
                 }
+                file.channel.force(false)
             }
-            if (received != length) {
-                pendingUri?.let {
-                    runCatching { contentResolver.delete(it, null, null) }
-                }
-                return 500 to Protocol.errorJson(
-                    "انقطع النقل قبل اكتمال الملف؛ أعد المحاولة"
-                )
-            }
-            if (android.os.Build.VERSION.SDK_INT >= 29) pendingUri?.let { uri ->
-                val done = android.content.ContentValues().apply {
-                    put(
-                        android.provider.MediaStore.MediaColumns.IS_PENDING, 0
-                    )
-                }
-                runCatching { contentResolver.update(uri, done, null, null) }
-            }
-            notifyFileReceived(name)
-            200 to Protocol.okJson(
-                "\"name\":\"${Protocol.escape(name)}\",\"bytes\":$received," +
-                    "\"path\":\"Download/Mi Remote/${
-                        Protocol.escape(name)
-                    }\""
-            )
         } catch (e: Exception) {
-            CompanionPrefs.recordError(appContext, "استقبال ملف من الجوال", e)
-            500 to Protocol.errorJson(
-                "تعذر حفظ الملف على الشاشة: ${e.message ?: "خطأ"}"
+            // Keep whatever arrived: the next attempt resumes.
+            CompanionPrefs.recordError(
+                appContext, "استقبال ملف من الجوال", e
+            )
+            return@synchronized 500 to Protocol.errorJson(
+                "انقطع النقل قبل اكتمال الملف؛ أعد المحاولة " +
+                    "وسيُستأنف من حيث توقف"
             )
         }
+        if (received != length) {
+            return@synchronized 500 to Protocol.errorJson(
+                "انقطع النقل قبل اكتمال الملف؛ أعد المحاولة " +
+                    "وسيُستأنف من حيث توقف"
+            )
+        }
+        val assembledSha = runCatching {
+            java.io.FileInputStream(partial).use {
+                TransferResume.sha256Hex(it)
+            }
+        }.getOrNull()
+        if (sha256 != null && !TransferResume.isComplete(
+                partial.length(), effectiveTotal, assembledSha, sha256
+            )
+        ) {
+            // Corrupt assembly: never resume onto these bytes.
+            runCatching { partial.delete() }
+            return@synchronized 422 to Protocol.errorJson(
+                "لم تتطابق بصمة الملف؛ أعد النقل من البداية"
+            )
+        }
+        if (partial.length() != effectiveTotal) {
+            return@synchronized 500 to Protocol.errorJson(
+                "انقطع النقل قبل اكتمال الملف؛ أعد المحاولة"
+            )
+        }
+        val existing = existingDownload(name)
+        if (existing != null && !overwrite) {
+            // Complete partial is kept: confirming overwrite later
+            // publishes instantly with a zero-byte resume chunk.
+            return@synchronized 409 to Protocol.errorJson(
+                "يوجد ملف بنفس الاسم على الشاشة: $name"
+            )
+        }
+        val published = publishPartial(partial, name, mimeType, existing)
+        if (!published) {
+            return@synchronized 500 to Protocol.errorJson(
+                "تعذر حفظ الملف على الشاشة؛ أعد المحاولة " +
+                    "وسيُستأنف من حيث توقف"
+            )
+        }
+        runCatching { partial.delete() }
+        notifyFileReceived(name)
+        200 to Protocol.okJson(
+            "\"name\":\"${Protocol.escape(name)}\"," +
+                "\"bytes\":$effectiveTotal," +
+                "\"sha256\":\"${assembledSha.orEmpty()}\"," +
+                "\"resumedFrom\":$effectiveOffset," +
+                "\"path\":\"Download/Mi Remote/" +
+                "${Protocol.escape(name)}\""
+        )
     }
+
+    /**
+     * Move a verified partial into Downloads/Mi Remote. The new
+     * content lands under a temporary name first and the existing
+     * file is removed only once the copy is complete, so a failure
+     * here leaves the previous file intact.
+     */
+    private fun publishPartial(
+        partial: java.io.File, name: String, mimeType: String,
+        existing: android.net.Uri?
+    ): Boolean = runCatching {
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            val tmpName = name + ".mi-remote-" +
+                (System.currentTimeMillis() % 1_000_000) + ".tmp"
+            val values = android.content.ContentValues().apply {
+                put(
+                    android.provider.MediaStore.MediaColumns.DISPLAY_NAME,
+                    tmpName
+                )
+                put(
+                    android.provider.MediaStore.MediaColumns.MIME_TYPE,
+                    mimeType
+                )
+                put(
+                    android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
+                    android.os.Environment.DIRECTORY_DOWNLOADS +
+                        "/Mi Remote"
+                )
+                put(
+                    android.provider.MediaStore.MediaColumns.IS_PENDING, 1
+                )
+            }
+            val uri = contentResolver.insert(
+                android.provider.MediaStore.Downloads.getContentUri(
+                    android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY
+                ), values
+            ) ?: return@runCatching false
+            try {
+                val output = contentResolver.openOutputStream(uri)
+                    ?: return@runCatching false.also {
+                        runCatching {
+                            contentResolver.delete(uri, null, null)
+                        }
+                    }
+                output.use { out ->
+                    java.io.FileInputStream(partial).use { input ->
+                        input.copyTo(out, 64 * 1024)
+                    }
+                    out.flush()
+                }
+                if (existing != null) {
+                    runCatching {
+                        contentResolver.delete(existing, null, null)
+                    }
+                }
+                val done = android.content.ContentValues().apply {
+                    put(
+                        android.provider.MediaStore.MediaColumns
+                            .DISPLAY_NAME, name
+                    )
+                    put(
+                        android.provider.MediaStore.MediaColumns
+                            .IS_PENDING, 0
+                    )
+                }
+                contentResolver.update(uri, done, null, null) > 0
+            } catch (e: Exception) {
+                runCatching { contentResolver.delete(uri, null, null) }
+                false
+            }
+        } else {
+            val dir = downloadDir()
+            val tmp = java.io.File(
+                dir, name + ".mi-remote-" +
+                    (System.currentTimeMillis() % 1_000_000) + ".tmp"
+            )
+            java.io.FileOutputStream(tmp).use { out ->
+                java.io.FileInputStream(partial).use { it.copyTo(out) }
+                out.flush()
+                runCatching { out.channel.force(false) }
+            }
+            val target = java.io.File(dir, name)
+            if (target.exists()) target.delete()
+            if (tmp.renameTo(target)) {
+                true
+            } else {
+                runCatching { tmp.delete() }
+                false
+            }
+        }
+    }.getOrDefault(false)
 
     private data class DownloadEntry(
         val name: String, val size: Long, val mime: String,
@@ -921,53 +1142,211 @@ class CompanionService private constructor(private val appContext: Context) {
             .sortedBy { it.name.lowercase() }
     }
 
-    /** TV -> phone: stream one stored file back to the remote app. */
-    private fun streamDownload(socket: Socket, rawName: String) {
+    /**
+     * TV -> phone: stream one stored file back to the remote app.
+     * With an offset (resumable client) only the remainder is sent
+     * and the total size + SHA-256 ride in headers so the phone can
+     * verify the assembled file before publishing it. Without an
+     * offset the legacy whole-file response is unchanged.
+     */
+    private fun streamDownload(
+        socket: Socket, rawName: String, offset: Long? = null
+    ) {
         val name = Protocol.sanitizeFileName(rawName)
         val entry = downloadEntries().firstOrNull { it.name == name }
         val out = socket.getOutputStream()
-        if (entry?.uri == null) {
-            val body = Protocol.errorJson(
-                "الملف غير موجود على الشاشة: $name"
-            ).toByteArray(Charsets.UTF_8)
+        fun fail(status: Int, message: String, extra: String = "") {
+            val body = Protocol.errorJson(message)
+                .toByteArray(Charsets.UTF_8)
             out.write(
-                ("HTTP/1.1 404 OK\r\nContent-Type: application/json; " +
-                    "charset=utf-8\r\nContent-Length: ${body.size}\r\n" +
-                    "Connection: close\r\n\r\n").toByteArray(Charsets.UTF_8)
+                ("HTTP/1.1 $status OK\r\n" +
+                    "Content-Type: application/json; charset=utf-8\r\n" +
+                    extra +
+                    "Content-Length: ${body.size}\r\n" +
+                    "Connection: close\r\n\r\n")
+                    .toByteArray(Charsets.UTF_8)
             )
             out.write(body); out.flush()
+        }
+        if (entry?.uri == null) {
+            fail(404, "الملف غير موجود على الشاشة: $name")
             return
         }
+        // For a resumable client, hash first so the headers carry
+        // the true total + fingerprint of what will be assembled.
+        var total = entry.size
+        var sha256: String? = null
+        if (offset != null) {
+            val counted = runCatching {
+                contentResolver.openInputStream(entry.uri)?.use { input ->
+                    val digest = java.security.MessageDigest
+                        .getInstance("SHA-256")
+                    var bytes = 0L
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        digest.update(buffer, 0, n)
+                        bytes += n
+                    }
+                    bytes to digest.digest()
+                        .joinToString("") { "%02x".format(it) }
+                }
+            }.getOrNull()
+            if (counted == null) {
+                fail(500, "تعذر قراءة الملف من الشاشة: $name")
+                return
+            }
+            total = counted.first
+            sha256 = counted.second
+            if (offset < 0 || offset > total) {
+                fail(
+                    416, "تغيّر الملف على الشاشة",
+                    "X-Total-Size: $total\r\n" +
+                        "X-File-Sha256: $sha256\r\n"
+                )
+                return
+            }
+        }
+        val from = offset ?: 0L
         val input = contentResolver.openInputStream(entry.uri)
         if (input == null) {
-            val body = Protocol.errorJson(
-                "تعذر قراءة الملف من الشاشة: $name"
-            ).toByteArray(Charsets.UTF_8)
-            out.write(
-                ("HTTP/1.1 500 OK\r\nContent-Type: application/json; " +
-                    "charset=utf-8\r\nContent-Length: ${body.size}\r\n" +
-                    "Connection: close\r\n\r\n").toByteArray(Charsets.UTF_8)
-            )
-            out.write(body); out.flush()
+            fail(500, "تعذر قراءة الملف من الشاشة: $name")
             return
         }
         val encoded = java.net.URLEncoder.encode(name, "UTF-8")
         out.write(
             ("HTTP/1.1 200 OK\r\nContent-Type: ${entry.mime}\r\n" +
                 "X-File-Name: $encoded\r\n" +
-                "Content-Length: ${entry.size}\r\n" +
+                "X-Offset: $from\r\n" +
+                "X-Total-Size: $total\r\n" +
+                (sha256?.let { "X-File-Sha256: $it\r\n" } ?: "") +
+                "Content-Length: ${total - from}\r\n" +
                 "Connection: close\r\n\r\n").toByteArray(Charsets.UTF_8)
         )
         input.use { stream ->
+            if (from > 0 && !TransferResume.skipFully(stream, from)) {
+                return
+            }
             val buffer = ByteArray(64 * 1024)
-            while (true) {
-                val n = stream.read(buffer)
+            var left = total - from
+            while (left > 0) {
+                val n = stream.read(
+                    buffer, 0, minOf(buffer.size.toLong(), left).toInt()
+                )
                 if (n < 0) break
                 out.write(buffer, 0, n)
+                left -= n
             }
         }
         out.flush()
         notifyFileSent(name)
+    }
+
+    // Wi-Fi lock held while legacy /frame posts are arriving;
+    // released by frame_stop or after inactivity, never leaked.
+    @Volatile private var frameWifiLock: WifiLockGuard.Handle? = null
+    @Volatile private var lastFrameAtMs = 0L
+
+    private fun holdFrameWifiLock() {
+        lastFrameAtMs = System.currentTimeMillis()
+        if (frameWifiLock == null) {
+            frameWifiLock = WifiLockGuard.acquire(appContext)
+            scheduleFrameWifiLockCheck()
+        }
+    }
+
+    private fun scheduleFrameWifiLockCheck() {
+        android.os.Handler(android.os.Looper.getMainLooper())
+            .postDelayed({
+                if (frameWifiLock == null) return@postDelayed
+                if (System.currentTimeMillis() - lastFrameAtMs >
+                    15_000
+                ) {
+                    releaseFrameWifiLock()
+                } else {
+                    scheduleFrameWifiLockCheck()
+                }
+            }, 16_000)
+    }
+
+    private fun releaseFrameWifiLock() {
+        runCatching { frameWifiLock?.release() }
+        frameWifiLock = null
+    }
+
+    /**
+     * Persistent phone -> TV frame stream: length-prefixed raw
+     * JPEG over one signed TLS connection (no per-frame handshake
+     * or base64). Ends when the phone closes the socket; the
+     * legacy /frame posts remain as fallback.
+     */
+    private fun receiveFrameStream(input: java.io.InputStream) {
+        WifiLockGuard.withLock(appContext) {
+            try {
+                while (true) {
+                    val frame = TransferResume.readFrame(input)
+                        ?: break
+                    FrameStore.jpeg = frame
+                    FrameStore.base64 = null
+                    FrameStore.version++
+                    val wasStopped = FrameStore.stopped
+                    FrameStore.stopped = false
+                    if (wasStopped) {
+                        runCatching {
+                            startActivity(
+                                Intent(
+                                    appContext,
+                                    FrameActivity::class.java
+                                ).addFlags(
+                                    Intent.FLAG_ACTIVITY_NEW_TASK
+                                )
+                            )
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                // Timeout / dropped connection ends the stream.
+            } finally {
+                FrameStore.stopped = true
+            }
+        }
+    }
+
+    /**
+     * Persistent TV -> phone mirror: push raw JPEG screenshots as
+     * fast as accessibility capture allows over one signed TLS
+     * connection. The phone closing the socket ends the stream;
+     * the per-frame "screenshot" command remains as fallback.
+     */
+    private fun streamMirror(socket: Socket) {
+        val service = TypingAccessibilityService.instance ?: return
+        WifiLockGuard.withLock(appContext) {
+            val out = socket.getOutputStream()
+            var failures = 0
+            while (true) {
+                val latch = java.util.concurrent.CountDownLatch(1)
+                var image: ByteArray? = null
+                service.screenshotJpegBytes {
+                    image = it
+                    latch.countDown()
+                }
+                latch.await(3, java.util.concurrent.TimeUnit.SECONDS)
+                val frame = image
+                if (frame == null) {
+                    if (++failures > 5) break
+                    Thread.sleep(300)
+                    continue
+                }
+                failures = 0
+                try {
+                    TransferResume.writeFrame(out, frame)
+                } catch (e: Exception) {
+                    break
+                }
+                Thread.sleep(80)
+            }
+        }
     }
 
     /** Phone microphone live on the TV speakers (PCM16 mono 16 kHz). */
@@ -1333,6 +1712,7 @@ class CompanionService private constructor(private val appContext: Context) {
                 }
                 "frame_stop" -> {
                     FrameStore.stopped = true
+                    releaseFrameWifiLock()
                     200 to Protocol.okJson()
                 }
                 "click_focused" -> {
@@ -1464,7 +1844,10 @@ class CompanionService private constructor(private val appContext: Context) {
                                 java.io.ByteArrayInputStream(data),
                                 data.size.toLong(), name,
                                 overwrite = command.percent == 1,
-                                mimeType = "application/octet-stream"
+                                mimeType = "application/octet-stream",
+                                offset = 0L,
+                                total = data.size.toLong(),
+                                sha256 = HmacAuth.sha256Hex(data)
                             )
                             result
                         }

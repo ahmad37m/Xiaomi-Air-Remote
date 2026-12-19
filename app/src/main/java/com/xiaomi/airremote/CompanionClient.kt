@@ -30,13 +30,11 @@ object CompanionClient {
     /** Monotonic sequence id: every command expects an ACK echoing it. */
     private val sequence = java.util.concurrent.atomic.AtomicLong(0)
     fun nextSeq(): Long = sequence.incrementAndGet()
-    fun seqOf(body: String): Long? =
-        Regex("\"seq\"\\s*:\\s*(\\d+)").find(body)
-            ?.groupValues?.get(1)?.toLongOrNull()
-    fun ackOf(response: String): Long? =
-        Regex("\"ack\"\\s*:\\s*(\\d+)").find(response)
-            ?.groupValues?.get(1)?.toLongOrNull()
-    fun idOf(body: String): String? = stringField(body, "id")
+    fun seqOf(body: String): Long? = longField(body, "seq")
+    fun ackOf(response: String): Long? = longField(response, "ack")
+    /** Command id as text: UUID string, or the signer's numeric id. */
+    fun idOf(body: String): String? =
+        stringField(body, "id") ?: longField(body, "id")?.toString()
     fun tsOf(body: String): Long? = longField(body, "ts")
 
     /**
@@ -45,18 +43,22 @@ object CompanionClient {
      * ts (the companion rejects commands outside a 5-minute window).
      */
     fun buildCommand(cmd: String, text: String? = null,
-                     percent: Int? = null, pkg: String? = null): String {
-        val parts = mutableListOf(
-            "\"cmd\":\"${escape(cmd)}\"",
-            "\"seq\":${nextSeq()}",
-            "\"id\":\"${java.util.UUID.randomUUID()}\"",
-            "\"ts\":${System.currentTimeMillis()}",
+                     percent: Int? = null, pkg: String? = null): String =
+        // Same fields, same order, same escaping as the historical
+        // hand-built body: byte-identical on the wire.
+        ProtocolJson.stringify(
+            ProtocolJson.obj(
+                "cmd" to ProtocolJson.str(cmd),
+                "seq" to ProtocolJson.num(nextSeq()),
+                "id" to ProtocolJson.str(
+                    java.util.UUID.randomUUID().toString()
+                ),
+                "ts" to ProtocolJson.num(System.currentTimeMillis()),
+                "text" to text?.let { ProtocolJson.str(it) },
+                "percent" to percent?.let { ProtocolJson.num(it) },
+                "package" to pkg?.let { ProtocolJson.str(it) },
+            )
         )
-        text?.let { parts += "\"text\":\"${escape(it)}\"" }
-        percent?.let { parts += "\"percent\":$it" }
-        pkg?.let { parts += "\"package\":\"${escape(it)}\"" }
-        return "{" + parts.joinToString(",") + "}"
-    }
 
     /**
      * BLE authentication: HMAC over the complete canonical body
@@ -64,37 +66,54 @@ object CompanionClient {
      * itself must never be put in the BLE payload.
      */
     fun bleSignature(token: String, body: String): String? {
-        if (idOf(body) == null || stringField(body, "cmd") == null ||
-            tsOf(body) == null
+        val obj = ProtocolJson.parseObject(body) ?: return null
+        if (obj.string("cmd") == null ||
+            (obj.string("id") == null && obj.long("id") == null) ||
+            obj.long("ts") == null
         ) return null
-        return HmacAuth.bleSignature(token, body.trim())
+        // Canonical body: every field except sig/token, exactly as
+        // the companion re-derives it before verifying.
+        val canonical = ProtocolJson.stringify(
+            obj.without("sig", "token")
+        )
+        return HmacAuth.bleSignature(token, canonical)
     }
 
-    fun escape(value: String): String = buildString {
-        for (c in value) when (c) {
-            '"' -> append("\\\"")
-            '\\' -> append("\\\\")
-            '\n' -> append("\\n")
-            '\r' -> append("\\r")
-            '\t' -> append("\\t")
-            else -> if (c.code < 0x20) append("\\u%04x".format(c.code)) else append(c)
-        }
-    }
+    fun escape(value: String): String = ProtocolJson.escape(value)
 
-    fun isOk(response: String): Boolean =
-        Regex("\"ok\"\\s*:\\s*true").containsMatchIn(response)
+    /** True only for a top-level `"ok":true` in a JSON object. */
+    fun isOk(response: String): Boolean = boolField(response, "ok")
 
     fun errorOf(response: String): String? =
-        Regex("\"error\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")
-            .find(response)?.groupValues?.get(1)
+        stringField(response, "error")
 
     fun parseVolume(response: String): AdbCommands.VolumeLevel? {
-        val index = Regex("\"index\"\\s*:\\s*(\\d+)").find(response)
-            ?.groupValues?.get(1)?.toIntOrNull() ?: return null
-        val max = Regex("\"max\"\\s*:\\s*(\\d+)").find(response)
-            ?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        val obj = ProtocolJson.parseObject(response) ?: return null
+        // The companion nests volume as {"volume":{index,max,...}};
+        // a flat index/max is still accepted for compatibility.
+        val volume = obj.obj("volume") ?: obj
+        val index = volume.int("index") ?: return null
+        val max = volume.int("max") ?: return null
         if (max <= 0) return null
         return AdbCommands.VolumeLevel(index, max)
+    }
+
+    /** One entry of the companion's file_list response. */
+    data class FileEntry(val name: String, val size: Long, val mime: String)
+
+    /** Files from a file_list response; empty if malformed/absent. */
+    fun parseFileList(response: String): List<FileEntry> {
+        val files = ProtocolJson.parseObject(response)?.arr("files")
+            ?: return emptyList()
+        return files.items.mapNotNull { item ->
+            val entry = item as? ProtocolJson.Obj ?: return@mapNotNull null
+            val name = entry.string("name") ?: return@mapNotNull null
+            FileEntry(
+                name = name,
+                size = entry.long("size") ?: 0L,
+                mime = entry.string("mime").orEmpty(),
+            )
+        }
     }
 
     /** Outcome of one companion pairing attempt. */
@@ -265,19 +284,75 @@ object CompanionClient {
 
     const val EXPECTED_COMPANION_VERSION = "1.0.9"
 
+    /**
+     * Top-level string field, fully unescaped. (The historical regex
+     * returned the raw escaped text; callers displaying or splitting
+     * the value now get the actual string the companion sent.)
+     */
     fun stringField(response: String, key: String): String? =
-        Regex("\"" + Regex.escape(key) + "\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")
-            .find(response)?.groupValues?.get(1)
+        ProtocolJson.stringField(response, key)
     fun longField(response: String, key: String): Long? =
-        Regex("\"" + Regex.escape(key) + "\"\\s*:\\s*(-?\\d+)")
-            .find(response)?.groupValues?.get(1)?.toLongOrNull()
+        ProtocolJson.longField(response, key)
     fun boolField(response: String, key: String): Boolean =
-        Regex("\"" + Regex.escape(key) + "\"\\s*:\\s*true")
-            .containsMatchIn(response)
+        ProtocolJson.boolField(response, key)
 
     /** Share Screen frame (base64 JPEG) to the companion viewer. */
     fun postFrame(host: String, token: String, base64Jpeg: String): String =
         post(host, "/frame", token, base64Jpeg, "text/plain")
+
+    /**
+     * Persistent phone -> TV frame stream: one signed TLS connection
+     * carrying length-prefixed raw JPEG frames (no per-frame TLS
+     * handshake, no base64 inflation). Signed like /mic (empty-body
+     * material); the caller writes frames with [writeMirrorFrame]
+     * and closes the socket to end. [postFrame] stays as fallback
+     * for an older companion. Blocking; call from IO.
+     */
+    fun openFrameStream(host: String, token: String): Socket =
+        openSignedStream(host, token, "/frame-stream")
+
+    /**
+     * Persistent TV -> phone mirror stream: the companion pushes
+     * length-prefixed raw JPEG screenshots as fast as it captures
+     * them. Read with [readMirrorFrame]; close to stop. The old
+     * per-frame "screenshot" command stays as fallback.
+     */
+    fun openMirrorStream(host: String, token: String): Socket =
+        openSignedStream(host, token, "/mirror-stream")
+
+    private fun openSignedStream(
+        host: String, token: String, path: String
+    ): Socket {
+        val nonce = HmacAuth.newNonce()
+        val sig = HmacAuth.requestSignature(
+            token, nonce, path, HmacAuth.EMPTY_BODY_HASH
+        )
+        val socket = SecureChannel.connect(host, PORT, 5000, pairing = false)
+        try {
+            socket.soTimeout = 30_000
+            socket.tcpNoDelay = true
+            val head = "POST $path HTTP/1.1\r\n" +
+                "Host: $host:$PORT\r\n" +
+                "X-Nonce: $nonce\r\n" +
+                "X-Sig: $sig\r\n" +
+                "Content-Type: application/octet-stream\r\n" +
+                "Connection: close\r\n\r\n"
+            socket.getOutputStream().apply {
+                write(head.toByteArray(Charsets.UTF_8)); flush()
+            }
+            return socket
+        } catch (error: Exception) {
+            runCatching { socket.close() }
+            throw error
+        }
+    }
+
+    fun writeMirrorFrame(output: java.io.OutputStream, jpeg: ByteArray) =
+        TransferLogic.writeFrame(output, jpeg)
+
+    /** Next mirror JPEG, or null when the stream ended/broke. */
+    fun readMirrorFrame(input: java.io.InputStream): ByteArray? =
+        TransferLogic.readFrame(input)
 
     /**
      * Open the signed TLS microphone stream (PCM16 mono 16 kHz):
@@ -324,7 +399,187 @@ object CompanionClient {
      * covers the file name. Reports progress bytes; throws on
      * transport failure. Blocking; call from IO.
      */
+    /**
+     * Resumable upload: hash the file first, ask the companion how
+     * many bytes of this exact file (name+size+SHA-256) it already
+     * holds in its private partial, then stream only the remainder.
+     * A dropped connection retries from the new offset instead of
+     * zero. The companion publishes the file only after the full
+     * size and SHA-256 verify, so an existing TV file is never
+     * corrupted by an interrupted overwrite. Resume parameters are
+     * bound into the existing HMAC signature (v2 material); an
+     * older companion that does not know /upload-status gets the
+     * legacy whole-file upload unchanged. Blocking; call from IO.
+     */
     fun uploadFile(
+        host: String, token: String, name: String, mimeType: String,
+        size: Long, overwrite: Boolean,
+        openStream: () -> java.io.InputStream,
+        onProgress: (Long) -> Unit
+    ): String {
+        if (size <= 0) {
+            return legacyUploadFile(
+                host, token, name, mimeType, size, overwrite,
+                openStream, onProgress
+            )
+        }
+        val sha256 = openStream().use { TransferLogic.sha256Hex(it) }
+        var lastError: Exception? = null
+        var delayMs = 600L
+        repeat(4) { attempt ->
+            try {
+                val status = uploadStatus(host, token, name, size, sha256)
+                    ?: return legacyUploadFile(
+                        host, token, name, mimeType, size, overwrite,
+                        openStream, onProgress
+                    )
+                if (!isOk(status)) return status
+                val offset = TransferLogic.resumeOffset(
+                    longField(status, "offset") ?: 0L, size
+                )
+                onProgress(offset)
+                val response = uploadChunk(
+                    host, token, name, mimeType, size, sha256,
+                    offset, overwrite, openStream, onProgress
+                )
+                if (isOk(response)) {
+                    val echoedSha = stringField(response, "sha256")
+                    val echoedBytes = longField(response, "bytes")
+                    if ((echoedSha == null || echoedSha == sha256) &&
+                        (echoedBytes == null || echoedBytes == size)
+                    ) return response
+                    lastError = IllegalStateException(
+                        "لم تتطابق بصمة الملف على الشاشة"
+                    )
+                } else {
+                    // Definitive refusal (exists / too large / no
+                    // space) is final; an incomplete/hash answer
+                    // means the partial was kept or reset, so a
+                    // resume retry can still finish the file.
+                    val error = errorOf(response).orEmpty()
+                    val retryable = error.contains("انقطع") ||
+                        error.contains("بصمة") || error.contains("اكتمال")
+                    if (!retryable) return response
+                    lastError = IllegalStateException(error)
+                }
+            } catch (error: Exception) {
+                lastError = error
+            }
+            if (attempt < 3) {
+                Thread.sleep(delayMs)
+                delayMs *= 2
+            }
+        }
+        throw lastError
+            ?: IllegalStateException("تعذر نقل الملف إلى الشاشة")
+    }
+
+    /**
+     * Bytes of this exact file already on the TV, or null when the
+     * companion predates resumable upload (unknown path / legacy
+     * signature only) and the caller must fall back.
+     */
+    private fun uploadStatus(
+        host: String, token: String, name: String,
+        size: Long, sha256: String
+    ): String? {
+        val nonce = HmacAuth.newNonce()
+        val sig = HmacAuth.requestSignature(
+            token, nonce, "/upload-status",
+            TransferLogic.uploadStatusMaterial(name, size, sha256)
+        )
+        val response = SecureChannel.connect(host, PORT, 5000, pairing = false)
+            .use { socket ->
+                socket.soTimeout = 15_000
+                val head = "POST /upload-status HTTP/1.1\r\n" +
+                    "Host: $host:$PORT\r\n" +
+                    "X-Nonce: $nonce\r\n" +
+                    "X-Sig: $sig\r\n" +
+                    "X-File-Name: " +
+                    java.net.URLEncoder.encode(name, "UTF-8") + "\r\n" +
+                    "X-File-Size: $size\r\n" +
+                    "X-File-Sha256: $sha256\r\n" +
+                    "Content-Length: 0\r\n" +
+                    "Connection: close\r\n\r\n"
+                socket.getOutputStream().apply {
+                    write(head.toByteArray(Charsets.UTF_8)); flush()
+                }
+                socket.getInputStream().readBytes()
+                    .toString(Charsets.UTF_8)
+            }
+        val body = response.substringAfter("\r\n\r\n", response)
+        val error = errorOf(body).orEmpty()
+        // Old companion: 404 unknown path, or 401 because it only
+        // knows the legacy bare-name signature material.
+        if (!isOk(body) && (error.contains("غير معروف") ||
+                error.contains("توقيع"))
+        ) return null
+        return body
+    }
+
+    /** Stream only the remainder [offset]..[size] of the file. */
+    private fun uploadChunk(
+        host: String, token: String, name: String, mimeType: String,
+        size: Long, sha256: String, offset: Long, overwrite: Boolean,
+        openStream: () -> java.io.InputStream,
+        onProgress: (Long) -> Unit
+    ): String {
+        SecureChannel.connect(host, PORT, 5000, pairing = false)
+            .use { socket ->
+                socket.soTimeout = 120_000
+                val nonce = HmacAuth.newNonce()
+                val sig = HmacAuth.requestSignature(
+                    token, nonce, "/upload",
+                    TransferLogic.uploadMaterial(name, offset, size, sha256)
+                )
+                val head = "POST /upload HTTP/1.1\r\n" +
+                    "Host: $host:$PORT\r\n" +
+                    "X-Nonce: $nonce\r\n" +
+                    "X-Sig: $sig\r\n" +
+                    "X-File-Name: " +
+                    java.net.URLEncoder.encode(name, "UTF-8") + "\r\n" +
+                    "X-Overwrite: ${if (overwrite) 1 else 0}\r\n" +
+                    "X-Offset: $offset\r\n" +
+                    "X-File-Size: $size\r\n" +
+                    "X-File-Sha256: $sha256\r\n" +
+                    "Content-Type: $mimeType\r\n" +
+                    "Content-Length: ${size - offset}\r\n" +
+                    "Connection: close\r\n\r\n"
+                val out = socket.getOutputStream()
+                out.write(head.toByteArray(Charsets.UTF_8))
+                var sent = offset
+                openStream().use { input ->
+                    if (!TransferLogic.skipFully(input, offset)) {
+                        throw IllegalStateException(
+                            "تغيّر الملف على الجوال أثناء النقل"
+                        )
+                    }
+                    val buffer = ByteArray(64 * 1024)
+                    while (sent < size) {
+                        val want = minOf(
+                            buffer.size.toLong(), size - sent
+                        ).toInt()
+                        val n = input.read(buffer, 0, want)
+                        if (n < 0) break
+                        out.write(buffer, 0, n)
+                        sent += n
+                        onProgress(sent)
+                    }
+                }
+                out.flush()
+                if (sent != size) {
+                    throw IllegalStateException(
+                        "تغيّر حجم الملف على الجوال أثناء النقل"
+                    )
+                }
+                val response = socket.getInputStream().readBytes()
+                    .toString(Charsets.UTF_8)
+                return response.substringAfter("\r\n\r\n", response)
+            }
+    }
+
+    /** Legacy whole-file upload (older companion fallback). */
+    private fun legacyUploadFile(
         host: String, token: String, name: String, mimeType: String,
         size: Long, overwrite: Boolean,
         openStream: () -> java.io.InputStream,
@@ -400,6 +655,254 @@ object CompanionClient {
                     .toString(Charsets.UTF_8)
                 return response.substringAfter("\r\n\r\n", response)
             }
+    }
+
+    /**
+     * Resumable TV -> phone download into a private [partial] file
+     * the caller keeps between attempts (and app restarts). Each
+     * attempt declares the bytes already held; the companion streams
+     * only the remainder and reports the total size + SHA-256, and
+     * success requires both to match the assembled partial. The
+     * caller publishes the partial only on success, so an existing
+     * phone file is never touched by an interrupted download. An
+     * older companion (legacy signature only) is served by the
+     * legacy whole-file path into the same partial. Returns null on
+     * success, or an Arabic error; on failure the partial is kept
+     * for the next attempt unless its bytes proved corrupt.
+     * Blocking; call from IO.
+     */
+    fun downloadFileResumable(
+        host: String, token: String, name: String,
+        expectedSize: Long, partial: java.io.File,
+        onProgress: (Long) -> Unit
+    ): String? {
+        partial.parentFile?.mkdirs()
+        var expected = expectedSize
+        var lastError: String? = null
+        var delayMs = 600L
+        repeat(4) { attempt ->
+            try {
+                val held = if (partial.isFile) partial.length() else 0L
+                val offset = if (expected > 0) {
+                    TransferLogic.resumeOffset(held, expected)
+                } else held
+                if (offset == 0L && held > 0) {
+                    // Partial no longer fits the declared file.
+                    java.io.FileOutputStream(partial).close()
+                }
+                onProgress(offset)
+                when (val result = downloadChunk(
+                    host, token, name, offset, partial, onProgress
+                )) {
+                    is DownloadChunk.Done -> {
+                        if (expected > 0 && result.total != expected &&
+                            offset > 0
+                        ) {
+                            // The TV file changed under our partial:
+                            // restart cleanly against its real size.
+                            expected = result.total
+                            java.io.FileOutputStream(partial).close()
+                            lastError = "تغيّر الملف على الشاشة"
+                        } else if (verifyPartial(
+                                partial, result.total, result.sha256
+                            )
+                        ) {
+                            return null
+                        } else {
+                            // Assembled bytes are corrupt: never
+                            // resume onto them again.
+                            runCatching { partial.delete() }
+                            expected = result.total
+                            lastError = "لم تتطابق بصمة الملف المستلم"
+                        }
+                    }
+                    is DownloadChunk.Reset -> {
+                        expected = result.total
+                        java.io.FileOutputStream(partial).close()
+                        lastError = result.message
+                    }
+                    is DownloadChunk.Legacy -> {
+                        // Older companion: whole file, size-checked
+                        // by the legacy path itself.
+                        java.io.FileOutputStream(partial).close()
+                        val error = downloadFile(
+                            host, token, name,
+                            openOutput = {
+                                java.io.FileOutputStream(partial)
+                            },
+                            onProgress = onProgress
+                        )
+                        if (error == null &&
+                            (expected <= 0 || partial.length() == expected)
+                        ) return null
+                        lastError = error
+                            ?: "لم يكتمل حجم الملف المستلم"
+                    }
+                    is DownloadChunk.Fatal -> return result.message
+                    is DownloadChunk.Retry -> lastError = result.message
+                }
+            } catch (error: Exception) {
+                // Transport drop: the partial keeps every byte that
+                // arrived; the next attempt resumes from its length.
+                lastError = "انقطع النقل؛ سيُستأنف من حيث توقف"
+            }
+            if (attempt < 3) {
+                Thread.sleep(delayMs)
+                delayMs *= 2
+            }
+        }
+        return (lastError ?: "تعذر استقبال الملف من الشاشة") +
+            " — أعد المحاولة وسيُستأنف النقل من حيث توقف"
+    }
+
+    private sealed interface DownloadChunk {
+        data class Done(val total: Long, val sha256: String?) :
+            DownloadChunk
+        data class Reset(val total: Long, val message: String) :
+            DownloadChunk
+        data class Retry(val message: String) : DownloadChunk
+        data class Fatal(val message: String) : DownloadChunk
+        data object Legacy : DownloadChunk
+    }
+
+    private fun verifyPartial(
+        partial: java.io.File, total: Long, sha256: String?
+    ): Boolean {
+        if (total == 0L) {
+            return (!partial.isFile || partial.length() == 0L) &&
+                (sha256 == null || sha256 == TransferLogic.sha256Hex(
+                    ByteArray(0)
+                ))
+        }
+        if (!partial.isFile || partial.length() != total) return false
+        if (sha256 == null) return true
+        val actual = java.io.FileInputStream(partial).use {
+            TransferLogic.sha256Hex(it)
+        }
+        return TransferLogic.isComplete(total, total, actual, sha256)
+    }
+
+    /** One resume attempt: append the remainder to [partial]. */
+    private fun downloadChunk(
+        host: String, token: String, name: String, offset: Long,
+        partial: java.io.File, onProgress: (Long) -> Unit
+    ): DownloadChunk {
+        SecureChannel.connect(host, PORT, 5000, pairing = false)
+            .use { socket ->
+                socket.soTimeout = 120_000
+                val nonce = HmacAuth.newNonce()
+                val sig = HmacAuth.requestSignature(
+                    token, nonce, "/download",
+                    TransferLogic.downloadMaterial(name, offset)
+                )
+                val head = "POST /download HTTP/1.1\r\n" +
+                    "Host: $host:$PORT\r\n" +
+                    "X-Nonce: $nonce\r\n" +
+                    "X-Sig: $sig\r\n" +
+                    "X-File-Name: " +
+                    java.net.URLEncoder.encode(name, "UTF-8") + "\r\n" +
+                    "X-Offset: $offset\r\n" +
+                    "Content-Length: 0\r\n" +
+                    "Connection: close\r\n\r\n"
+                socket.getOutputStream().apply {
+                    write(head.toByteArray(Charsets.UTF_8)); flush()
+                }
+                val input = java.io.BufferedInputStream(
+                    socket.getInputStream()
+                )
+                val (status, headers) = readHttpHead(input)
+                    ?: return DownloadChunk.Retry(
+                        "انقطع الاتصال بالشاشة"
+                    )
+                val total = headers["x-total-size"]?.toLongOrNull()
+                val sha256 = headers["x-file-sha256"]
+                    ?.takeIf { TransferLogic.isSha256Hex(it) }
+                if (status == 416 && total != null) {
+                    return DownloadChunk.Reset(
+                        total, "تغيّر الملف على الشاشة"
+                    )
+                }
+                if (status != 200) {
+                    val body = input.readBytes()
+                        .toString(Charsets.UTF_8)
+                    val error = errorOf(body).orEmpty()
+                    // Older companion knows only the legacy
+                    // bare-name signature material.
+                    if (error.contains("توقيع")) {
+                        return DownloadChunk.Legacy
+                    }
+                    return DownloadChunk.Fatal(
+                        error.ifEmpty { "رفضت الشاشة إرسال الملف" }
+                    )
+                }
+                val length = headers["content-length"]
+                    ?.toLongOrNull() ?: -1L
+                val echoedOffset = headers["x-offset"]?.toLongOrNull()
+                if (total == null || echoedOffset == null) {
+                    return DownloadChunk.Legacy
+                }
+                if (echoedOffset != offset ||
+                    length != total - offset
+                ) {
+                    return DownloadChunk.Reset(
+                        total, "رد غير متسق من الشاشة"
+                    )
+                }
+                var received = offset
+                java.io.FileOutputStream(partial, offset > 0).use { out ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (received < total) {
+                        val want = minOf(
+                            buffer.size.toLong(), total - received
+                        ).toInt()
+                        val n = input.read(buffer, 0, want)
+                        if (n < 0) break
+                        out.write(buffer, 0, n)
+                        received += n
+                        onProgress(received)
+                    }
+                    out.flush()
+                    runCatching { out.channel.force(false) }
+                }
+                if (received != total) {
+                    return DownloadChunk.Retry(
+                        "انقطع النقل قبل اكتمال الملف"
+                    )
+                }
+                return DownloadChunk.Done(total, sha256)
+            }
+    }
+
+    /** Status + headers of one HTTP response head, or null. */
+    private fun readHttpHead(
+        input: java.io.InputStream
+    ): Pair<Int, Map<String, String>>? {
+        val headerBytes = java.io.ByteArrayOutputStream()
+        var matched = 0
+        while (matched < 4) {
+            val b = input.read()
+            if (b < 0) return null
+            headerBytes.write(b)
+            matched = when {
+                matched == 0 && b == '\r'.code -> 1
+                matched == 1 && b == '\n'.code -> 2
+                matched == 2 && b == '\r'.code -> 3
+                matched == 3 && b == '\n'.code -> 4
+                b == '\r'.code -> 1
+                else -> 0
+            }
+            if (headerBytes.size() > 16_384) return null
+        }
+        val lines = headerBytes.toString("UTF-8").split("\r\n")
+        val status = lines.firstOrNull()?.split(' ')
+            ?.getOrNull(1)?.toIntOrNull() ?: return null
+        val headers = lines.drop(1).mapNotNull { line ->
+            val i = line.indexOf(':')
+            if (i <= 0) null
+            else line.substring(0, i).trim().lowercase() to
+                line.substring(i + 1).trim()
+        }.toMap()
+        return status to headers
     }
 
     /**
@@ -489,5 +992,5 @@ object CompanionClient {
 
     /** Companion state from a ping/status response, for the link bar. */
     fun accessibilityOf(response: String): Boolean =
-        Regex("\"accessibility\"\\s*:\\s*true").containsMatchIn(response)
+        boolField(response, "accessibility")
 }

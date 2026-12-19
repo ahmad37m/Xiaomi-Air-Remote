@@ -173,13 +173,13 @@ class MainActivity : Activity() {
         ViewConfiguration.get(this).scaledTouchSlop
     }
 
-    private val backgroundColor = Color.rgb(12, 12, 14)
-    private val cardColor = Color.rgb(30, 30, 34)
-    private val buttonColor = Color.rgb(42, 42, 48)
-    private val accentColor = Color.rgb(212, 175, 55)
-    private val whiteColor = Color.rgb(245, 240, 230)
-    private val mutedColor = Color.rgb(178, 166, 142)
-    private val greenColor = Color.rgb(88, 201, 120)
+    private val backgroundColor = RemoteTheme.background
+    private val cardColor = RemoteTheme.card
+    private val buttonColor = RemoteTheme.button
+    private val accentColor = RemoteTheme.accent
+    private val whiteColor = RemoteTheme.white
+    private val mutedColor = RemoteTheme.muted
+    private val greenColor = RemoteTheme.green
 
     /** Mini-widget appearance only; the app itself stays charcoal. */
     private var widgetPitchBlack = false
@@ -204,19 +204,11 @@ class MainActivity : Activity() {
      * can always tell whether Bluetooth actually connected.
      */
     /** The one connection status, identical in header and settings. */
-    private fun connectionStatusText(): String {
-        // Bluetooth is the primary remote path; Wi-Fi assists with
-        // the advanced features and the companion. Both stay
-        // connected together, each reconnecting on its own.
-        val wifi = companionConnected || atvRemote.isPaired
-        val bluetooth = hidConnected()
-        return when {
-            bluetooth && wifi -> "البلوتوث متصل • الوايفاي متصل"
-            bluetooth -> "البلوتوث متصل • الوايفاي غير متصل"
-            wifi -> "الوايفاي متصل • البلوتوث غير متصل"
-            else -> "البلوتوث والوايفاي غير متصلين"
-        }
-    }
+    private fun connectionStatusText(): String =
+        ConnectionStatus.text(
+            bluetooth = hidConnected(),
+            wifi = companionConnected || atvRemote.isPaired
+        )
 
     private fun renderConnectionState() {
         if (!::status.isInitialized || !::connectButton.isInitialized) return
@@ -692,181 +684,6 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun dp(value: Int): Int =
-        (value * resources.displayMetrics.density).toInt()
-
-    private fun shape(
-        color: Int,
-        radius: Int = 18,
-        stroke: Int = 0
-    ): GradientDrawable {
-        return GradientDrawable().apply {
-            setColor(color)
-            cornerRadius = dp(radius).toFloat()
-            if (stroke != 0) setStroke(dp(1), stroke)
-        }
-    }
-
-    /**
-     * Button background with the icon drawable centered exactly in the
-     * button. A compound drawable on an empty TextView sticks to the
-     * start edge in RTL instead of centering, which is what the user saw.
-     */
-    private fun centeredIconBackground(
-        color: Int, stroke: Int, icon: BitmapDrawable,
-        radius: Int = 16, iconSize: Int = 26
-    ): android.graphics.drawable.LayerDrawable {
-        icon.gravity = Gravity.CENTER
-        return android.graphics.drawable.LayerDrawable(
-            arrayOf(shape(color, radius, stroke), icon)
-        ).apply {
-            setLayerGravity(1, Gravity.CENTER)
-            setLayerSize(1, dp(iconSize), dp(iconSize))
-        }
-    }
-
-    private fun makeText(
-        value: String,
-        size: Float,
-        color: Int = whiteColor,
-        bold: Boolean = false
-    ): TextView {
-        return TextView(this).apply {
-            text = value
-            textSize = size
-            setTextColor(color)
-            gravity = Gravity.CENTER
-            textAlignment = View.TEXT_ALIGNMENT_CENTER
-            includeFontPadding = false
-            setLineSpacing(0f, 1.05f)
-            setPadding(0, 0, 0, 0)
-            if (bold) setTypeface(null, Typeface.BOLD)
-        }
-    }
-
-    private fun makeButton(
-        value: String,
-        onClick: () -> Unit
-    ): TextView {
-        return makeText(value, 14f, whiteColor, true).apply {
-            background = shape(buttonColor, 18, goldStroke())
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { onClick() }
-        }
-    }
-
-    private fun horizontalRow(): LinearLayout {
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-    }
-
-    private fun weightedButton(
-        parent: LinearLayout,
-        value: String,
-        weight: Float = 1f,
-        onClick: () -> Unit
-    ): TextView {
-        val button = makeButton(value, onClick)
-        parent.addView(
-            button,
-            LinearLayout.LayoutParams(0, -1, weight).apply {
-                setMargins(dp(3), dp(3), dp(3), dp(3))
-            }
-        )
-        return button
-    }
-
-    private fun goldStroke(): Int = Color.rgb(133, 106, 44)
-
-    /** Every dialog uses the charcoal/gold identity, no exceptions. */
-    private fun themedBuilder(): AlertDialog.Builder =
-        AlertDialog.Builder(
-            android.view.ContextThemeWrapper(this, R.style.MiRemoteDialog)
-        )
-
-    /** Gold slider, never the system cyan. */
-    private fun SeekBar.tintGold(): SeekBar = apply {
-        val gold = android.content.res.ColorStateList.valueOf(accentColor)
-        progressTintList = gold
-        thumbTintList = gold
-        progressBackgroundTintList =
-            android.content.res.ColorStateList.valueOf(Color.rgb(70, 62, 44))
-    }
-
-    /** Charcoal/gold text field, never light gray or cyan. */
-    private fun EditText.styleGold(): EditText = apply {
-        setTextColor(whiteColor)
-        setHintTextColor(mutedColor)
-        backgroundTintList =
-            android.content.res.ColorStateList.valueOf(accentColor)
-        includeFontPadding = true
-    }
-
-    /**
-     * Scroll strip drawn as gold lines only -- no text, no arrows --
-     * exactly as the approved example: stacked horizontal lines in
-     * the vertical strip, side-by-side vertical lines in the
-     * horizontal strip. Drawn on Canvas (thick, centered) instead of
-     * text glyphs, which rendered tiny and faint at 11sp.
-     */
-    /** Invisibly widen a slim strip's touch area on every side. */
-    private fun expandTouchArea(view: View, extraPx: Int) {
-        view.post {
-            val parent = view.parent as? View ?: return@post
-            val rect = android.graphics.Rect()
-            view.getHitRect(rect)
-            rect.inset(-extraPx, -extraPx)
-            parent.touchDelegate =
-                android.view.TouchDelegate(rect, view)
-        }
-    }
-
-    private fun makeScrollLinesView(vertical: Boolean): View {
-        return object : View(this) {
-            private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = accentColor
-                strokeWidth = dp(3).toFloat()
-                strokeCap = Paint.Cap.ROUND
-            }
-
-            override fun onDraw(canvas: Canvas) {
-                super.onDraw(canvas)
-                if (vertical) {
-                    val count = 10
-                    val spacing = dp(20).toFloat()
-                    val halfLength = dp(8).toFloat()
-                    val centerX = width / 2f
-                    val firstY = height / 2f - spacing * (count - 1) / 2f
-                    for (i in 0 until count) {
-                        val y = firstY + i * spacing
-                        canvas.drawLine(
-                            centerX - halfLength, y,
-                            centerX + halfLength, y, linePaint
-                        )
-                    }
-                } else {
-                    val count = 17
-                    val spacing = dp(16).toFloat()
-                    val halfLength = dp(7).toFloat()
-                    val centerY = height / 2f
-                    val firstX = width / 2f - spacing * (count - 1) / 2f
-                    for (i in 0 until count) {
-                        val x = firstX + i * spacing
-                        canvas.drawLine(
-                            x, centerY - halfLength,
-                            x, centerY + halfLength, linePaint
-                        )
-                    }
-                }
-            }
-        }.apply {
-            background = shape(Color.rgb(28, 27, 24), 24, goldStroke())
-            contentDescription = if (vertical) "تمرير عمودي" else "تمرير أفقي"
-        }
-    }
 
     private fun buildInterface() {
         val root = LinearLayout(this).apply {
@@ -1010,6 +827,7 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(-1, dp(22))
         )
         connectButton = makeButton("اتصال") { handleConnectionButton() }.apply {
+            contentDescription = "الاتصال بالبلوتوث أو الوايفاي"
             textSize = 13.5f
             maxLines = 1
             setPadding(dp(2), 0, dp(2), 0)
@@ -1062,8 +880,11 @@ class MainActivity : Activity() {
             setPadding(dp(4), dp(4), dp(4), dp(4))
         }
         modeTouchButton = makeButton("اللمس") { setControlMode(ControlMode.TOUCH) }
+            .apply { contentDescription = "وضع اللمس" }
         modeNavButton = makeButton("التنقّل") { setControlMode(ControlMode.NAV) }
+            .apply { contentDescription = "وضع التنقّل" }
         modeAirButton = makeButton("الهوائي") { setControlMode(ControlMode.AIR) }
+            .apply { contentDescription = "وضع الهوائي" }
         for (button in listOf(modeTouchButton, modeNavButton, modeAirButton)) {
             button.textSize = 13f
             button.gravity = Gravity.CENTER
@@ -1091,7 +912,8 @@ class MainActivity : Activity() {
         }
         val touchTopRow = horizontalRow()
         touchPad = makeText("", 15f, mutedColor, true).apply {
-            background = TouchPadBackground()
+            contentDescription = "لوحة اللمس للتحكم بالمؤشر"
+            background = TouchPadBackground(this@MainActivity)
             setPadding(dp(16), dp(16), dp(16), dp(16))
             setLineSpacing(0f, 1.25f)
             setOnTouchListener { view, event -> handleTouchPad(view, event) }
@@ -1127,6 +949,7 @@ class MainActivity : Activity() {
         val calibrateButton = makeButton("◎ معايرة") {
             calibrateAndCenterCursor()
         }.apply {
+            contentDescription = "معايرة المؤشر"
             background = shape(Color.rgb(42, 42, 48), 20, goldStroke())
             setTextColor(accentColor)
         }
@@ -1148,6 +971,13 @@ class MainActivity : Activity() {
         }
         fun dialButton(symbol: String, action: () -> Unit): TextView {
             return makeText(symbol, 25f, whiteColor, true).apply {
+                contentDescription = when (symbol) {
+                    "▲" -> "أعلى"
+                    "▼" -> "أسفل"
+                    "◀" -> "يسار"
+                    "▶" -> "يمين"
+                    else -> symbol
+                }
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
                     setColor(Color.rgb(44, 43, 40))
@@ -1172,6 +1002,7 @@ class MainActivity : Activity() {
             bottomMargin = dp(12)
         })
         dial.addView(makeText("OK", 16f, Color.rgb(24, 20, 10), true).apply {
+            contentDescription = "موافق"
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(accentColor)
@@ -1238,6 +1069,12 @@ class MainActivity : Activity() {
         val mediaRow = horizontalRow()
         fun mediaButton(symbol: String, usage: Int): TextView {
             return makeButton(symbol) { sendConsumer(usage) }.apply {
+                contentDescription = when (usage) {
+                    0x00B6 -> "السابق"
+                    0x00CD -> "تشغيل أو إيقاف مؤقت"
+                    0x00B5 -> "التالي"
+                    else -> symbol
+                }
                 textSize = 16f
                 background = null
                 setTextColor(accentColor)
@@ -1355,16 +1192,26 @@ class MainActivity : Activity() {
         val bottomItems = linkedMapOf<String, TextView>()
         val homeHolder = LinearLayout(this)
         val homeItem = holdConsumerButton(homeHolder, "الرئيسية", 0x0223)
+            .apply { contentDescription = "الرئيسية" }
         bottomItems["home"] = homeItem
         bottomItems["back"] = makeButton("رجوع") {
             sendConsumer(0x0224)
-        }.apply { textSize = 11f }
+        }.apply {
+            textSize = 11f
+            contentDescription = "رجوع"
+        }
         bottomItems["apps"] = makeButton("APPS") {
             openTvAppsDrawer()
-        }.apply { textSize = 11f }
+        }.apply {
+            textSize = 11f
+            contentDescription = "تطبيقات الشاشة"
+        }
         bottomItems["keyboard"] = makeButton("كتابة") {
             showKeyboardDialog()
-        }.apply { textSize = 11f }
+        }.apply {
+            textSize = 11f
+            contentDescription = "لوحة الكتابة"
+        }
         val bottomPrefs = getSharedPreferences(
             "xiaomi_air_remote", Context.MODE_PRIVATE
         )
@@ -1965,144 +1812,6 @@ class MainActivity : Activity() {
         return section
     }
 
-    private fun shortcutIconFile(packageName: String): File {
-        val directory = File(filesDir, "tv_app_icons").apply { mkdirs() }
-        val safeName = packageName.replace(Regex("[^A-Za-z0-9_.]"), "_")
-        return File(directory, "$safeName.png")
-    }
-
-    private fun drawableToBitmap(drawable: Drawable): Bitmap {
-        if (drawable is BitmapDrawable && drawable.bitmap != null) return drawable.bitmap
-        val width = drawable.intrinsicWidth.coerceAtLeast(dp(48))
-        val height = drawable.intrinsicHeight.coerceAtLeast(dp(48))
-        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        drawable.setBounds(0, 0, canvas.width, canvas.height)
-        drawable.draw(canvas)
-        return bitmap
-    }
-
-    private fun appIconView(packageName: String, size: Int): ImageView {
-        return ImageView(this).apply {
-            val iconFile = shortcutIconFile(packageName)
-            // A corrupt or oversized cached icon must never crash
-            // the favorites row: fall back to the branded tile.
-            val bitmap = runCatching {
-                if (iconFile.exists() && iconFile.length() in 1..2_000_000) {
-                    BitmapFactory.decodeFile(iconFile.absolutePath)
-                } else {
-                    null
-                }
-            }.getOrNull()
-            if (bitmap != null) setImageBitmap(bitmap)
-            else setImageBitmap(fallbackIconBitmap(packageName))
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            layoutParams = LinearLayout.LayoutParams(dp(size), dp(size))
-        }
-    }
-
-    // Distinctive branded tile used until the real TV icon is fetched
-    // over ADB/companion and cached: each known app keeps its own
-    // colour and initial instead of the generic Android icon.
-    private fun fallbackIconBitmap(packageName: String): Bitmap {
-        val label = shortcutLabel(packageName)
-        val side = dp(116)
-        val bitmap = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        fun tile(colors: IntArray) {
-            GradientDrawable(
-                GradientDrawable.Orientation.TL_BR, colors
-            ).apply {
-                cornerRadius = dp(24).toFloat()
-                setStroke(dp(1), goldStroke())
-                setBounds(0, 0, side, side)
-            }.draw(canvas)
-        }
-        fun textPaint(color: Int, size: Float) =
-            android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                this.color = color
-                textSize = size
-                typeface = Typeface.DEFAULT_BOLD
-                textAlign = android.graphics.Paint.Align.CENTER
-            }
-        fun centeredText(text: String, y: Float, paint: android.graphics.Paint) {
-            canvas.drawText(
-                text, side / 2f,
-                y - (paint.descent() + paint.ascent()) / 2f, paint
-            )
-        }
-        when {
-            packageName.contains("netflix", true) -> {
-                tile(intArrayOf(Color.rgb(28, 28, 28), Color.BLACK))
-                centeredText(
-                    "N", side * 0.52f,
-                    textPaint(Color.rgb(229, 9, 20), side * 0.72f)
-                )
-            }
-            packageName.contains("youtube", true) -> {
-                tile(intArrayOf(Color.WHITE, Color.rgb(235, 235, 235)))
-                val paint = android.graphics.Paint(
-                    android.graphics.Paint.ANTI_ALIAS_FLAG
-                ).apply { color = Color.rgb(255, 0, 0) }
-                canvas.drawRoundRect(
-                    android.graphics.RectF(
-                        side * 0.16f, side * 0.27f,
-                        side * 0.84f, side * 0.73f
-                    ), dp(14).toFloat(), dp(14).toFloat(), paint
-                )
-                paint.color = Color.WHITE
-                val triangle = android.graphics.Path().apply {
-                    moveTo(side * 0.43f, side * 0.39f)
-                    lineTo(side * 0.43f, side * 0.61f)
-                    lineTo(side * 0.63f, side * 0.50f)
-                    close()
-                }
-                canvas.drawPath(triangle, paint)
-            }
-            packageName.contains("shahid", true) -> {
-                tile(
-                    intArrayOf(
-                        Color.rgb(0, 160, 90), Color.rgb(0, 105, 70)
-                    )
-                )
-                centeredText(
-                    "شاهد", side * 0.46f,
-                    textPaint(Color.WHITE, side * 0.34f)
-                )
-                centeredText(
-                    "shahid", side * 0.72f,
-                    textPaint(Color.WHITE, side * 0.17f)
-                )
-            }
-            packageName.contains("stc", true) ||
-                packageName.contains("jawwy", true) ||
-                packageName.contains("intigral", true) ||
-                packageName.contains("gadm", true) -> {
-                tile(
-                    intArrayOf(
-                        Color.rgb(110, 40, 220), Color.rgb(40, 60, 200)
-                    )
-                )
-                centeredText(
-                    "stc", side * 0.46f,
-                    textPaint(Color.WHITE, side * 0.40f)
-                )
-                centeredText(
-                    "TV", side * 0.73f,
-                    textPaint(Color.WHITE, side * 0.20f)
-                )
-            }
-            else -> {
-                tile(intArrayOf(Color.rgb(42, 42, 48), Color.rgb(30, 30, 34)))
-                centeredText(
-                    label.trim().take(1).uppercase().ifEmpty { "▦" },
-                    side * 0.52f,
-                    textPaint(accentColor, side * 0.52f)
-                )
-            }
-        }
-        return bitmap
-    }
 
     private fun loadSavedShortcuts() {
         // Never let saved favorites crash startup: corrupt data is
@@ -2152,12 +1861,6 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun shortcutLabel(packageName: String): String {
-        val prefs = getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
-        return prefs.getString("tv_label_$packageName", null)
-            ?: KnownTvApps.labelFor(packageName)
-            ?: packageName.substringAfterLast('.')
-    }
 
     private fun saveShortcutOrder() {
         getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
@@ -3575,385 +3278,6 @@ class MainActivity : Activity() {
 
 
 
-    private fun strokePaint(color: Int, widthDp: Int = 2) =
-        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            this.color = color
-            style = android.graphics.Paint.Style.STROKE
-            strokeWidth = dp(widthDp).toFloat()
-            strokeCap = android.graphics.Paint.Cap.ROUND
-            strokeJoin = android.graphics.Paint.Join.ROUND
-        }
-
-    private fun iconBitmap(iconDp: Int, draw: (Canvas, Int) -> Unit): BitmapDrawable {
-        val size = dp(iconDp)
-        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        draw(Canvas(bitmap), size)
-        return BitmapDrawable(resources, bitmap)
-    }
-
-    /** Circular remote mark beside the app name, as in the design. */
-    private fun remoteIconDrawable(iconDp: Int = 30): BitmapDrawable =
-        iconBitmap(iconDp) { canvas, size ->
-            val paint = strokePaint(accentColor, 2)
-            canvas.save()
-            canvas.rotate(-24f, size / 2f, size / 2f)
-            canvas.drawRoundRect(
-                android.graphics.RectF(
-                    size * 0.36f, size * 0.14f,
-                    size * 0.64f, size * 0.88f
-                ), dp(5).toFloat(), dp(5).toFloat(), paint
-            )
-            val fill = android.graphics.Paint(
-                android.graphics.Paint.ANTI_ALIAS_FLAG
-            ).apply { color = accentColor }
-            for (row in 0..2) for (col in 0..1) {
-                canvas.drawCircle(
-                    size * (0.45f + col * 0.10f),
-                    size * (0.34f + row * 0.16f),
-                    dp(1).toFloat() + 0.6f, fill
-                )
-            }
-            canvas.restore()
-            canvas.drawArc(
-                android.graphics.RectF(
-                    size * 0.58f, size * 0.04f,
-                    size * 0.94f, size * 0.40f
-                ), -70f, 80f, false, paint
-            )
-            canvas.drawArc(
-                android.graphics.RectF(
-                    size * 0.66f, size * 0.12f,
-                    size * 0.88f, size * 0.34f
-                ), -70f, 80f, false, paint
-            )
-        }
-
-    private fun shareIconDrawable(iconDp: Int = 26): BitmapDrawable =
-        iconBitmap(iconDp) { canvas, size ->
-            val paint = strokePaint(accentColor, 2)
-            val left = size * 0.24f to size * 0.50f
-            val top = size * 0.74f to size * 0.22f
-            val bottom = size * 0.74f to size * 0.78f
-            canvas.drawLine(left.first, left.second, top.first, top.second, paint)
-            canvas.drawLine(left.first, left.second, bottom.first, bottom.second, paint)
-            for ((x, y) in listOf(left, top, bottom)) {
-                canvas.drawCircle(x, y, size * 0.11f, paint)
-            }
-        }
-
-    private fun gearIconDrawable(iconDp: Int = 26): BitmapDrawable =
-        iconBitmap(iconDp) { canvas, size ->
-            val paint = strokePaint(accentColor, 2)
-            val c = size / 2f
-            for (i in 0 until 8) {
-                val angle = Math.toRadians(i * 45.0)
-                canvas.drawLine(
-                    c + (size * 0.30f * kotlin.math.cos(angle)).toFloat(),
-                    c + (size * 0.30f * kotlin.math.sin(angle)).toFloat(),
-                    c + (size * 0.42f * kotlin.math.cos(angle)).toFloat(),
-                    c + (size * 0.42f * kotlin.math.sin(angle)).toFloat(),
-                    paint
-                )
-            }
-            canvas.drawCircle(c, c, size * 0.27f, paint)
-            canvas.drawCircle(c, c, size * 0.10f, paint)
-        }
-
-    private fun modeIconDrawable(mode: ControlMode, color: Int): BitmapDrawable =
-        iconBitmap(22) { canvas, size ->
-            val paint = strokePaint(color, 2)
-            val c = size / 2f
-            when (mode) {
-                ControlMode.TOUCH -> {
-                    // Finger tapping with radiating arcs.
-                    canvas.drawLine(c, size * 0.38f, c, size * 0.86f, paint)
-                    canvas.drawArc(
-                        android.graphics.RectF(
-                            c - size * 0.16f, size * 0.30f,
-                            c + size * 0.16f, size * 0.62f
-                        ), 180f, 180f, false, paint
-                    )
-                    canvas.drawArc(
-                        android.graphics.RectF(
-                            size * 0.18f, size * 0.04f,
-                            size * 0.82f, size * 0.52f
-                        ), 200f, 140f, false, paint
-                    )
-                }
-                ControlMode.NAV -> {
-                    // D-pad cross.
-                    canvas.drawRoundRect(
-                        android.graphics.RectF(
-                            c - size * 0.16f, size * 0.08f,
-                            c + size * 0.16f, size * 0.92f
-                        ), dp(4).toFloat(), dp(4).toFloat(), paint
-                    )
-                    canvas.drawRoundRect(
-                        android.graphics.RectF(
-                            size * 0.08f, c - size * 0.16f,
-                            size * 0.92f, c + size * 0.16f
-                        ), dp(4).toFloat(), dp(4).toFloat(), paint
-                    )
-                }
-                ControlMode.AIR -> {
-                    // Swirl arcs.
-                    for (i in 0..2) {
-                        val inset = size * (0.10f + i * 0.14f)
-                        canvas.drawArc(
-                            android.graphics.RectF(
-                                inset, inset, size - inset, size - inset
-                            ), i * 70f, 230f, false, paint
-                        )
-                    }
-                }
-            }
-        }
-
-    /** Speaker icon: kind -1 = down, 0 = mute, 1 = up. */
-    private fun speakerIconDrawable(iconDp: Int = 26, kind: Int): BitmapDrawable =
-        iconBitmap(iconDp) { canvas, size ->
-            val paint = strokePaint(accentColor, 2)
-            val body = android.graphics.Path().apply {
-                moveTo(size * 0.12f, size * 0.40f)
-                lineTo(size * 0.30f, size * 0.40f)
-                lineTo(size * 0.52f, size * 0.22f)
-                lineTo(size * 0.52f, size * 0.78f)
-                lineTo(size * 0.30f, size * 0.60f)
-                lineTo(size * 0.12f, size * 0.60f)
-                close()
-            }
-            canvas.drawPath(body, paint)
-            when (kind) {
-                1 -> {
-                    canvas.drawLine(
-                        size * 0.66f, size * 0.50f,
-                        size * 0.88f, size * 0.50f, paint
-                    )
-                    canvas.drawLine(
-                        size * 0.77f, size * 0.39f,
-                        size * 0.77f, size * 0.61f, paint
-                    )
-                }
-                -1 -> canvas.drawLine(
-                    size * 0.66f, size * 0.50f,
-                    size * 0.88f, size * 0.50f, paint
-                )
-                else -> {
-                    canvas.drawLine(
-                        size * 0.64f, size * 0.38f,
-                        size * 0.88f, size * 0.62f, paint
-                    )
-                    canvas.drawLine(
-                        size * 0.88f, size * 0.38f,
-                        size * 0.64f, size * 0.62f, paint
-                    )
-                }
-            }
-        }
-
-    private fun bottomIconDrawable(id: String, color: Int): BitmapDrawable =
-        iconBitmap(24) { canvas, size ->
-            val paint = strokePaint(color, 2)
-            val c = size / 2f
-            when (id) {
-                "home" -> {
-                    val roof = android.graphics.Path().apply {
-                        moveTo(size * 0.14f, size * 0.48f)
-                        lineTo(c, size * 0.16f)
-                        lineTo(size * 0.86f, size * 0.48f)
-                    }
-                    canvas.drawPath(roof, paint)
-                    canvas.drawRect(
-                        size * 0.26f, size * 0.44f,
-                        size * 0.74f, size * 0.86f, paint
-                    )
-                }
-                "back" -> {
-                    val chevron = android.graphics.Path().apply {
-                        moveTo(size * 0.62f, size * 0.20f)
-                        lineTo(size * 0.34f, c)
-                        lineTo(size * 0.62f, size * 0.80f)
-                    }
-                    canvas.drawPath(chevron, paint)
-                }
-                "apps" -> {
-                    for (row in 0..1) for (col in 0..1) {
-                        canvas.drawRoundRect(
-                            android.graphics.RectF(
-                                size * (0.16f + col * 0.38f),
-                                size * (0.16f + row * 0.38f),
-                                size * (0.46f + col * 0.38f),
-                                size * (0.46f + row * 0.38f)
-                            ), dp(3).toFloat(), dp(3).toFloat(), paint
-                        )
-                    }
-                }
-                else -> {
-                    canvas.drawRoundRect(
-                        android.graphics.RectF(
-                            size * 0.08f, size * 0.24f,
-                            size * 0.92f, size * 0.76f
-                        ), dp(4).toFloat(), dp(4).toFloat(), paint
-                    )
-                    val fill = android.graphics.Paint(
-                        android.graphics.Paint.ANTI_ALIAS_FLAG
-                    ).apply { this.color = color }
-                    for (row in 0..1) for (col in 0..3) {
-                        canvas.drawCircle(
-                            size * (0.24f + col * 0.17f),
-                            size * (0.40f + row * 0.20f),
-                            dp(1).toFloat() + 0.5f, fill
-                        )
-                    }
-                }
-            }
-        }
-
-    /**
-     * Touchpad surface as in the approved design: faint concentric
-     * rings, light direction chevrons and a central OK ring. Purely
-     * decorative; touch handling is unchanged.
-     */
-    private inner class TouchPadBackground : android.graphics.drawable.Drawable() {
-        override fun draw(canvas: Canvas) {
-            val rect = android.graphics.RectF(bounds)
-            val fill = android.graphics.Paint(
-                android.graphics.Paint.ANTI_ALIAS_FLAG
-            ).apply {
-                shader = android.graphics.LinearGradient(
-                    rect.left, rect.top, rect.right, rect.bottom,
-                    Color.rgb(34, 33, 30), Color.rgb(22, 22, 26),
-                    android.graphics.Shader.TileMode.CLAMP
-                )
-            }
-            canvas.drawRoundRect(rect, dp(24).toFloat(), dp(24).toFloat(), fill)
-            val cx = rect.centerX()
-            val cy = rect.centerY()
-            val maxR = minOf(rect.width(), rect.height()) * 0.48f
-            val ring = strokePaint(Color.argb(70, 212, 175, 55), 1)
-            for (fraction in listOf(0.98f, 0.80f, 0.62f, 0.44f)) {
-                canvas.drawCircle(cx, cy, maxR * fraction, ring)
-            }
-            val chevron = strokePaint(Color.argb(200, 212, 175, 55), 2)
-            val d = maxR * 0.86f
-            val w = dp(9).toFloat()
-            fun chev(x: Float, y: Float, dx: Float, dy: Float) {
-                canvas.drawLine(x - w * dy, y - w * dx, x + w * dx, y + w * dy, chevron)
-                canvas.drawLine(x + w * dy, y + w * dx, x + w * dx, y + w * dy, chevron)
-            }
-            chev(cx, cy - d, 0f, -1f)
-            chev(cx, cy + d, 0f, 1f)
-            chev(cx - d, cy, -1f, 0f)
-            chev(cx + d, cy, 1f, 0f)
-            canvas.drawCircle(cx, cy, dp(34).toFloat(), chevron)
-            val okPaint = android.graphics.Paint(
-                android.graphics.Paint.ANTI_ALIAS_FLAG
-            ).apply {
-                color = accentColor
-                textSize = dp(17).toFloat()
-                typeface = Typeface.DEFAULT_BOLD
-                textAlign = android.graphics.Paint.Align.CENTER
-            }
-            canvas.drawText(
-                "OK", cx,
-                cy - (okPaint.descent() + okPaint.ascent()) / 2f, okPaint
-            )
-            val border = strokePaint(goldStroke(), 1)
-            val inset = border.strokeWidth / 2f
-            canvas.drawRoundRect(
-                android.graphics.RectF(
-                    rect.left + inset, rect.top + inset,
-                    rect.right - inset, rect.bottom - inset
-                ), dp(24).toFloat(), dp(24).toFloat(), border
-            )
-        }
-
-        override fun setAlpha(alpha: Int) {}
-        override fun setColorFilter(
-            colorFilter: android.graphics.ColorFilter?
-        ) {}
-        @Deprecated("Deprecated in Java")
-        override fun getOpacity(): Int =
-            android.graphics.PixelFormat.TRANSLUCENT
-    }
-
-    /** Power symbol drawn like the original remote: broken circle + stem. */
-    private fun powerIconDrawable(iconDp: Int = 26): BitmapDrawable {
-        val size = dp(iconDp)
-        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            color = accentColor
-            style = android.graphics.Paint.Style.STROKE
-            strokeWidth = dp(3).toFloat()
-            strokeCap = android.graphics.Paint.Cap.ROUND
-        }
-        val inset = dp(4).toFloat()
-        canvas.drawArc(
-            android.graphics.RectF(inset, inset, size - inset, size - inset),
-            -55f, 290f, false, paint
-        )
-        canvas.drawLine(
-            size / 2f, dp(2).toFloat(), size / 2f, size * 0.45f, paint
-        )
-        return BitmapDrawable(resources, bitmap)
-    }
-
-    /**
-     * Google Assistant microphone in Google's four colors, close to the
-     * original Xiaomi remote button: colored mic capsule, arc and stand.
-     */
-    private fun assistantIconDrawable(iconDp: Int = 26): BitmapDrawable {
-        val size = dp(iconDp)
-        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        val cx = size / 2f
-        fun paint(color: Int, style: android.graphics.Paint.Style) =
-            android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                this.color = color
-                this.style = style
-                strokeWidth = dp(2).toFloat()
-                strokeCap = android.graphics.Paint.Cap.ROUND
-            }
-        // Mic capsule split into Google-colored segments.
-        val micW = dp(8).toFloat()
-        val micTop = dp(2).toFloat()
-        val micBottom = size * 0.58f
-        val segment = (micBottom - micTop) / 4f
-        val colors = listOf(
-            Color.rgb(66, 133, 244),   // blue
-            Color.rgb(234, 67, 53),    // red
-            Color.rgb(251, 188, 5),    // yellow
-            Color.rgb(52, 168, 83)     // green
-        )
-        colors.forEachIndexed { i, color ->
-            canvas.drawRoundRect(
-                android.graphics.RectF(
-                    cx - micW / 2, micTop + i * segment,
-                    cx + micW / 2, micTop + (i + 1) * segment
-                ),
-                micW / 2, micW / 2,
-                paint(color, android.graphics.Paint.Style.FILL)
-            )
-        }
-        // Cradle arc + stand in white/gold like the physical button.
-        canvas.drawArc(
-            android.graphics.RectF(
-                cx - dp(8), size * 0.28f, cx + dp(8), size * 0.78f
-            ),
-            15f, 150f, false,
-            paint(whiteColor, android.graphics.Paint.Style.STROKE)
-        )
-        canvas.drawLine(
-            cx, size * 0.78f, cx, size * 0.92f,
-            paint(whiteColor, android.graphics.Paint.Style.STROKE)
-        )
-        canvas.drawLine(
-            cx - dp(5), size * 0.92f, cx + dp(5), size * 0.92f,
-            paint(whiteColor, android.graphics.Paint.Style.STROKE)
-        )
-        return BitmapDrawable(resources, bitmap)
-    }
 
     /**
      * Live typing, chat-style: every character typed on the phone is
@@ -4223,7 +3547,7 @@ class MainActivity : Activity() {
                         }
                         if (CompanionClient.isOk(response)) {
                             linkFailures = 0
-                            lastSystemState = describeSystemState(response)
+                            lastSystemState = CompanionStatusText.describe(response)
                             maybeOfferCompanionUpdate(response)
                             val access =
                                 CompanionClient.accessibilityOf(response)
@@ -4260,37 +3584,6 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Arabic system-state summary from the companion heartbeat. */
-    private fun describeSystemState(response: String): String {
-        fun str(key: String) =
-            CompanionClient.stringField(response, key)?.ifBlank { null } ?: "—"
-        val storage = CompanionClient.longField(response, "storageFreeMb")
-        val memory = CompanionClient.longField(response, "memoryFreeMb")
-        val volume = CompanionClient.parseVolume(response)
-        return buildString {
-            append("الجهاز: ${str("model")} • Android ${str("android")}\n")
-            append("التطبيق الحالي: ${str("foreground")}\n")
-            append(
-                "الصوت: " + (volume?.let { "${it.index} من ${it.max}" } ?: "—") +
-                    " • الشاشة: ${CompanionClient.longField(response, "width") ?: "—"}" +
-                    "×${CompanionClient.longField(response, "height") ?: "—"}\n"
-            )
-            append(
-                "إمكانية الوصول: " +
-                    if (CompanionClient.accessibilityOf(response)) "مفعّلة ✅" else "غير مفعّلة"
-            )
-            append("\nالشبكة: ${str("ip")}")
-            if (storage != null && storage >= 0) {
-                append(" • تخزين متاح: ${storage / 1024}GB")
-            }
-            if (memory != null && memory >= 0) {
-                append(" • ذاكرة متاحة: ${memory}MB")
-            }
-            append("\nإصدار المرافق: ${str("version")}")
-            val error = CompanionClient.stringField(response, "lastError")
-            if (!error.isNullOrBlank()) append("\nآخر خطأ: $error")
-        }
-    }
 
     /**
      * If the companion on the TV is older than the one embedded in this
@@ -4889,7 +4182,9 @@ class MainActivity : Activity() {
                         )
                         if (ok) "{\"ok\":true}" else message
                     } else withContext(Dispatchers.IO) {
-                        // Large file: Wi-Fi assists.
+                        // Large file: Wi-Fi assists, lock held for
+                        // exactly the transfer and always released.
+                        WifiLockGuard.withLock(this@MainActivity) {
                         CompanionClient.uploadFile(
                             target.first, target.second, name, mime, size,
                             overwrite,
@@ -4912,6 +4207,7 @@ class MainActivity : Activity() {
                                 }
                             }
                         )
+                        }
                     }
                     if (CompanionClient.isOk(response)) {
                         done++
@@ -4997,20 +4293,8 @@ class MainActivity : Activity() {
                     )
                     return@launch
                 }
-                val files = Regex(
-                    "\"name\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"" +
-                        "\\s*,\\s*\"size\"\\s*:\\s*(\\d+)" +
-                        "\\s*,\\s*\"mime\"\\s*:\\s*" +
-                        "\"((?:\\\\.|[^\"\\\\])*)\""
-                ).findAll(response).map { match ->
-                    TvFile(
-                        match.groupValues[1]
-                            .replace("\\\"", "\"")
-                            .replace("\\\\", "\\"),
-                        match.groupValues[2].toLongOrNull() ?: 0L,
-                        match.groupValues[3]
-                    )
-                }.toList()
+                val files = CompanionClient.parseFileList(response)
+                    .map { TvFile(it.name, it.size, it.mime) }
                 if (files.isEmpty()) {
                     themedBuilder()
                         .setTitle("استقبال ملفات من الشاشة")
@@ -5133,6 +4417,119 @@ class MainActivity : Activity() {
             ), "Mi Remote"
         ).apply { mkdirs() }
 
+    /**
+     * Private partial for one TV file, kept between attempts and
+     * app restarts. Keyed by name+size; the companion's SHA-256
+     * check catches a same-size content change and restarts clean.
+     */
+    private fun downloadPartialFile(file: TvFile): java.io.File {
+        val dir = java.io.File(filesDir, "partial-downloads")
+            .apply { mkdirs() }
+        val now = System.currentTimeMillis()
+        runCatching {
+            dir.listFiles()?.forEach { stale ->
+                if (TransferLogic.isStalePartial(
+                        stale.lastModified(), now
+                    )
+                ) runCatching { stale.delete() }
+            }
+        }
+        val key = TransferLogic.sha256Hex(
+            "${file.name}\n${file.size}".toByteArray(Charsets.UTF_8)
+        )
+        return java.io.File(dir, "$key.part")
+    }
+
+    /**
+     * Publish a verified download partial into Download/Mi Remote.
+     * New content lands under a temporary name first; the existing
+     * file is removed only after the copy completes.
+     */
+    private fun publishDownloadedPartial(
+        partial: java.io.File, name: String, mime: String,
+        existing: android.net.Uri?
+    ): Boolean = runCatching {
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            val tmpName = name + ".mi-remote-" +
+                (System.currentTimeMillis() % 1_000_000) + ".tmp"
+            val values = android.content.ContentValues().apply {
+                put(
+                    android.provider.MediaStore.MediaColumns.DISPLAY_NAME,
+                    tmpName
+                )
+                put(
+                    android.provider.MediaStore.MediaColumns.MIME_TYPE,
+                    mime
+                )
+                put(
+                    android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
+                    android.os.Environment.DIRECTORY_DOWNLOADS +
+                        "/Mi Remote"
+                )
+                put(
+                    android.provider.MediaStore.MediaColumns.IS_PENDING, 1
+                )
+            }
+            val uri = contentResolver.insert(
+                android.provider.MediaStore.Downloads.getContentUri(
+                    android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY
+                ), values
+            ) ?: return@runCatching false
+            try {
+                val output = contentResolver.openOutputStream(uri)
+                    ?: return@runCatching false.also {
+                        runCatching {
+                            contentResolver.delete(uri, null, null)
+                        }
+                    }
+                output.use { out ->
+                    java.io.FileInputStream(partial).use { input ->
+                        input.copyTo(out, 64 * 1024)
+                    }
+                    out.flush()
+                }
+                if (existing != null) {
+                    runCatching {
+                        contentResolver.delete(existing, null, null)
+                    }
+                }
+                val done = android.content.ContentValues().apply {
+                    put(
+                        android.provider.MediaStore.MediaColumns
+                            .DISPLAY_NAME, name
+                    )
+                    put(
+                        android.provider.MediaStore.MediaColumns
+                            .IS_PENDING, 0
+                    )
+                }
+                contentResolver.update(uri, done, null, null) > 0
+            } catch (e: Exception) {
+                runCatching { contentResolver.delete(uri, null, null) }
+                false
+            }
+        } else {
+            val dir = phoneDownloadDir()
+            val tmp = java.io.File(
+                dir, name + ".mi-remote-" +
+                    (System.currentTimeMillis() % 1_000_000) + ".tmp"
+            )
+            java.io.FileOutputStream(tmp).use { out ->
+                java.io.FileInputStream(partial).use { it.copyTo(out) }
+                out.flush()
+                runCatching { out.channel.force(false) }
+            }
+            val target = java.io.File(dir, name)
+            if (target.exists()) target.delete()
+            if (tmp.renameTo(target)) {
+                true
+            } else {
+                runCatching { tmp.delete() }
+                false
+            }
+        }
+    }.getOrDefault(false)
+
     private fun receiveFilesFromTv(files: List<TvFile>) {
         val target = companionTarget() ?: run {
             show("اتصل بالتلفزيون أولاً بزر الاتصال الواحد"); return
@@ -5193,135 +4590,73 @@ class MainActivity : Activity() {
                                 .show()
                         }
                     if (!overwrite) continue
-                    runCatching {
-                        contentResolver.delete(existing, null, null)
-                    }
+                    // The existing file stays untouched until the
+                    // new one is complete and verified below.
                 }
                 status.text = "جارٍ استقبال ${file.name} " +
                     "(${CompanionClient.formatBytes(file.size)}) " +
                     "من الشاشة…"
                 bar.progress = 0
-                var pendingUri: android.net.Uri? = null
+                // Private partial kept across attempts/restarts:
+                // an interrupted download resumes from its length.
+                val partial = downloadPartialFile(file)
                 try {
                     val error = withContext(Dispatchers.IO) {
-                        CompanionClient.downloadFile(
-                            target.first, target.second, file.name,
-                            openOutput = {
-                                if (
-                                    android.os.Build.VERSION.SDK_INT >= 29
-                                ) {
-                                    val values =
-                                        android.content.ContentValues()
-                                            .apply {
-                                                put(
-                                                    android.provider
-                                                        .MediaStore
-                                                        .MediaColumns
-                                                        .DISPLAY_NAME,
-                                                    file.name
-                                                )
-                                                put(
-                                                    android.provider
-                                                        .MediaStore
-                                                        .MediaColumns
-                                                        .MIME_TYPE,
-                                                    file.mime
-                                                )
-                                                put(
-                                                    android.provider
-                                                        .MediaStore
-                                                        .MediaColumns
-                                                        .RELATIVE_PATH,
-                                                    android.os.Environment
-                                                        .DIRECTORY_DOWNLOADS +
-                                                        "/Mi Remote"
-                                                )
-                                                put(
-                                                    android.provider
-                                                        .MediaStore
-                                                        .MediaColumns
-                                                        .IS_PENDING,
-                                                    1
-                                                )
-                                            }
-                                    val uri = contentResolver.insert(
-                                        android.provider.MediaStore
-                                            .Downloads.getContentUri(
-                                                android.provider.MediaStore
-                                                    .VOLUME_EXTERNAL_PRIMARY
-                                            ), values
-                                    ) ?: throw IllegalStateException(
-                                        "تعذر إنشاء الملف على الجوال"
-                                    )
-                                    pendingUri = uri
-                                    contentResolver.openOutputStream(uri)
-                                        ?: throw IllegalStateException(
-                                            "تعذر فتح الملف على الجوال"
-                                        )
-                                } else {
-                                    java.io.FileOutputStream(
-                                        java.io.File(
-                                            phoneDownloadDir(), file.name
-                                        )
-                                    )
-                                }
-                            },
-                            onProgress = { received ->
-                                if (file.size > 0) {
-                                    val percent = (
-                                        received * 100 / file.size
-                                        ).toInt()
-                                    runOnUiThread {
-                                        bar.progress = percent
-                                        status.text =
-                                            "جارٍ استقبال " +
-                                                "${file.name}: " +
-                                                CompanionClient
-                                                    .formatBytes(received) +
-                                                " من " +
-                                                CompanionClient
-                                                    .formatBytes(file.size) +
-                                                " ($percent٪)"
+                        WifiLockGuard.withLock(this@MainActivity) {
+                            CompanionClient.downloadFileResumable(
+                                target.first, target.second, file.name,
+                                file.size, partial,
+                                onProgress = { received ->
+                                    if (file.size > 0) {
+                                        val percent = (
+                                            received * 100 / file.size
+                                            ).toInt()
+                                        runOnUiThread {
+                                            bar.progress = percent
+                                            status.text =
+                                                "جارٍ استقبال " +
+                                                    "${file.name}: " +
+                                                    CompanionClient
+                                                        .formatBytes(
+                                                            received
+                                                        ) +
+                                                    " من " +
+                                                    CompanionClient
+                                                        .formatBytes(
+                                                            file.size
+                                                        ) +
+                                                    " ($percent٪)"
+                                        }
                                     }
                                 }
-                            }
-                        )
+                            )
+                        }
                     }
                     if (error == null) {
-                        if (Build.VERSION.SDK_INT >= 29) pendingUri?.let { uri ->
-                            val values = android.content.ContentValues()
-                                .apply {
-                                    put(
-                                        android.provider.MediaStore
-                                            .MediaColumns.IS_PENDING, 0
-                                    )
-                                }
-                            runCatching {
-                                contentResolver.update(
-                                    uri, values, null, null
-                                )
-                            }
+                        val published = withContext(Dispatchers.IO) {
+                            publishDownloadedPartial(
+                                partial, file.name, file.mime, existing
+                            )
                         }
-                        done++
-                        bar.progress = 100
+                        if (published) {
+                            runCatching { partial.delete() }
+                            done++
+                            bar.progress = 100
+                        } else {
+                            failures += "${file.name}: تعذر حفظ " +
+                                "الملف على الجوال؛ أعد المحاولة " +
+                                "وسيُستأنف من حيث توقف"
+                        }
                     } else {
-                        pendingUri?.let { uri ->
-                            runCatching {
-                                contentResolver.delete(uri, null, null)
-                            }
-                        }
+                        // Partial is kept for resume, not deleted.
                         failures += "${file.name}: $error"
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
-                    pendingUri?.let { uri ->
-                        runCatching {
-                            contentResolver.delete(uri, null, null)
-                        }
-                    }
                     failures += "${file.name}: تعذر الاستقبال، تأكد " +
-                        "أن الشاشة متصلة وعلى نفس Wi-Fi ثم أعد المحاولة"
+                        "أن الشاشة متصلة وعلى نفس Wi-Fi ثم أعد " +
+                        "المحاولة وسيُستأنف النقل من حيث توقف"
                 }
             }
             dialog.dismiss()
@@ -5412,7 +4747,11 @@ class MainActivity : Activity() {
             }
         castServer = server
         val token = java.util.UUID.randomUUID().toString()
+        // Wi-Fi lock while the cast server serves; released when
+        // the accept loop ends (stop button / replaced / failure).
+        val wifiLock = WifiLockGuard.acquire(this)
         kotlin.concurrent.thread(isDaemon = true) {
+          try {
             while (!server.isClosed) {
                 val client = runCatching { server.accept() }
                     .getOrNull() ?: break
@@ -5513,6 +4852,9 @@ class MainActivity : Activity() {
                     }
                 }
             }
+          } finally {
+            wifiLock.release()
+          }
         }
         val url = "http://$ip:${server.localPort}/cast/$token"
         activityScope.launch {
@@ -5596,26 +4938,56 @@ class MainActivity : Activity() {
             640, 480, android.graphics.ImageFormat.JPEG, 2
         )
         var lastSent = 0L
+        // One persistent frame connection (raw JPEG), Wi-Fi lock
+        // held for the session; both released in stopCamera().
+        val wifiLock = WifiLockGuard.acquire(this)
+        val frameLock = Any()
+        var frameSocket: java.net.Socket? = null
+        var frameOut: java.io.OutputStream? = null
         reader.setOnImageAvailableListener({ r ->
             val image = runCatching { r.acquireLatestImage() }
                 .getOrNull() ?: return@setOnImageAvailableListener
             try {
                 val now = System.currentTimeMillis()
-                if (!cameraStreaming || now - lastSent < 250) {
+                if (!cameraStreaming || now - lastSent < 150) {
                     return@setOnImageAvailableListener
                 }
                 lastSent = now
                 val buffer = image.planes[0].buffer
                 val bytes = ByteArray(buffer.remaining())
                 buffer.get(bytes)
-                val base64 = android.util.Base64.encodeToString(
-                    bytes, android.util.Base64.NO_WRAP
-                )
                 kotlin.concurrent.thread(isDaemon = true) {
-                    runCatching {
-                        CompanionClient.postFrame(
-                            target.first, target.second, base64
-                        )
+                    synchronized(frameLock) {
+                        if (!cameraStreaming) return@synchronized
+                        val sent = runCatching {
+                            if (frameSocket == null) {
+                                frameSocket = CompanionClient
+                                    .openFrameStream(
+                                        target.first, target.second
+                                    )
+                                frameOut = java.io.BufferedOutputStream(
+                                    frameSocket!!.getOutputStream()
+                                )
+                            }
+                            CompanionClient.writeMirrorFrame(
+                                frameOut!!, bytes
+                            )
+                        }.isSuccess
+                        if (!sent) {
+                            runCatching { frameSocket?.close() }
+                            frameSocket = null
+                            frameOut = null
+                            // Fallback: original per-frame post.
+                            runCatching {
+                                CompanionClient.postFrame(
+                                    target.first, target.second,
+                                    android.util.Base64.encodeToString(
+                                        bytes,
+                                        android.util.Base64.NO_WRAP
+                                    )
+                                )
+                            }
+                        }
                     }
                 }
             } finally {
@@ -5628,6 +5000,12 @@ class MainActivity : Activity() {
             null
         fun stopCamera() {
             cameraStreaming = false
+            synchronized(frameLock) {
+                runCatching { frameSocket?.close() }
+                frameSocket = null
+                frameOut = null
+            }
+            wifiLock.release()
             runCatching { session?.close() }
             runCatching { cameraDevice?.close() }
             runCatching { reader.close() }
@@ -5712,6 +5090,7 @@ class MainActivity : Activity() {
             )
         }.onFailure {
             cameraStreaming = false
+            wifiLock.release()
             show("تعذر بدء كاميرا الجوال")
             return
         }
@@ -5818,6 +5197,7 @@ class MainActivity : Activity() {
                     }
                     return@thread
                 }
+                WifiLockGuard.withLock(this@MainActivity) {
                 CompanionClient.openMicStream(
                     target.first, target.second
                 ).use { socket ->
@@ -5833,6 +5213,7 @@ class MainActivity : Activity() {
                             break
                         }
                     }
+                }
                 }
             } catch (error: Exception) {
                 if (micStreaming) {
@@ -5958,48 +5339,109 @@ class MainActivity : Activity() {
             .create()
         dialog.show()
         activityScope.launch {
-            if (pkg != null) {
-                companionCommandSuspend(
-                    CompanionClient.buildCommand("launch", pkg = pkg)
-                )
-                delay(1_500)
-            }
-            while (mirrorActive) {
-                try {
-                    val response = withContext(Dispatchers.IO) {
-                        CompanionClient.commandWithRetry(
-                            target.first, target.second,
-                            CompanionClient.buildCommand("screenshot"),
-                            attempts = 1
-                        )
-                    }
-                    val frame = CompanionClient.stringField(response, "image")
-                    if (CompanionClient.isOk(response) && frame != null) {
-                        val bytes = android.util.Base64.decode(
-                            frame, android.util.Base64.DEFAULT
-                        )
-                        val bitmap = BitmapFactory.decodeByteArray(
-                            bytes, 0, bytes.size
-                        )
-                        if (bitmap != null) {
-                            image.setImageBitmap(bitmap)
-                            status.text = "متصل ✅ المس المرآة للتحكم: " +
-                                "نقرة للاختيار وسحب للتمرير " +
-                                "(صور متتابعة، ليست فيديو سلساً)"
-                        }
-                    } else {
-                        status.text = CompanionClient.errorOf(response)
-                            ?: "تعذر التقاط شاشة التلفزيون"
-                    }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    withContext(Dispatchers.Main) {
-                        status.text =
-                            "انقطع العرض مؤقتاً — جارٍ إعادة المحاولة…"
-                    }
+            // Wi-Fi lock for exactly the mirror session.
+            val wifiLock = WifiLockGuard.acquire(this@MainActivity)
+            try {
+                if (pkg != null) {
+                    companionCommandSuspend(
+                        CompanionClient.buildCommand("launch", pkg = pkg)
+                    )
+                    delay(1_500)
                 }
-                delay(700)
+                // Fast path: one persistent connection pushing raw
+                // JPEG frames. If it never delivers (older
+                // companion) or keeps dropping, fall back to the
+                // original per-frame screenshot polling below.
+                var streamedFrames = 0
+                var streamAttempts = 0
+                while (mirrorActive && streamAttempts < 3) {
+                    streamAttempts++
+                    try {
+                        withContext(Dispatchers.IO) {
+                            CompanionClient.openMirrorStream(
+                                target.first, target.second
+                            ).use { socket ->
+                                val input = java.io.BufferedInputStream(
+                                    socket.getInputStream()
+                                )
+                                while (mirrorActive) {
+                                    val frame = CompanionClient
+                                        .readMirrorFrame(input)
+                                        ?: break
+                                    val bitmap = BitmapFactory
+                                        .decodeByteArray(
+                                            frame, 0, frame.size
+                                        )
+                                    if (bitmap != null) {
+                                        streamedFrames++
+                                        withContext(Dispatchers.Main) {
+                                            image.setImageBitmap(bitmap)
+                                            status.text =
+                                                "متصل ✅ المس المرآة " +
+                                                    "للتحكم: نقرة " +
+                                                    "للاختيار وسحب " +
+                                                    "للتمرير (صور " +
+                                                    "متتابعة، ليست " +
+                                                    "فيديو سلساً)"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        // Fall through to retry / polling fallback.
+                    }
+                    if (!mirrorActive) break
+                    if (streamedFrames == 0) break
+                    delay(500)
+                }
+                while (mirrorActive) {
+                    try {
+                        val response = withContext(Dispatchers.IO) {
+                            CompanionClient.commandWithRetry(
+                                target.first, target.second,
+                                CompanionClient.buildCommand("screenshot"),
+                                attempts = 1
+                            )
+                        }
+                        val frame = CompanionClient.stringField(
+                            response, "image"
+                        )
+                        if (CompanionClient.isOk(response) &&
+                            frame != null
+                        ) {
+                            val bytes = android.util.Base64.decode(
+                                frame, android.util.Base64.DEFAULT
+                            )
+                            val bitmap = BitmapFactory.decodeByteArray(
+                                bytes, 0, bytes.size
+                            )
+                            if (bitmap != null) {
+                                image.setImageBitmap(bitmap)
+                                status.text = "متصل ✅ المس المرآة " +
+                                    "للتحكم: نقرة للاختيار وسحب " +
+                                    "للتمرير (صور متتابعة، ليست " +
+                                    "فيديو سلساً)"
+                            }
+                        } else {
+                            status.text =
+                                CompanionClient.errorOf(response)
+                                    ?: "تعذر التقاط شاشة التلفزيون"
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        withContext(Dispatchers.Main) {
+                            status.text =
+                                "انقطع العرض مؤقتاً — جارٍ إعادة المحاولة…"
+                        }
+                    }
+                    delay(700)
+                }
+            } finally {
+                wifiLock.release()
             }
         }
     }
@@ -6124,8 +5566,15 @@ class MainActivity : Activity() {
             .setOnDismissListener { stopShareScreen() }
             .create()
         dialog.show()
-        // Frame capture/compression off the main thread.
+        // Frame capture/compression off the main thread. Frames go
+        // over one persistent connection as raw JPEG; a failed
+        // stream falls back to the original per-frame post and
+        // reopens on the next frame. Wi-Fi lock held throughout.
         activityScope.launch(Dispatchers.Default) {
+            val wifiLock = WifiLockGuard.acquire(this@MainActivity)
+            var frameSocket: java.net.Socket? = null
+            var frameOut: java.io.OutputStream? = null
+            try {
             while (shareActive) {
                 try {
                     val image = reader.acquireLatestImage()
@@ -6146,13 +5595,37 @@ class MainActivity : Activity() {
                         )
                         val out = java.io.ByteArrayOutputStream()
                         cropped.compress(Bitmap.CompressFormat.JPEG, 55, out)
-                        val frame = android.util.Base64.encodeToString(
-                            out.toByteArray(), android.util.Base64.NO_WRAP
-                        )
+                        val jpeg = out.toByteArray()
                         withContext(Dispatchers.IO) {
-                            CompanionClient.postFrame(
-                                target.first, target.second, frame
-                            )
+                            val sent = runCatching {
+                                if (frameSocket == null) {
+                                    frameSocket = CompanionClient
+                                        .openFrameStream(
+                                            target.first, target.second
+                                        )
+                                    frameOut = java.io
+                                        .BufferedOutputStream(
+                                            frameSocket!!
+                                                .getOutputStream()
+                                        )
+                                }
+                                CompanionClient.writeMirrorFrame(
+                                    frameOut!!, jpeg
+                                )
+                            }.isSuccess
+                            if (!sent) {
+                                runCatching { frameSocket?.close() }
+                                frameSocket = null
+                                frameOut = null
+                                // Fallback: original per-frame post.
+                                CompanionClient.postFrame(
+                                    target.first, target.second,
+                                    android.util.Base64.encodeToString(
+                                        jpeg,
+                                        android.util.Base64.NO_WRAP
+                                    )
+                                )
+                            }
                         }
                     }
                 } catch (cancelled: CancellationException) {
@@ -6163,9 +5636,13 @@ class MainActivity : Activity() {
                             "انقطع العرض مؤقتاً — جارٍ إعادة المحاولة…"
                     }
                 }
-                delay(500)
+                delay(150)
             }
-            runCatching { reader.close() }
+            } finally {
+                runCatching { frameSocket?.close() }
+                wifiLock.release()
+                runCatching { reader.close() }
+            }
         }
     }
 
@@ -6816,12 +6293,10 @@ class MainActivity : Activity() {
                     CompanionClient.buildCommand("ping")
                 )
                 if (ok) {
-                    Regex("\"width\"\\s*:\\s*(\\d+)").find(response)
-                        ?.groupValues?.get(1)?.toIntOrNull()
-                        ?.let { if (it > 0) width = it }
-                    Regex("\"height\"\\s*:\\s*(\\d+)").find(response)
-                        ?.groupValues?.get(1)?.toIntOrNull()
-                        ?.let { if (it > 0) height = it }
+                    CompanionClient.longField(response, "width")
+                        ?.toInt()?.let { if (it > 0) width = it }
+                    CompanionClient.longField(response, "height")
+                        ?.toInt()?.let { if (it > 0) height = it }
                 }
             }
             cursorTracker.onScreenSize(width, height)
