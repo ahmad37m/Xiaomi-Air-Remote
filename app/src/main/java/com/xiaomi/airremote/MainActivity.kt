@@ -8,9 +8,11 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothHidDevice
 import android.bluetooth.BluetoothProfile
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -78,6 +80,11 @@ class MainActivity : Activity() {
     private var hidConnecting = false
     private var hidConnectRequested = false
     private var userDisconnected = false
+    // Device Ahmad picked from the Bluetooth list; connected as soon
+    // as HID registration completes (list shows immediately, it does
+    // not wait for registration like the old chooser did).
+    private var pendingBluetoothDevice: BluetoothDevice? = null
+    private var bluetoothListReceiver: BroadcastReceiver? = null
 
     private var airMouseEnabled = false
 
@@ -241,7 +248,15 @@ class MainActivity : Activity() {
                         )
                         if (value) {
                             renderConnectionState()
-                            if (!switchingHidMode &&
+                            val picked = pendingBluetoothDevice
+                            if (picked != null &&
+                                hidService?.getConnectedDevice() == null
+                            ) {
+                                host = picked
+                                hidConnecting = true
+                                renderConnectionState()
+                                hidService?.connect(picked)
+                            } else if (!switchingHidMode &&
                                 hidService?.getConnectedDevice() == null &&
                                 !userDisconnected
                             ) showBondedDevices(
@@ -273,6 +288,7 @@ class MainActivity : Activity() {
                                 switchingHidMode = false
                                 hidConnecting = false
                                 hidConnectRequested = false
+                                pendingBluetoothDevice = null
                                 host = device
                                 getSharedPreferences(
                                     "xiaomi_air_remote",
@@ -6637,6 +6653,244 @@ class MainActivity : Activity() {
         }
 
     /**
+     * Bluetooth device list, shown immediately when Ahmad chooses
+     * «اتصال بلوتوث»: bonded devices first, nearby devices appear as
+     * discovery finds them. Picking one connects directly -- HID
+     * registration runs in parallel and the picked device connects
+     * as soon as it completes, instead of the list waiting behind
+     * registration (which hid it entirely when registration failed).
+     */
+    @SuppressLint("MissingPermission") // permissions checked inside
+    private fun showBluetoothDeviceList() {
+        if (deviceChooserShown || hidConnected()) return
+        if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            requestBluetoothPermissions()
+            show("اسمح بصلاحيات Bluetooth أولاً")
+            return
+        }
+        val adapter = BluetoothAdapter.getDefaultAdapter()
+        if (adapter == null || !adapter.isEnabled) {
+            show("تحقق من تشغيل Bluetooth")
+            if (adapter != null) {
+                startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+            }
+            return
+        }
+
+        val prefs = getSharedPreferences(
+            "xiaomi_air_remote", Context.MODE_PRIVATE
+        )
+        val savedAddress = prefs.getString("saved_tv_address", null)
+        val devices = linkedMapOf<String, BluetoothDevice>()
+        runCatching { adapter.bondedDevices }.getOrNull()
+            ?.forEach { devices[it.address] = it }
+
+        val statusText = makeText(
+            if (devices.isEmpty()) "جارٍ البحث عن أجهزة قريبة…"
+            else "اختر الجهاز للاتصال مباشرة",
+            13f, mutedColor
+        )
+        val listLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val scroll = ScrollView(this).apply {
+            addView(listLayout)
+            layoutParams = LinearLayout.LayoutParams(-1, dp(420))
+        }
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(4))
+            addView(statusText, LinearLayout.LayoutParams(-1, dp(36)))
+            addView(scroll)
+        }
+
+        lateinit var dialog: AlertDialog
+        fun refreshList() {
+            listLayout.removeAllViews()
+            val sorted = devices.values.sortedWith(
+                compareByDescending<BluetoothDevice> {
+                    it.address == savedAddress
+                }.thenByDescending {
+                    it.bondState == BluetoothDevice.BOND_BONDED
+                }.thenBy { deviceName(it).lowercase() }
+            )
+            for (device in sorted) {
+                val kind = when {
+                    device.address == savedAddress -> "الشاشة المحفوظة"
+                    device.bondState == BluetoothDevice.BOND_BONDED ->
+                        "مقترن"
+                    else -> "قريب"
+                }
+                val button = makeButton("${deviceName(device)} • $kind") {
+                    dialog.dismiss()
+                    selectBluetoothDevice(device)
+                }
+                listLayout.addView(
+                    button,
+                    LinearLayout.LayoutParams(-1, dp(56)).apply {
+                        bottomMargin = dp(8)
+                    }
+                )
+            }
+            if (sorted.isNotEmpty()) {
+                statusText.text = "اختر الجهاز للاتصال مباشرة"
+            }
+        }
+
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                when (intent.action) {
+                    BluetoothDevice.ACTION_FOUND -> {
+                        val device = if (Build.VERSION.SDK_INT >= 33) {
+                            intent.getParcelableExtra(
+                                BluetoothDevice.EXTRA_DEVICE,
+                                BluetoothDevice::class.java
+                            )
+                        } else {
+                            @Suppress("DEPRECATION")
+                            intent.getParcelableExtra(
+                                BluetoothDevice.EXTRA_DEVICE
+                            )
+                        } ?: return
+                        if (devices.putIfAbsent(
+                                device.address, device
+                            ) == null
+                        ) refreshList()
+                    }
+                    BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {
+                        if (devices.isEmpty()) {
+                            statusText.text =
+                                "لم تظهر أجهزة؛ تأكد أن الشاشة قريبة " +
+                                    "ووضع الإقران مفتوح فيها"
+                        }
+                    }
+                }
+            }
+        }
+        bluetoothListReceiver = receiver
+        val filter = IntentFilter().apply {
+            addAction(BluetoothDevice.ACTION_FOUND)
+            addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(receiver, filter, RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(receiver, filter)
+        }
+
+        dialog = themedBuilder()
+            .setTitle("أجهزة البلوتوث")
+            .setView(form)
+            .setNegativeButton("إلغاء") { _, _ ->
+                hidConnecting = false
+                renderConnectionState()
+            }
+            .setOnDismissListener {
+                deviceChooserShown = false
+                runCatching { adapter.cancelDiscovery() }
+                if (bluetoothListReceiver === receiver) {
+                    bluetoothListReceiver = null
+                    runCatching { unregisterReceiver(receiver) }
+                }
+            }
+            .show()
+        deviceChooserShown = true
+        refreshList()
+        ErrorLog.record(
+            "بلوتوث",
+            "عُرضت قائمة الأجهزة: ${devices.size} مقترن، " +
+                "والبحث عن القريبة جارٍ"
+        )
+        if (checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            runCatching {
+                if (adapter.isDiscovering) adapter.cancelDiscovery()
+                adapter.startDiscovery()
+            }
+        } else {
+            requestBluetoothPermissions()
+        }
+    }
+
+    /** Picked from the list: bond if needed, then connect directly. */
+    @SuppressLint("MissingPermission") // checked in the list
+    private fun selectBluetoothDevice(device: BluetoothDevice) {
+        allowPairingAgain()
+        hidConnectRequested = true
+        wifiQueuedAfterBluetooth = true
+        pendingBluetoothDevice = device
+        host = device
+        getSharedPreferences("xiaomi_air_remote", Context.MODE_PRIVATE)
+            .edit().putString("saved_tv_address", device.address).apply()
+        hidConnecting = true
+        renderConnectionState()
+        ErrorLog.record(
+            "بلوتوث", "اختار المستخدم الجهاز: ${deviceName(device)}"
+        )
+        show("جارٍ الاتصال بـ ${deviceName(device)}")
+        if (device.bondState != BluetoothDevice.BOND_BONDED) {
+            val bondReceiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent) {
+                    val changed = if (Build.VERSION.SDK_INT >= 33) {
+                        intent.getParcelableExtra(
+                            BluetoothDevice.EXTRA_DEVICE,
+                            BluetoothDevice::class.java
+                        )
+                    } else {
+                        @Suppress("DEPRECATION")
+                        intent.getParcelableExtra(
+                            BluetoothDevice.EXTRA_DEVICE
+                        )
+                    }
+                    if (changed?.address != device.address) return
+                    when (device.bondState) {
+                        BluetoothDevice.BOND_BONDED -> {
+                            runCatching { unregisterReceiver(this) }
+                            ErrorLog.record(
+                                "بلوتوث", "اكتمل إقران الجهاز المختار"
+                            )
+                            if (registered) hidService?.connect(device)
+                        }
+                        BluetoothDevice.BOND_NONE -> {
+                            runCatching { unregisterReceiver(this) }
+                            ErrorLog.record(
+                                "بلوتوث", "فشل إقران الجهاز المختار"
+                            )
+                            show("تعذر إقران الجهاز؛ أعد المحاولة")
+                            hidConnecting = false
+                            renderConnectionState()
+                        }
+                    }
+                }
+            }
+            val bondFilter =
+                IntentFilter(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(
+                    bondReceiver, bondFilter, RECEIVER_NOT_EXPORTED
+                )
+            } else {
+                registerReceiver(bondReceiver, bondFilter)
+            }
+            runCatching { device.createBond() }
+                .onFailure {
+                    ErrorLog.record(
+                        "بلوتوث",
+                        "تعذر بدء الإقران: ${it.javaClass.simpleName}"
+                    )
+                }
+        }
+        if (registered) {
+            hidService?.connect(device)
+        } else {
+            registerHid()
+        }
+    }
+
+    /**
      * Calibration that actually centers the cursor: HID is relative, so
      * zeroing the direction reference alone leaves the cursor wherever
      * it was. Drive it into the top-left corner, then right/down by
@@ -7973,7 +8227,7 @@ class MainActivity : Activity() {
     }
 
     /** Step 1: Bluetooth. Wi-Fi starts only after it connects. */
-    private fun startBluetoothThenWifi() {
+    private fun startBluetoothThenWifi(showDeviceList: Boolean = false) {
         allowPairingAgain()
         hidConnectRequested = true
         if (hidConnected()) {
@@ -7982,7 +8236,14 @@ class MainActivity : Activity() {
         }
         wifiQueuedAfterBluetooth = true
         hidConnecting = true
-        if (registered) {
+        if (showDeviceList) {
+            // Ahmad's original flow: the Bluetooth device list
+            // appears immediately, he picks the device, and it
+            // connects directly. Registration runs in parallel;
+            // the picked device connects the moment it completes.
+            showBluetoothDeviceList()
+            if (!registered) registerHid()
+        } else if (registered) {
             deviceChooserShown = false
             showBondedDevices()
         } else {
@@ -8041,7 +8302,7 @@ class MainActivity : Activity() {
             "١ • اتصال بلوتوث — $bluetoothState"
         ) {
             dialog.dismiss()
-            startBluetoothThenWifi()
+            startBluetoothThenWifi(showDeviceList = true)
         }
         form.addView(
             bluetoothButton,

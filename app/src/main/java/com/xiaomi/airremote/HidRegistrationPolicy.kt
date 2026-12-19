@@ -3,13 +3,12 @@ package com.xiaomi.airremote
 /**
  * Pure policy for Bluetooth HID registration retries.
  *
- * Android allows exactly one registered HID app per phone, and on
- * Samsung/One UI a stale registration (from a previous process or
- * another remote app) can make registerApp() return true while
- * onAppStatusChanged never fires. The service therefore clears any
- * stale registration before every attempt, waits longer than the old
- * fixed 10s, and retries with growing backoff instead of surfacing
- * an error on the first timeout.
+ * Android allows exactly one registered HID app per phone.
+ * Registration is requested directly (the original flow); a timed
+ * out request is cleared before retrying, each attempt waits longer
+ * than the old fixed 10s, and retries grow with backoff instead of
+ * surfacing an error on the first timeout. Every stage is recorded
+ * in the in-app error report.
  */
 object HidRegistrationPolicy {
     const val MAX_ATTEMPTS = 5
@@ -29,11 +28,9 @@ object HidRegistrationPolicy {
 
     fun shouldRetry(attempt: Int): Boolean = attempt < MAX_ATTEMPTS
 
-    /** How long to wait for a stale registration to clear. */
-    const val STALE_CLEAR_TIMEOUT_MS = 2_500L
-
     const val FINAL_ERROR =
-        "تعذر تسجيل Bluetooth HID. أغلق أي تطبيق ريموت بلوتوث آخر ثم أعد المحاولة."
+        "تعذر تسجيل Bluetooth HID بعد عدة محاولات. " +
+            "انسخ تقرير الأخطاء من الإعدادات وأرسله لمعرفة السبب."
 }
 
 /**
