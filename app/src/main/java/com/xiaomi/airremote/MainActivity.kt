@@ -4485,9 +4485,28 @@ class MainActivity : Activity() {
             background = null
         }
         lateinit var dialog: AlertDialog
-        // Icons + direction arrow only, no text (Ahmad's request):
-        // screen -> phone, phone -> screen, file with arrows, etc.
-        fun option(icons: String, description: String, action: () -> Unit) {
+        // Two visual groups, icons + direction arrows only, no text:
+        // 1) screen sharing: TV -> phone, phone -> TV.
+        // 2) files, media included: ONE file-transfer option for
+        //    every file type (no separate video/photo/audio entry),
+        //    then camera and microphone to the TV.
+        fun group(): LinearLayout {
+            val container = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(10), dp(10), dp(10), dp(2))
+                background = shape(Color.rgb(23, 23, 27), 20, goldStroke())
+            }
+            form.addView(container, LinearLayout.LayoutParams(-1, -2).apply {
+                bottomMargin = dp(14)
+            })
+            return container
+        }
+        fun option(
+            parent: LinearLayout,
+            icons: String,
+            description: String,
+            action: () -> Unit
+        ) {
             val button = makeButton(icons) {
                 dialog.dismiss(); action()
             }.apply {
@@ -4498,21 +4517,25 @@ class MainActivity : Activity() {
                 contentDescription = description
                 setPadding(dp(12), dp(10), dp(12), dp(10))
             }
-            form.addView(button, LinearLayout.LayoutParams(-1, dp(72)).apply {
+            parent.addView(button, LinearLayout.LayoutParams(-1, dp(72)).apply {
                 bottomMargin = dp(10)
             })
         }
-        option("📺  ➜  📱", "من الشاشة للجوال") { startTvMirror(null) }
-        option("📱  ➜  📺", "من الجوال للشاشة") { requestShareScreen() }
-        option("📁  ⇄  📺", "نقل ملفات إلى الشاشة") { requestSendFiles() }
-        option("📺  ⇄  📁", "استقبال ملفات من الشاشة") {
-            requestReceiveFiles()
+        val screenGroup = group()
+        option(screenGroup, "📺  ➜  📱", "من الشاشة للجوال") {
+            startTvMirror(null)
         }
-        option("🎬  ➜  📺", "عرض وسائط على الشاشة") { requestCastMedia() }
-        option("📷  ➜  📺", "كاميرا الجوال على الشاشة") {
+        option(screenGroup, "📱  ➜  📺", "من الجوال للشاشة") {
+            requestShareScreen()
+        }
+        val filesGroup = group()
+        option(filesGroup, "📁  ⇄  📺", "نقل الملفات") {
+            showFileTransferDirectionDialog()
+        }
+        option(filesGroup, "📷  ➜  📺", "كاميرا الجوال على الشاشة") {
             requestCameraCast()
         }
-        option("🎙  ➜  📺", "ميكروفون الجوال على الشاشة") {
+        option(filesGroup, "🎙  ➜  📺", "ميكروفون الجوال على الشاشة") {
             requestMicCast()
         }
         val close = makeButton("✕") { dialog.dismiss() }.apply {
@@ -4529,6 +4552,47 @@ class MainActivity : Activity() {
         )
     }
 
+
+    /** One file-transfer entry, both directions, icons only. */
+    private fun showFileTransferDirectionDialog() {
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(12))
+            background = null
+        }
+        lateinit var dialog: AlertDialog
+        fun option(icons: String, description: String, action: () -> Unit) {
+            val button = makeButton(icons) {
+                dialog.dismiss(); action()
+            }.apply {
+                background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
+                setTextColor(accentColor)
+                textSize = 30f
+                gravity = Gravity.CENTER
+                contentDescription = description
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+            }
+            form.addView(button, LinearLayout.LayoutParams(-1, dp(72)).apply {
+                bottomMargin = dp(10)
+            })
+        }
+        option("📁  ➜  📺", "نقل ملفات إلى الشاشة") { requestSendFiles() }
+        option("📺  ➜  📁", "استقبال ملفات من الشاشة") {
+            requestReceiveFiles()
+        }
+        val close = makeButton("✕") { dialog.dismiss() }.apply {
+            background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
+            includeFontPadding = true
+        }
+        form.addView(close, LinearLayout.LayoutParams(-1, dp(46)))
+        dialog = themedBuilder()
+            .setView(ScrollView(this).apply { addView(form) })
+            .create()
+        dialog.show()
+        dialog.window?.setBackgroundDrawable(
+            shape(Color.rgb(23, 23, 27), 20, goldStroke())
+        )
+    }
 
     /**
      * Send Files To TV model inside Mi Remote: the companion receiver
