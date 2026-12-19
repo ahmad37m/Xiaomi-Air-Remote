@@ -34,12 +34,14 @@ android {
     signingConfigs {
         getByName("debug") {
             storeFile = fixedKeystore
+            storeType = "JKS"
             storePassword = "mi-remote-fixed-signing"
             keyAlias = "mi-remote"
             keyPassword = "mi-remote-fixed-signing"
         }
         create("fixed") {
             storeFile = fixedKeystore
+            storeType = "JKS"
             storePassword = "mi-remote-fixed-signing"
             keyAlias = "mi-remote"
             keyPassword = "mi-remote-fixed-signing"
