@@ -56,7 +56,7 @@ class HidRegistrationPolicyTest {
                 bluetoothConnected = true, wifiConnected = true
             )
         )
-        assertFalse(ConnectionSequence.wifiMayStart(false))
+        assertTrue(ConnectionSequence.wifiMayStart(false))
         assertTrue(ConnectionSequence.wifiMayStart(true))
     }
 }

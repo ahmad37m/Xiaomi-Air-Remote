@@ -34,8 +34,10 @@ object HidRegistrationPolicy {
 }
 
 /**
- * Connection order Ahmad asked for: Bluetooth first, then Wi-Fi,
- * and after both complete they work together.
+ * Preferred connection order: Bluetooth first, then Wi-Fi, and
+ * after both complete they work together. The order is a
+ * preference only: each connection is independent, so Wi-Fi
+ * connects on its own even if Bluetooth fails, and vice versa.
  */
 object ConnectionSequence {
     enum class Step { BLUETOOTH, WIFI, DONE }
@@ -47,7 +49,6 @@ object ConnectionSequence {
             else -> Step.DONE
         }
 
-    /** Wi-Fi may only start once Bluetooth is up (or already was). */
-    fun wifiMayStart(bluetoothConnected: Boolean): Boolean =
-        bluetoothConnected
+    /** Wi-Fi is independent: Bluetooth failure never blocks it. */
+    fun wifiMayStart(bluetoothConnected: Boolean): Boolean = true
 }

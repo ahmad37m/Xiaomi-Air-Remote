@@ -482,16 +482,14 @@ class MainActivity : Activity() {
         val now = System.currentTimeMillis()
         if (now - lastBothConnectAt < 10_000) return
         lastBothConnectAt = now
-        // Sequential, no repeated manual steps after first pairing:
-        // Bluetooth first (registration + saved TV auto-connect),
-        // Wi-Fi only once Bluetooth is actually connected. The
-        // queued flag fires startWifiConnection() from the HID
-        // connected callback.
+        // Preferred order, independent connections: Bluetooth is
+        // started first, then Wi-Fi starts right after without
+        // waiting for Bluetooth to succeed. Failure of either one
+        // never blocks the other.
         if (!hidConnected()) {
             wifiQueuedAfterBluetooth = true
             if (registered) showBondedDevices(autoOnly = true)
             else if (hasBluetoothPermissions()) registerHid()
-            return
         }
         if (hasBluetoothPermissions()) {
             BleCompanionClient.ensureConnected(this)
@@ -515,17 +513,7 @@ class MainActivity : Activity() {
     private fun autoConnectOnOpen(retry: Boolean = true) {
         ensureBothConnected()
         lastAutoConnectAt = System.currentTimeMillis()
-        if (!hidConnected()) {
-            // Wi-Fi waits for Bluetooth; the connected callback
-            // starts it. One delayed re-check covers a Bluetooth
-            // link that came up without the callback path.
-            if (retry) {
-                Handler(Looper.getMainLooper()).postDelayed({
-                    autoConnectOnOpen(retry = false)
-                }, 8_000)
-            }
-            return
-        }
+        // Wi-Fi discovery proceeds independently of Bluetooth.
         discoverCompanionHost {
             val target = companionTarget()
             if (target == null) {
@@ -7083,9 +7071,7 @@ class MainActivity : Activity() {
                 },
                 onError = { message ->
                     setInstalling(false)
-                    status.text = "تعذر تثبيت/تحديث المرافق: $message
-
-" +
+                    status.text = "تعذر تثبيت/تحديث المرافق: $message\n\n" +
                         "تأكد أن الجوال والشاشة على نفس الوايفاي وأن " +
                         "البلوتوث والوايفاي متصلان، ثم أعد المحاولة. " +
                         "للتثبيت الأول فقط يمكن مشاركة ملف المرافق " +
@@ -7450,9 +7436,7 @@ class MainActivity : Activity() {
                         .setTitle("تعذر تثبيت/تحديث المرافق")
                         .setMessage(
                             message +
-                                "
-
-تأكد أن الجوال والشاشة على نفس " +
+                                "\n\nتأكد أن الجوال والشاشة على نفس " +
                                 "الوايفاي وأن البلوتوث والوايفاي متصلان."
                         )
                         .setPositiveButton("إعادة المحاولة") { _, _ ->
@@ -7830,7 +7814,7 @@ class MainActivity : Activity() {
         startBluetoothThenWifi()
     }
 
-    /** Step 1: Bluetooth. Wi-Fi starts only after it connects. */
+    /** Step 1: Bluetooth first; Wi-Fi follows independently. */
     private fun startBluetoothThenWifi(showDeviceList: Boolean = false) {
         allowPairingAgain()
         hidConnectRequested = true
@@ -7854,15 +7838,18 @@ class MainActivity : Activity() {
             registerHid()
         }
         renderConnectionState()
+        // Preferred order only: give Bluetooth a head start, then
+        // connect Wi-Fi whether Bluetooth succeeded or not.
+        Handler(Looper.getMainLooper()).postDelayed({
+            if (wifiQueuedAfterBluetooth) {
+                wifiQueuedAfterBluetooth = false
+                startWifiConnection()
+            }
+        }, 6_000)
     }
 
-    /** Step 2: Wi-Fi (companion discovery + Wi-Fi remote pairing). */
+    /** Wi-Fi connects independently; Bluetooth is never required. */
     private fun startWifiConnection() {
-        if (!ConnectionSequence.wifiMayStart(hidConnected())) {
-            wifiQueuedAfterBluetooth = true
-            startBluetoothThenWifi()
-            return
-        }
         allowPairingAgain()
         discoverCompanionHost { ready ->
             if (ready) {
@@ -7911,12 +7898,8 @@ class MainActivity : Activity() {
         )
         val wifiButton = makeButton("٢ • اتصال وايفاي — $wifiState") {
             dialog.dismiss()
-            if (hidConnected()) {
-                startWifiConnection()
-            } else {
-                show("يتصل الوايفاي بعد البلوتوث")
-                startBluetoothThenWifi()
-            }
+            // Independent: Wi-Fi connects even if Bluetooth failed.
+            startWifiConnection()
         }
         form.addView(wifiButton, LinearLayout.LayoutParams(-1, dp(56)))
         dialog = themedBuilder()
