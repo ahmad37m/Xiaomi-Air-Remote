@@ -17,25 +17,32 @@ import android.view.accessibility.AccessibilityNodeInfo
 class TypingAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
-        // Keep this truly minimal and never let it throw or block:
-        // this runs on the main thread the moment the user enables
-        // the service, and a slow or failing bind flips the toggle
-        // straight back off and looks like the companion closing.
-        // Only publish the instance here; the server start is
-        // deferred to a background thread.
+        // Absolutely nothing but publishing the instance. This runs
+        // on the main thread the moment the user flips the toggle;
+        // any work here (threads, server, BLE, keystore) risks the
+        // bind being torn down and the toggle flipping straight
+        // back off -- "I enable it and it closes by itself". The
+        // server is started by CompanionApp on process start,
+        // delayed and staggered, never from this callback.
         instance = this
-        val appContext = applicationContext
-        kotlin.concurrent.thread(name = "companion-a11y-start", isDaemon = true) {
-            // Small delay so the system finishes the accessibility
-            // bind before BLE/NSD/TLS setup begins.
-            runCatching { Thread.sleep(600) }
-            runCatching { CompanionService.start(appContext) }
-                .onFailure {
-                    CompanionPrefs.recordError(
-                        appContext, "بدء خادم المرافق", it
-                    )
-                }
+    }
+
+    override fun onUnbind(intent: android.content.Intent?): Boolean {
+        // Record every disconnect with its time so the TV screen
+        // shows exactly when the system dropped the service,
+        // instead of the toggle silently flipping off.
+        runCatching {
+            CompanionPrefs.recordError(
+                applicationContext,
+                "فصل خدمة إمكانية الوصول",
+                IllegalStateException(
+                    "النظام فصل الخدمة؛ أعد تفعيلها من زر " +
+                        "«تثبيت/تحديث المساعد» في تطبيق الجوال"
+                )
+            )
         }
+        if (instance === this) instance = null
+        return super.onUnbind(intent)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {

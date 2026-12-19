@@ -186,11 +186,22 @@ class MainActivity : Activity() {
         if (!::statusView.isInitialized) return
         val accessibilityOn = TypingAccessibilityService.instance != null
         val bluetoothOk = missingBluetoothPermissions().isEmpty()
+        val enabledServices = runCatching {
+            Settings.Secure.getString(
+                contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            ).orEmpty().split(':')
+                .map { it.trim().substringBefore('/') }
+                .filter { it.isNotEmpty() && it != "null" }
+        }.getOrDefault(emptyList())
         statusView.text = "حالة الخدمة: ${CompanionService.state}\n" +
             "خدمة إمكانية الوصول: " +
             (if (accessibilityOn) "مفعّلة ✅" else "غير مفعّلة بعد") +
+            "\nخدمات إمكانية الوصول المفعّلة على الشاشة: " +
+            (if (enabledServices.isEmpty()) "لا شيء"
+            else enabledServices.joinToString("، ")) +
             "\nأذونات البلوتوث: " +
-            if (bluetoothOk) "ممنوحة ✅" else "غير ممنوحة بعد"
+            (if (bluetoothOk) "ممنوحة ✅" else "غير ممنوحة بعد")
         if (::pairingView.isInitialized) {
             val code = CompanionPrefs.pairingCode(this)
             pairingView.text = when {

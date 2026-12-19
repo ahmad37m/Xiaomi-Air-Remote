@@ -27,6 +27,12 @@ class CompanionApp : Application() {
         // on the cold start triggered by enabling accessibility, and
         // server/BLE/NSD setup must never block (or ANR) that bind.
         thread(name = "companion-start", isDaemon = true) {
+            // Let the process finish starting (accessibility bind
+            // included) before any server/BLE/NSD work begins; on
+            // this 2GB box, doing it all in the first moments gets
+            // the process killed and the accessibility toggle
+            // flipped back off.
+            runCatching { Thread.sleep(2_500) }
             runCatching { CompanionService.start(this) }
                 .onFailure {
                     CompanionPrefs.recordError(this, "بدء خادم المرافق", it)

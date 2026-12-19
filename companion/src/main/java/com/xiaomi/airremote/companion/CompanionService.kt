@@ -67,8 +67,17 @@ class CompanionService private constructor(private val appContext: Context) {
                 CompanionPrefs.recordError(appContext, "إعلان المرافق على الشبكة", it)
             }
         thread(name = "companion-http", isDaemon = true) { serve() }
-        // Bluetooth data channel alongside Wi-Fi, both together.
-        runCatching { BleCompanionServer.start(appContext) }
+        // Bluetooth data channel alongside Wi-Fi, both together --
+        // but staggered several seconds behind the Wi-Fi server.
+        // Starting TLS + NSD + BLE advertising in the same moment
+        // on this box gets the process killed, which unbinds the
+        // accessibility service and flips its toggle off.
+        thread(name = "companion-ble-start", isDaemon = true) {
+            runCatching { Thread.sleep(6_000) }
+            if (running) {
+                runCatching { BleCompanionServer.start(appContext) }
+            }
+        }
     }
 
     fun stopServer() {
@@ -1017,6 +1026,25 @@ class CompanionService private constructor(private val appContext: Context) {
         }
     }
 
+    /**
+     * Packages with an enabled accessibility service right now,
+     * read from the secure setting (readable without permission).
+     * Maintenance must never stop these apps: killing one switches
+     * its accessibility service off (MONET, TVSERVICE on this box).
+     */
+    private fun enabledAccessibilityPackages(): Set<String> =
+        runCatching {
+            android.provider.Settings.Secure.getString(
+                contentResolver,
+                android.provider.Settings.Secure
+                    .ENABLED_ACCESSIBILITY_SERVICES
+            ).orEmpty()
+                .split(':')
+                .map { it.trim().substringBefore('/') }
+                .filter { it.isNotEmpty() && it != "null" }
+                .toSet()
+        }.getOrDefault(emptySet())
+
     private fun audio(): AudioManager =
         getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
@@ -1169,11 +1197,19 @@ class CompanionService private constructor(private val appContext: Context) {
                     }.getOrDefault(emptyList())
                     val foreground =
                         TypingAccessibilityService.foregroundPackage
+                    // Never offer to stop an app whose accessibility
+                    // service is enabled (e.g. the MONET launcher or
+                    // TVSERVICE): killing it switches its service
+                    // off, which is exactly the reported breakage.
+                    val accessibilityPackages =
+                        enabledAccessibilityPackages()
                     val apps = running
                         .flatMap { it.pkgList?.toList().orEmpty() }
                         .distinct()
                         .filter {
-                            it != appContext.packageName && it != foreground
+                            it != appContext.packageName &&
+                                it != foreground &&
+                                it !in accessibilityPackages
                         }
                         .mapNotNull { pkg ->
                             val info = runCatching {
@@ -1195,7 +1231,12 @@ class CompanionService private constructor(private val appContext: Context) {
                 }
                 "kill_app" -> {
                     val pkg = command.pkg.orEmpty()
-                    if (pkg.isBlank() || pkg == appContext.packageName) {
+                    if (pkg.isBlank() || pkg == appContext.packageName ||
+                        pkg in enabledAccessibilityPackages()
+                    ) {
+                        // Refuse to stop an app with an enabled
+                        // accessibility service (MONET, TVSERVICE):
+                        // killing it turns that service off.
                         400 to Protocol.errorJson("تطبيق غير صالح")
                     } else {
                         val am = getSystemService(
