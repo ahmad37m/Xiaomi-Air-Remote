@@ -9,10 +9,10 @@ plugins {
 // uninstall (and losing pairing/data) for each test version. The
 // keystore is stored base64-encoded so it can live in the repo as
 // text; it is a personal sideload key, not a store key.
-val fixedKeystore = file("fixed-signing.p12")
+val fixedKeystore = file("fixed-signing.jks")
 fixedKeystore.writeBytes(
     java.util.Base64.getMimeDecoder().decode(
-        rootProject.file("keystore/mi-remote.p12.b64").readText()
+        rootProject.file("keystore/mi-remote.jks.b64").readText()
     )
 )
 
