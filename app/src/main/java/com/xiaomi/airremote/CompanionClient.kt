@@ -70,14 +70,6 @@ object CompanionClient {
         return HmacAuth.bleSignature(token, body.trim())
     }
 
-    /** Return [body] with its BLE "sig" field injected. */
-    fun signBleCommand(body: String, token: String): String {
-        val sig = bleSignature(token, body) ?: return body
-        val trimmed = body.trimEnd()
-        if (!trimmed.endsWith("}")) return body
-        return trimmed.dropLast(1) + ",\"sig\":\"$sig\"}"
-    }
-
     fun escape(value: String): String = buildString {
         for (c in value) when (c) {
             '"' -> append("\\\"")

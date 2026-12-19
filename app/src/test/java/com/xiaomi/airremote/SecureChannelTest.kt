@@ -55,21 +55,6 @@ class SecureChannelTest {
         assertTrue((CompanionClient.seqOf(first) ?: 0) > 0)
     }
 
-    @Test fun signBleCommandInjectsSigNotToken() {
-        val body = "{\"cmd\":\"launch\",\"seq\":1," +
-            "\"id\":\"11111111-2222-3333-4444-555555555555\"," +
-            "\"ts\":1700000000000,\"package\":\"com.example\"}"
-        val signed = CompanionClient.signBleCommand(body, token)
-        assertTrue(
-            signed.contains(
-                "\"sig\":\"11e5b37456e075e857e90bf842b1fc1efe36f769cd6368" +
-                    "cfc9d229ab9b0a7fd4\""
-            )
-        )
-        assertFalse(signed.contains(token))
-        assertFalse(signed.contains("\"token\""))
-    }
-
     @Test fun nonceIsRandomHex() {
         val a = HmacAuth.newNonce()
         assertEquals(32, a.length)

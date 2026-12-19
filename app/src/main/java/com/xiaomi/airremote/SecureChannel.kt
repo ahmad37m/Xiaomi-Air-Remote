@@ -24,7 +24,7 @@ import javax.security.auth.x500.X500Principal
  * during the pairing window. Every later request carries a random
  * nonce plus HMAC-SHA256 over (nonce, path, material) where material
  * is the hex SHA-256 of the body, or the file name for upload /
- * download. BLE commands carry HMAC over (id, cmd, ts) instead.
+ * download. BLE commands carry HMAC over the complete canonical body.
  *
  * MUST stay byte-identical to the companion copy in
  * companion/.../Protocol.kt; both test suites pin the same vectors.
