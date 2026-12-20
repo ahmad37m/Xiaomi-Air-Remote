@@ -6,11 +6,8 @@ captures/
 .externalNativeBuild/
 .cxx/
 
-# Local configuration (SDK paths, signing secrets)
+# Local configuration (SDK paths)
 local.properties
-keystore.properties
-*.keystore
-*.jks
 
 # Android Studio / IDE
 .idea/
