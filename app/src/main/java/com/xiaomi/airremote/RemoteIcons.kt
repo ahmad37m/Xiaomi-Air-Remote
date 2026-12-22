@@ -319,12 +319,15 @@ internal class TouchPadBackground(
 }
 
 /** Power symbol drawn like the original remote: broken circle + stem. */
-internal fun Context.powerIconDrawable(iconDp: Int = 26): BitmapDrawable {
+internal fun Context.powerIconDrawable(
+    iconDp: Int = 26,
+    color: Int = RemoteTheme.accent
+): BitmapDrawable {
     val size = dp(iconDp)
     val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
     val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-        color = RemoteTheme.accent
+        this.color = color
         style = android.graphics.Paint.Style.STROKE
         strokeWidth = dp(3).toFloat()
         strokeCap = android.graphics.Paint.Cap.ROUND

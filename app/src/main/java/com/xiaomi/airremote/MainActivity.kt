@@ -626,8 +626,9 @@ class MainActivity : Activity() {
             textAlignment = View.TEXT_ALIGNMENT_CENTER
             contentDescription = "طاقة"
             background = centeredIconBackground(
-                Color.rgb(24, 23, 20), accentColor,
-                powerIconDrawable(46), radius = 44, iconSize = 46
+                Color.rgb(24, 18, 18), Color.rgb(232, 64, 64),
+                powerIconDrawable(46, Color.rgb(240, 80, 80)),
+                radius = 44, iconSize = 46
             )
             setTextColor(accentColor)
             setOnLongClickListener { view ->
@@ -644,7 +645,7 @@ class MainActivity : Activity() {
         }
         powerColumn.addView(powerButton, LinearLayout.LayoutParams(dp(88), dp(88)))
         powerColumn.addView(
-            makeText("تشغيل / إيقاف", 11f, mutedColor).apply {
+            makeText("التشغيل", 12f, mutedColor).apply {
                 includeFontPadding = true
                 maxLines = 1
             },
@@ -703,7 +704,7 @@ class MainActivity : Activity() {
             assistantButton, LinearLayout.LayoutParams(dp(88), dp(88))
         )
         assistantColumn.addView(
-            makeText("المساعد الصوتي", 11f, mutedColor).apply {
+            makeText("مساعد Google", 12f, mutedColor).apply {
                 includeFontPadding = true
                 maxLines = 1
             },
@@ -728,8 +729,8 @@ class MainActivity : Activity() {
             setPadding(0, 0, 0, 0)
             contentDescription = "Share Screen / TV Mirror"
             background = centeredIconBackground(
-                Color.TRANSPARENT, 0, shareIconDrawable(26),
-                radius = 22, iconSize = 26
+                Color.rgb(24, 23, 20), goldStroke(),
+                shareIconDrawable(26), radius = 24, iconSize = 26
             )
         }
         headerTop.addView(shareHeaderButton, LinearLayout.LayoutParams(dp(48), dp(48)))
@@ -737,8 +738,8 @@ class MainActivity : Activity() {
             setPadding(0, 0, 0, 0)
             contentDescription = "الإعدادات"
             background = centeredIconBackground(
-                Color.TRANSPARENT, 0, gearIconDrawable(26),
-                radius = 22, iconSize = 26
+                Color.rgb(24, 23, 20), goldStroke(),
+                gearIconDrawable(26), radius = 24, iconSize = 26
             )
         }
         headerTop.addView(settingsButton, LinearLayout.LayoutParams(dp(48), dp(48)))
@@ -1089,7 +1090,7 @@ class MainActivity : Activity() {
             textSize = 11f
             contentDescription = "تطبيقات الشاشة"
         }
-        bottomItems["keyboard"] = makeButton("كتابة") {
+        bottomItems["keyboard"] = makeButton("إدخال نص") {
             showKeyboardDialog()
         }.apply {
             textSize = 11f
@@ -1111,7 +1112,9 @@ class MainActivity : Activity() {
                 item.includeFontPadding = true
                 item.gravity = Gravity.CENTER
                 item.maxLines = 1
-                item.background = null
+                item.background = shape(
+                    Color.rgb(24, 23, 20), 18, goldStroke()
+                )
                 item.compoundDrawablePadding = dp(3)
                 item.setCompoundDrawables(
                     null,
@@ -1141,6 +1144,73 @@ class MainActivity : Activity() {
                 renderBottomBar()
             }
         }
+        // «المزيد» drawer: secondary features one tap away at the
+        // bottom, collapsed to a handle so the remote stays clean.
+        val morePanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = shape(Color.rgb(18, 17, 16), 24, goldStroke())
+            setPadding(dp(10), dp(4), dp(10), dp(10))
+        }
+        val moreItems = horizontalRow().apply {
+            visibility = View.GONE
+        }
+        fun moreItem(icon: String, label: String, action: () -> Unit) {
+            val column = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+            }
+            column.addView(
+                makeButton(icon) { action() }.apply {
+                    textSize = 22f
+                    contentDescription = label
+                    background = shape(
+                        Color.rgb(24, 23, 20), 30, goldStroke()
+                    )
+                    setTextColor(accentColor)
+                },
+                LinearLayout.LayoutParams(dp(60), dp(60))
+            )
+            column.addView(
+                makeText(label, 10.5f, mutedColor).apply {
+                    includeFontPadding = true
+                    maxLines = 1
+                },
+                LinearLayout.LayoutParams(-1, dp(20))
+            )
+            moreItems.addView(
+                column, LinearLayout.LayoutParams(0, -2, 1f)
+            )
+        }
+        moreItem("📁", "نقل الملفات") {
+            showFileTransferDirectionDialog()
+        }
+        moreItem("📺", "عكس الشاشة") { showShareScreenDialog() }
+        moreItem("🎬", "بث Cast") { requestNativeCast() }
+        moreItem("📷", "الكاميرا") { requestCameraCast() }
+        moreItem("🎙", "الميكروفون") { requestMicCast() }
+        moreItem("🛠", "الصيانة") { showMaintenanceDialog() }
+        lateinit var moreHandle: TextView
+        moreHandle = makeButton("المزيد  ⌃") {
+            val open = moreItems.visibility != View.VISIBLE
+            moreItems.visibility =
+                if (open) View.VISIBLE else View.GONE
+            moreHandle.text =
+                if (open) "المزيد  ⌄" else "المزيد  ⌃"
+        }.apply {
+            textSize = 13f
+            background = null
+            setTextColor(accentColor)
+            contentDescription = "المزيد"
+        }
+        morePanel.addView(
+            moreHandle, LinearLayout.LayoutParams(-1, dp(40))
+        )
+        morePanel.addView(moreItems, LinearLayout.LayoutParams(-1, -2))
+        root.addView(morePanel, LinearLayout.LayoutParams(-1, -2).apply {
+            topMargin = dp(6)
+            bottomMargin = dp(6)
+        })
+
         root.addView(bottomBar, LinearLayout.LayoutParams(-1, dp(68)))
 
         val frame = android.widget.FrameLayout(this).apply {
