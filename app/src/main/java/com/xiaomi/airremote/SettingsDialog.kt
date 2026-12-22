@@ -209,10 +209,33 @@ internal fun MainActivity.showSettingsDialog() {
             bottomMargin = dp(8)
         }
     )
+    form.addView(
+        makeText(savedDeviceSummary(), 12.5f, mutedColor, true).apply {
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            includeFontPadding = true
+            setLineSpacing(0f, 1.2f)
+        },
+        LinearLayout.LayoutParams(-1, -2).apply {
+            bottomMargin = dp(8)
+        }
+    )
     addButton(goldButton("الاتصال") {
         dialog.dismiss()
         showConnectionOptions()
     }, 56)
+    addButton(plainButton("إيقاظ الشاشة") {
+        dialog.dismiss()
+        wakeSavedTv(explicit = true)
+    }, 48)
+    addButton(plainButton("الدليل السريع") {
+        dialog.dismiss()
+        showFirstRunGuide()
+    }, 48)
+    addButton(plainButton("فتح تطبيقات الشاشة") {
+        dialog.dismiss()
+        showTvAppsLaunchDialog()
+    }, 48)
     form.addView(
         makeText(
             requiredPermissions().joinToString("\n") {
@@ -451,7 +474,7 @@ internal fun MainActivity.clearPairingData() {
     val editor = prefs.edit()
     for (key in listOf(
         "companion_token", "companion_host",
-        "wifi_host", "wifi_adb_paired",
+        "wifi_host", "tv_mac", "tv_name", "wifi_adb_paired",
         "atv_voice_paired", "atv_voice_host",
         "atv_voice_cert_sha256",
         "companion_signing_sha256", "companion_apk_sha256"

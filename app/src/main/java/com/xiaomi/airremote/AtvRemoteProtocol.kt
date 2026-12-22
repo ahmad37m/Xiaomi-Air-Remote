@@ -229,6 +229,15 @@ object AtvRemoteProtocol {
     fun remoteVoiceEnd(sessionId: Int): ByteArray =
         bytesField(32, varintField(1, sessionId.toLong()))
 
+    /**
+     * RemoteAppLinkLaunchRequest (field 90, app_link = 1): the TV
+     * resolves the link to the installed app and opens it. This
+     * is how app buttons on physical remotes launch apps, and it
+     * needs no companion on the TV.
+     */
+    fun remoteAppLinkLaunch(appLink: String): ByteArray =
+        bytesField(90, stringField(1, appLink))
+
     /** Features the TV supports, from a remote_configure message. */
     fun parseConfigureFeatures(message: ByteArray): Int? {
         val configure = firstBytes(parseFields(message), 1) ?: return null

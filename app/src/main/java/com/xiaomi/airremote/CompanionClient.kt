@@ -282,7 +282,7 @@ object CompanionClient {
         throw lastError ?: IllegalStateException("تعذر الاتصال بالمرافق")
     }
 
-    const val EXPECTED_COMPANION_VERSION = "1.0.9"
+    const val EXPECTED_COMPANION_VERSION = "1.0.12"
 
     /**
      * Top-level string field, fully unescaped. (The historical regex

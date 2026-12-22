@@ -1454,6 +1454,22 @@ class CompanionService private constructor(private val appContext: Context) {
                 .firstOrNull { !it.isLoopbackAddress && it is java.net.Inet4Address }
                 ?.hostAddress.orEmpty()
         }.getOrDefault("")
+        // The phone remembers this while the TV is awake so it can
+        // wake the box later (Wake-on-LAN) when it stops answering.
+        val mac = runCatching {
+            java.net.NetworkInterface.getNetworkInterfaces().toList()
+                .firstOrNull { iface ->
+                    iface.isUp && !iface.isLoopback &&
+                        iface.inetAddresses.toList().any {
+                            !it.isLoopbackAddress &&
+                                it is java.net.Inet4Address
+                        } &&
+                        (iface.hardwareAddress?.size ?: 0) == 6
+                }
+                ?.hardwareAddress
+                ?.joinToString(":") { "%02X".format(it) }
+                .orEmpty()
+        }.getOrDefault("")
         return Protocol.okJson(
             "\"app\":\"mi-remote-companion\",\"version\":\"" +
                 Protocol.escape(companionVersion()) + "\"," +
@@ -1465,6 +1481,7 @@ class CompanionService private constructor(private val appContext: Context) {
                 "\"height\":${resources.displayMetrics.heightPixels}," +
                 "\"accessibility\":${TypingAccessibilityService.instance != null}," +
                 "\"ip\":\"${Protocol.escape(ip)}\"," +
+                "\"mac\":\"${Protocol.escape(mac)}\"," +
                 "\"storageFreeMb\":$storage,\"memoryFreeMb\":$memory," +
                 "\"lastError\":\"${Protocol.escape(
                     CompanionPrefs.lastError(appContext).orEmpty()

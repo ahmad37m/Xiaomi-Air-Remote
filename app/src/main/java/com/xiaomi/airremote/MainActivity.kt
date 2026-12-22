@@ -459,10 +459,23 @@ class MainActivity : Activity() {
         // button press, no data entry. The connect button remains
         // only for first setup / manual retry.
         autoConnectOnOpen()
+        // One-time short guide (connection, touchpad, air mouse,
+        // waking the TV); never repeats by itself.
+        maybeShowFirstRunGuide()
         handleShareIntent(intent)
     }
 
     @Volatile internal var lastAutoConnectAt = 0L
+
+    // Wake-on-LAN rate limit and single-flight TV discovery:
+    // overlapping discoveries used to stack up from the heartbeat,
+    // auto-connect and feature entry points, competing with each
+    // other and delaying the one that would have found the TV.
+    @Volatile internal var lastWakeSentAt = 0L
+    internal val discoveryLock = Any()
+    internal var discoveryInFlight = false
+    internal val pendingDiscoveryCallbacks =
+        mutableListOf<(Boolean) -> Unit>()
 
     /**
      * Silent auto-connect on open: network discovery
@@ -591,7 +604,16 @@ class MainActivity : Activity() {
             setMargins(0, 0, dp(8), 0)
         })
 
-        val powerButton = makeButton("") { sendConsumer(0x0030) }.apply {
+        val powerButton = makeButton("") {
+            // Awake and reachable: normal power toggle. Asleep or
+            // unreachable: wake the saved TV instead of sending a
+            // key nothing receives, then rediscover it quietly.
+            if (hidConnected() || companionConnected) {
+                sendConsumer(0x0030)
+            } else if (!wakeSavedTv(explicit = true)) {
+                sendConsumer(0x0030)
+            }
+        }.apply {
             setPadding(0, 0, 0, 0)
             gravity = Gravity.CENTER
             textAlignment = View.TEXT_ALIGNMENT_CENTER
@@ -1934,10 +1956,16 @@ class MainActivity : Activity() {
             .show()
     }
 
-    /** Single tap opens the app directly on the TV via the companion. */
+    /**
+     * Single tap opens the app directly on the TV via the
+     * companion. Only when the companion is absent does the
+     * direct launch link over the Wi-Fi remote take over, so
+     * favorites still open with no companion installed.
+     */
     internal fun launchTvApp(packageName: String) {
         val label = shortcutLabel(packageName)
         if (companionTarget() == null) {
+            if (launchTvAppByLink(packageName, label)) return
             showCompanionNeededOnce("فتح $label من المفضلة")
             return
         }
@@ -2891,6 +2919,7 @@ class MainActivity : Activity() {
                         }
                         if (CompanionClient.isOk(response)) {
                             linkFailures = 0
+                            rememberTvFromStatus(response)
                             lastSystemState = CompanionStatusText.describe(response)
                             maybeOfferCompanionUpdate(response)
                             val access =

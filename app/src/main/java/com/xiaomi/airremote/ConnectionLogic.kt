@@ -188,6 +188,9 @@ internal fun MainActivity.autoConnectOnOpen(retry: Boolean = true) {
     discoverCompanionHost {
         val target = companionTarget()
         if (target == null) {
+            // Saved TV not answering: it may be asleep. Wake it
+            // silently (rate-limited) and rediscover; no notice.
+            wakeSavedTv(explicit = false)
             if (retry) {
                 Handler(Looper.getMainLooper()).postDelayed({
                     if (!companionConnected) {
@@ -206,10 +209,16 @@ internal fun MainActivity.autoConnectOnOpen(retry: Boolean = true) {
                         attempts = 1
                     )
                 }
-                CompanionClient.isOk(response)
+                if (CompanionClient.isOk(response)) {
+                    rememberTvFromStatus(response)
+                    true
+                } else {
+                    false
+                }
             }.getOrDefault(false)
             companionConnected = ok
             renderConnectionState()
+            if (!ok) wakeSavedTv(explicit = false)
             if (!ok && retry) {
                 Handler(Looper.getMainLooper()).postDelayed({
                     if (!companionConnected) {
@@ -321,7 +330,35 @@ internal fun MainActivity.showWifiSetupNeededDialog(reason: String) {
  * ADB is only the one-time setup that installs/pairs it -- never
  * needed per transfer.
  */
+/**
+ * Single-flight discovery: the heartbeat, auto-connect and
+ * feature entry points all ask at once; they share one discovery
+ * and every caller still gets its callback exactly once, instead
+ * of stacked mDNS/subnet scans delaying each other.
+ */
 internal fun MainActivity.discoverCompanionHost(onDone: (Boolean) -> Unit) {
+    synchronized(discoveryLock) {
+        if (discoveryInFlight) {
+            pendingDiscoveryCallbacks += onDone
+            return
+        }
+        discoveryInFlight = true
+    }
+    discoverCompanionHostOnce { ready ->
+        val waiting: List<(Boolean) -> Unit>
+        synchronized(discoveryLock) {
+            discoveryInFlight = false
+            waiting = pendingDiscoveryCallbacks.toList()
+            pendingDiscoveryCallbacks.clear()
+        }
+        onDone(ready)
+        waiting.forEach { it(ready) }
+    }
+}
+
+private fun MainActivity.discoverCompanionHostOnce(
+    onDone: (Boolean) -> Unit
+) {
     val prefs = getSharedPreferences(
         "xiaomi_air_remote", Context.MODE_PRIVATE
     )
@@ -336,7 +373,7 @@ internal fun MainActivity.discoverCompanionHost(onDone: (Boolean) -> Unit) {
         ?.length ?: 0) >= 32
     activityScope.launch {
         val found = runCatching {
-            TvDiscovery.discover(this@discoverCompanionHost)
+            TvDiscovery.discover(this@discoverCompanionHostOnce)
         }.getOrNull()
         if (found != null) {
             prefs.edit()
@@ -1586,6 +1623,17 @@ internal fun MainActivity.showConnectionOptions() {
         setPadding(dp(20), dp(12), dp(20), dp(4))
     }
     lateinit var dialog: AlertDialog
+    form.addView(
+        makeText(savedDeviceSummary(), 12.5f, mutedColor, true).apply {
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            includeFontPadding = true
+            setLineSpacing(0f, 1.2f)
+        },
+        LinearLayout.LayoutParams(-1, -2).apply {
+            bottomMargin = dp(10)
+        }
+    )
     val bluetoothButton = makeButton(
         "اتصال بلوتوث — $bluetoothState"
     ) {
@@ -1603,7 +1651,17 @@ internal fun MainActivity.showConnectionOptions() {
         // Independent: Wi-Fi connects even if Bluetooth failed.
         startWifiConnection()
     }
-    form.addView(wifiButton, LinearLayout.LayoutParams(-1, dp(56)))
+    form.addView(
+        wifiButton,
+        LinearLayout.LayoutParams(-1, dp(56)).apply {
+            bottomMargin = dp(10)
+        }
+    )
+    val wakeButton = makeButton("إيقاظ الشاشة") {
+        dialog.dismiss()
+        wakeSavedTv(explicit = true)
+    }
+    form.addView(wakeButton, LinearLayout.LayoutParams(-1, dp(56)))
     dialog = themedBuilder()
         .setTitle("الاتصال")
         .setView(form)
