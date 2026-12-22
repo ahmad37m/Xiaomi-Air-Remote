@@ -97,10 +97,16 @@ internal fun MainActivity.connectionStatusText(): String =
 internal fun MainActivity.renderConnectionState() {
     if (!headerViewsInitialized()) return
     if (voiceTalking) return
-    status.text = "● " + ConnectionStatus.shortText(
-        bluetooth = hidConnected(),
-        wifi = companionConnected || atvRemote.isPaired
-    )
+    val anyConnected = hidConnected() ||
+        companionConnected || atvRemote.isPaired
+    status.text = if (anyConnected) {
+        "● " + ConnectionStatus.shortText(
+            bluetooth = hidConnected(),
+            wifi = companionConnected || atvRemote.isPaired
+        ) + " ▾"
+    } else {
+        "● اتصال ▾"
+    }
     status.setTextColor(
         when {
             (companionConnected || atvRemote.isPaired) &&
@@ -110,9 +116,9 @@ internal fun MainActivity.renderConnectionState() {
             else -> mutedColor
         }
     )
-    connectButton.text = "اتصال"
-    // Always visible: pressing it shows the two options
-    // (Bluetooth first, then Wi-Fi), each with its state.
+    // The header pill is the connection button: always visible,
+    // one tap shows the two independent options (Bluetooth first,
+    // then Wi-Fi), each with its state. Neither is forced.
     connectButton.visibility = View.VISIBLE
 }
 

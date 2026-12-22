@@ -254,7 +254,8 @@ internal fun Context.bottomIconDrawable(id: String, color: Int): BitmapDrawable 
  * explicitly (it was an inner class of the activity before).
  */
 internal class TouchPadBackground(
-    private val context: Context
+    private val context: Context,
+    private val showRings: Boolean = true
 ) : android.graphics.drawable.Drawable() {
     override fun draw(canvas: Canvas) {
         val rect = android.graphics.RectF(bounds)
@@ -268,6 +269,17 @@ internal class TouchPadBackground(
             )
         }
         canvas.drawRoundRect(rect, context.dp(24).toFloat(), context.dp(24).toFloat(), fill)
+        if (!showRings) {
+            val plainBorder = context.strokePaint(context.goldStroke(), 1)
+            val plainInset = plainBorder.strokeWidth / 2f
+            canvas.drawRoundRect(
+                android.graphics.RectF(
+                    rect.left + plainInset, rect.top + plainInset,
+                    rect.right - plainInset, rect.bottom - plainInset
+                ), context.dp(24).toFloat(), context.dp(24).toFloat(), plainBorder
+            )
+            return
+        }
         val cx = rect.centerX()
         val cy = rect.centerY()
         val maxR = minOf(rect.width(), rect.height()) * 0.48f
