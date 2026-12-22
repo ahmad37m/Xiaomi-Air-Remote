@@ -54,6 +54,8 @@ kotlin {
 dependencies {
     implementation("com.github.rhythmcache:adb-kt:1.0.13")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
+    implementation("androidx.mediarouter:mediarouter:1.7.0")
+    implementation("com.google.android.gms:play-services-cast-framework:22.3.0")
     testImplementation("junit:junit:4.13.2")
 }
 

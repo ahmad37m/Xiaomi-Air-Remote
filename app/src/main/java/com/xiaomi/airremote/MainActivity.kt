@@ -167,6 +167,13 @@ class MainActivity : Activity() {
     internal var touchMoved = false
     internal var touchRemainderX = 0f
     internal var touchRemainderY = 0f
+    internal var touchDownAtMs = 0L
+    internal var touchGestureFired = false
+    internal var twoFingerStartY = 0f
+    internal var twoFingerVolumeSteps = 0
+    internal val touchGestureHandler =
+        android.os.Handler(android.os.Looper.getMainLooper())
+    internal var longPressBackRunnable: Runnable? = null
 
 
     internal val touchSlop by lazy {
@@ -2049,10 +2056,99 @@ class MainActivity : Activity() {
                 touchMoved = false
                 touchRemainderX = 0f
                 touchRemainderY = 0f
+                touchDownAtMs = event.eventTime
+                touchGestureFired = false
+                twoFingerVolumeSteps = 0
+                // Stationary long press on the pad = Back, only in
+                // touch mode and only while the finger stays put.
+                longPressBackRunnable?.let {
+                    touchGestureHandler.removeCallbacks(it)
+                }
+                if (controlMode == ControlMode.TOUCH &&
+                    TouchGestures.enabled(
+                        this, TouchGestures.KEY_LONG_PRESS_BACK
+                    )
+                ) {
+                    val runnable = Runnable {
+                        if (!touchMoved && !touchGestureFired) {
+                            touchGestureFired = true
+                            view.performHapticFeedback(
+                                HapticFeedbackConstants.LONG_PRESS
+                            )
+                            sendConsumer(0x0224)
+                        }
+                    }
+                    longPressBackRunnable = runnable
+                    touchGestureHandler.postDelayed(runnable, 650)
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                // Second finger: cancel the long-press and arm the
+                // two-finger gestures; cursor movement pauses.
+                longPressBackRunnable?.let {
+                    touchGestureHandler.removeCallbacks(it)
+                }
+                if (event.pointerCount == 2) {
+                    twoFingerStartY =
+                        (event.getY(0) + event.getY(1)) / 2f
+                    twoFingerVolumeSteps = 0
+                    touchMoved = true
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (event.pointerCount == 2 &&
+                    controlMode == ControlMode.TOUCH &&
+                    !touchGestureFired
+                ) {
+                    val dy = (event.getY(0) + event.getY(1)) / 2f -
+                        twoFingerStartY
+                    val quick = event.eventTime - touchDownAtMs < 350
+                    if (quick && abs(dy) < touchSlop * 2 &&
+                        TouchGestures.enabled(
+                            this,
+                            TouchGestures.KEY_TWO_FINGER_TAP_HOME
+                        )
+                    ) {
+                        touchGestureFired = true
+                        view.performHapticFeedback(
+                            HapticFeedbackConstants.LONG_PRESS
+                        )
+                        sendConsumer(0x0223)
+                    }
+                }
                 return true
             }
 
             MotionEvent.ACTION_MOVE -> {
+                if (event.pointerCount >= 2) {
+                    if (controlMode == ControlMode.TOUCH &&
+                        TouchGestures.enabled(
+                            this,
+                            TouchGestures.KEY_TWO_FINGER_VOLUME
+                        )
+                    ) {
+                        val centerY =
+                            (event.getY(0) + event.getY(1)) / 2f
+                        val steps = TouchGestures.volumeSteps(
+                            centerY - twoFingerStartY
+                        )
+                        while (twoFingerVolumeSteps < steps) {
+                            sendConsumer(0x00E9)
+                            twoFingerVolumeSteps++
+                            touchGestureFired = true
+                        }
+                        while (twoFingerVolumeSteps > steps) {
+                            sendConsumer(0x00EA)
+                            twoFingerVolumeSteps--
+                            touchGestureFired = true
+                        }
+                    }
+                    return true
+                }
                 if (controlMode == ControlMode.AIR) {
                     // Air surface: movement comes from pointing the
                     // phone; touching only marks a tap, never drags.
@@ -2080,6 +2176,9 @@ class MainActivity : Activity() {
                     abs(event.y - touchDownY) > touchSlop
                 ) {
                     touchMoved = true
+                    longPressBackRunnable?.let {
+                        touchGestureHandler.removeCallbacks(it)
+                    }
                 }
 
                 if (dx != 0 || dy != 0) {
@@ -2093,8 +2192,11 @@ class MainActivity : Activity() {
 
             MotionEvent.ACTION_UP -> {
                 view.parent.requestDisallowInterceptTouchEvent(false)
+                longPressBackRunnable?.let {
+                    touchGestureHandler.removeCallbacks(it)
+                }
 
-                if (!touchMoved) {
+                if (!touchMoved && !touchGestureFired) {
                     clickInApp()
                 }
 
@@ -2104,6 +2206,9 @@ class MainActivity : Activity() {
 
             MotionEvent.ACTION_CANCEL -> {
                 view.parent.requestDisallowInterceptTouchEvent(false)
+                longPressBackRunnable?.let {
+                    touchGestureHandler.removeCallbacks(it)
+                }
                 sendMouse(0, 0, 0, 0)
                 touchMoved = true
                 return true
@@ -3060,6 +3165,9 @@ class MainActivity : Activity() {
         val filesGroup = group()
         option(filesGroup, "📁  ⇄  📺", "نقل الملفات") {
             showFileTransferDirectionDialog()
+        }
+        option(filesGroup, "🎬  ➜  📺", "بث وسائط Cast") {
+            requestNativeCast()
         }
         option(filesGroup, "📷  ➜  📺", "كاميرا الجوال على الشاشة") {
             requestCameraCast()
@@ -4564,6 +4672,11 @@ class MainActivity : Activity() {
         requestCode: Int, resultCode: Int, data: Intent?
     ) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 7009) {
+            if (resultCode != RESULT_OK || data == null) return
+            data.data?.let { startNativeCast(it) }
+            return
+        }
         if (requestCode == 7003) {
             if (resultCode != RESULT_OK || data == null) return
             data.data?.let { startCastMedia(it) }

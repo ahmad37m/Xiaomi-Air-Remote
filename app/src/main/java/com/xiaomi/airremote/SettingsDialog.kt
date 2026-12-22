@@ -346,6 +346,48 @@ internal fun MainActivity.showSettingsDialog() {
         includeFontPadding = true
     }, 56)
 
+    // ---- لوحة اللمس والصوت ----
+    section("لوحة اللمس والصوت")
+    fun gestureToggle(label: String, key: String) {
+        val on = TouchGestures.enabled(this, key)
+        addButton(makeButton(
+            "$label: ${if (on) "مفعّلة" else "متوقفة"}"
+        ) {
+            TouchGestures.setEnabled(this, key, !on)
+            dialog.dismiss()
+            showSettingsDialog()
+        }.apply {
+            background = shape(
+                if (on) Color.rgb(58, 48, 24)
+                else Color.rgb(42, 42, 48),
+                16,
+                if (on) accentColor else goldStroke()
+            )
+            setTextColor(if (on) accentColor else whiteColor)
+            includeFontPadding = true
+        }, 48)
+    }
+    gestureToggle(
+        "ضغط مطوّل على اللوحة: رجوع",
+        TouchGestures.KEY_LONG_PRESS_BACK
+    )
+    gestureToggle(
+        "نقر بإصبعين: الرئيسية",
+        TouchGestures.KEY_TWO_FINGER_TAP_HOME
+    )
+    gestureToggle(
+        "سحب بإصبعين: الصوت",
+        TouchGestures.KEY_TWO_FINGER_VOLUME
+    )
+    addButton(plainButton("🎙  أمر صوتي محلي") {
+        dialog.dismiss()
+        startLocalVoiceCommand()
+    }, 48)
+    addButton(plainButton("🎬  بث وسائط Cast") {
+        dialog.dismiss()
+        requestNativeCast()
+    }, 48)
+
     // ---- تقرير الأخطاء ----
     section("تقرير الأخطاء")
     val errorReportText = makeText(
