@@ -14,4 +14,12 @@ internal object ConnectionStatus {
         wifi -> "الوايفاي متصل • البلوتوث غير متصل"
         else -> "البلوتوث والوايفاي غير متصلين"
     }
+
+    /** One-word header status, readable at a glance. */
+    fun shortText(bluetooth: Boolean, wifi: Boolean): String = when {
+        bluetooth && wifi -> "متصل"
+        bluetooth -> "بلوتوث"
+        wifi -> "وايفاي"
+        else -> "غير متصل"
+    }
 }

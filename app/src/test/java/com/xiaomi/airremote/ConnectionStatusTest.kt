@@ -30,6 +30,26 @@ class ConnectionStatusTest {
     }
 
     @Test
+    fun `header status is one word`() {
+        assertEquals(
+            "متصل",
+            ConnectionStatus.shortText(bluetooth = true, wifi = true)
+        )
+        assertEquals(
+            "بلوتوث",
+            ConnectionStatus.shortText(bluetooth = true, wifi = false)
+        )
+        assertEquals(
+            "وايفاي",
+            ConnectionStatus.shortText(bluetooth = false, wifi = true)
+        )
+        assertEquals(
+            "غير متصل",
+            ConnectionStatus.shortText(bluetooth = false, wifi = false)
+        )
+    }
+
+    @Test
     fun `neither connection up`() {
         assertEquals(
             "البلوتوث والوايفاي غير متصلين",

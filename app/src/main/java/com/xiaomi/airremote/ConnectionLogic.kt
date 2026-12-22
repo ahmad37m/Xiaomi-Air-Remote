@@ -97,7 +97,10 @@ internal fun MainActivity.connectionStatusText(): String =
 internal fun MainActivity.renderConnectionState() {
     if (!headerViewsInitialized()) return
     if (voiceTalking) return
-    status.text = "● " + connectionStatusText()
+    status.text = "● " + ConnectionStatus.shortText(
+        bluetooth = hidConnected(),
+        wifi = companionConnected || atvRemote.isPaired
+    )
     status.setTextColor(
         when {
             (companionConnected || atvRemote.isPaired) &&

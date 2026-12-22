@@ -599,7 +599,7 @@ class MainActivity : Activity() {
             includeFontPadding = true
             maxLines = 1
         }, LinearLayout.LayoutParams(-1, dp(30)))
-        status = makeText("● غير متصل", 11f, mutedColor, true).apply {
+        status = makeText("● غير متصل", 13f, mutedColor, true).apply {
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
             textAlignment = View.TEXT_ALIGNMENT_VIEW_START
             includeFontPadding = true
@@ -630,7 +630,10 @@ class MainActivity : Activity() {
                 powerIconDrawable(46), radius = 44, iconSize = 46
             )
             setTextColor(accentColor)
-            setOnLongClickListener {
+            setOnLongClickListener { view ->
+                view.performHapticFeedback(
+                    HapticFeedbackConstants.LONG_PRESS
+                )
                 if (!wifiKeyEvent(26, longPress = true)) wifiUnavailable()
                 true
             }
@@ -714,7 +717,7 @@ class MainActivity : Activity() {
             background = shape(Color.rgb(58, 48, 24), 16, accentColor)
             setTextColor(accentColor)
         }
-        headerActions.addView(connectButton, LinearLayout.LayoutParams(dp(76), dp(38)).apply {
+        headerActions.addView(connectButton, LinearLayout.LayoutParams(dp(84), dp(48)).apply {
             gravity = Gravity.CENTER_VERTICAL
             setMargins(dp(2), 0, dp(2), dp(24))
         })
@@ -729,7 +732,7 @@ class MainActivity : Activity() {
                 radius = 22, iconSize = 26
             )
         }
-        headerTop.addView(shareHeaderButton, LinearLayout.LayoutParams(dp(44), dp(44)))
+        headerTop.addView(shareHeaderButton, LinearLayout.LayoutParams(dp(48), dp(48)))
         val settingsButton = makeButton("") { showSettingsDialog() }.apply {
             setPadding(0, 0, 0, 0)
             contentDescription = "الإعدادات"
@@ -738,7 +741,7 @@ class MainActivity : Activity() {
                 radius = 22, iconSize = 26
             )
         }
-        headerTop.addView(settingsButton, LinearLayout.LayoutParams(dp(44), dp(44)))
+        headerTop.addView(settingsButton, LinearLayout.LayoutParams(dp(48), dp(48)))
         header.addView(headerTop, LinearLayout.LayoutParams(-1, dp(52)))
         header.addView(headerActions, LinearLayout.LayoutParams(-1, dp(112)).apply {
             topMargin = dp(8)
@@ -772,11 +775,11 @@ class MainActivity : Activity() {
             button.includeFontPadding = true
             button.maxLines = 1
             button.compoundDrawablePadding = dp(7)
-            modeSwitch.addView(button, LinearLayout.LayoutParams(0, dp(42), 1f).apply {
+            modeSwitch.addView(button, LinearLayout.LayoutParams(0, dp(48), 1f).apply {
                 setMargins(dp(2), 0, dp(2), 0)
             })
         }
-        root.addView(modeSwitch, LinearLayout.LayoutParams(-1, dp(52)).apply {
+        root.addView(modeSwitch, LinearLayout.LayoutParams(-1, dp(58)).apply {
             topMargin = dp(2)
             bottomMargin = dp(8)
         })
@@ -960,7 +963,7 @@ class MainActivity : Activity() {
                 setTextColor(accentColor)
             }
         }
-        mediaRow.addView(mediaButton("⏮", 0x00B6), LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+        mediaRow.addView(mediaButton("⏮", 0x00B6), LinearLayout.LayoutParams(0, dp(56), 1f).apply {
             setMargins(dp(2), 0, dp(2), 0)
         })
         mediaRow.addView(mediaButton("❚❚", 0x00CD).apply {
@@ -971,10 +974,10 @@ class MainActivity : Activity() {
                     setStroke(dp(1), accentColor)
                 }
             },
-            LinearLayout.LayoutParams(0, dp(48), 1.15f).apply {
+            LinearLayout.LayoutParams(0, dp(56), 1.15f).apply {
                 setMargins(dp(2), 0, dp(2), 0)
             })
-        mediaRow.addView(mediaButton("⏭", 0x00B5), LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+        mediaRow.addView(mediaButton("⏭", 0x00B5), LinearLayout.LayoutParams(0, dp(56), 1f).apply {
             setMargins(dp(2), 0, dp(2), 0)
         })
         // Volume per the user's spec: buttons only, no permanent bar.
@@ -1051,7 +1054,7 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(0, dp(48), 1f).apply {
                 setMargins(dp(1), 0, dp(1), 0)
             })
-        mediaColumn.addView(mediaRow, LinearLayout.LayoutParams(-1, dp(52)))
+        mediaColumn.addView(mediaRow, LinearLayout.LayoutParams(-1, dp(60)))
         refreshTvVolume()
         mediaPanel.addView(mediaColumn, LinearLayout.LayoutParams(0, -2, 1f))
 
@@ -1138,7 +1141,7 @@ class MainActivity : Activity() {
                 renderBottomBar()
             }
         }
-        root.addView(bottomBar, LinearLayout.LayoutParams(-1, dp(62)))
+        root.addView(bottomBar, LinearLayout.LayoutParams(-1, dp(68)))
 
         val frame = android.widget.FrameLayout(this).apply {
             addView(root)

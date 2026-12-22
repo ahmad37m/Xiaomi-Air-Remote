@@ -9,6 +9,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.View
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -83,7 +84,16 @@ internal fun Context.makeButton(
         background = shape(RemoteTheme.button, 18, goldStroke())
         isClickable = true
         isFocusable = true
-        setOnClickListener { onClick() }
+        // Ease of use basics: a comfortable thumb target and a
+        // light haptic tick confirming the press landed. Long
+        // presses elsewhere use the stronger LONG_PRESS feedback.
+        minimumHeight = dp(48)
+        setOnClickListener { view ->
+            view.performHapticFeedback(
+                HapticFeedbackConstants.KEYBOARD_TAP
+            )
+            onClick()
+        }
     }
 }
 
