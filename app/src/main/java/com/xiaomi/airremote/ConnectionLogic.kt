@@ -99,7 +99,12 @@ internal fun MainActivity.renderConnectionState() {
     if (voiceTalking) return
     val anyConnected = hidConnected() ||
         companionConnected || atvRemote.isPaired
-    status.text = if (anyConnected) {
+    // Two lines like the approved picture: state, then the TV
+    // name when one is saved (never an invented model name).
+    val tvName = getSharedPreferences(
+        "xiaomi_air_remote", android.content.Context.MODE_PRIVATE
+    ).getString("tv_name", null)?.takeIf { it.isNotBlank() }
+    val stateLine = if (anyConnected) {
         "● " + ConnectionStatus.shortText(
             bluetooth = hidConnected(),
             wifi = companionConnected || atvRemote.isPaired
@@ -107,6 +112,7 @@ internal fun MainActivity.renderConnectionState() {
     } else {
         "● اتصال ▾"
     }
+    status.text = if (tvName != null) "$stateLine\n$tvName" else stateLine
     status.setTextColor(
         when {
             (companionConnected || atvRemote.isPaired) &&

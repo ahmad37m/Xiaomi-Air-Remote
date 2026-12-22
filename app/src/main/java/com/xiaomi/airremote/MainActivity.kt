@@ -586,16 +586,17 @@ class MainActivity : Activity() {
         // sits between power and assistant any more.
         status = makeButton("\u25CF اتصال \u25BE") { handleConnectionButton() }.apply {
             contentDescription = "الاتصال بالبلوتوث أو الوايفاي"
-            textSize = 12.5f
-            maxLines = 1
+            textSize = 12f
+            maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
             includeFontPadding = true
+            setLineSpacing(0f, 1.0f)
             setPadding(dp(6), 0, dp(6), 0)
-            background = shape(Color.rgb(24, 23, 20), 22, goldStroke())
+            background = shape(Color.rgb(24, 23, 20), 24, goldStroke())
             setTextColor(mutedColor)
         }
         connectButton = status
-        headerTop.addView(status, LinearLayout.LayoutParams(dp(108), dp(44)).apply {
+        headerTop.addView(status, LinearLayout.LayoutParams(dp(112), dp(48)).apply {
             gravity = Gravity.CENTER_VERTICAL
             setMargins(0, 0, dp(8), 0)
         })
@@ -615,11 +616,24 @@ class MainActivity : Activity() {
             includeFontPadding = true
             maxLines = 1
         }, LinearLayout.LayoutParams(-1, dp(18)))
-        headerTop.addView(titleColumn, LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+        val titleRow = horizontalRow().apply {
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        titleRow.addView(titleColumn, LinearLayout.LayoutParams(0, dp(48), 1f))
+        titleRow.addView(
+            android.widget.ImageView(this).apply {
+                setImageDrawable(remoteIconDrawable(34))
+                contentDescription = null
+            },
+            LinearLayout.LayoutParams(dp(34), dp(34)).apply {
+                gravity = Gravity.CENTER_VERTICAL
+            }
+        )
+        headerTop.addView(titleRow, LinearLayout.LayoutParams(0, dp(48), 1f).apply {
             setMargins(0, 0, dp(8), 0)
         })
 
-        val powerButton = makeButton("") {
+        val powerButton = makeButton("التشغيل") {
             // Awake and reachable: normal power toggle. Asleep or
             // unreachable: wake the saved TV instead of sending a
             // key nothing receives, then rediscover it quietly.
@@ -629,16 +643,19 @@ class MainActivity : Activity() {
                 sendConsumer(0x0030)
             }
         }.apply {
-            setPadding(0, 0, 0, 0)
-            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, dp(14))
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
             textAlignment = View.TEXT_ALIGNMENT_CENTER
+            textSize = 12f
+            includeFontPadding = true
             contentDescription = "طاقة"
             background = centeredIconBackground(
                 Color.rgb(24, 18, 18), Color.rgb(232, 64, 64),
-                powerIconDrawable(46, Color.rgb(240, 80, 80)),
-                radius = 44, iconSize = 46
+                powerIconDrawable(52, Color.rgb(240, 80, 80)),
+                radius = 56, iconSize = 52,
+                iconTopInsetDp = 18, doubleRing = true
             )
-            setTextColor(accentColor)
+            setTextColor(mutedColor)
             setOnLongClickListener { view ->
                 view.performHapticFeedback(
                     HapticFeedbackConstants.LONG_PRESS
@@ -651,27 +668,20 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
         }
-        powerColumn.addView(powerButton, LinearLayout.LayoutParams(dp(72), dp(72)))
-        powerColumn.addView(
-            makeText("التشغيل", 12f, mutedColor).apply {
-                includeFontPadding = true
-                maxLines = 1
-            },
-            LinearLayout.LayoutParams(-1, dp(20))
-        )
-        headerActions.addView(
-            powerColumn, LinearLayout.LayoutParams(0, dp(92), 1f)
-        )
-        val assistantButton = makeButton("") {}.apply {
-            setPadding(0, 0, 0, 0)
-            gravity = Gravity.CENTER
+        powerColumn.addView(powerButton, LinearLayout.LayoutParams(dp(112), dp(112)))
+        val assistantButton = makeButton("مساعد Google") {}.apply {
+            setPadding(0, 0, 0, dp(14))
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
             textAlignment = View.TEXT_ALIGNMENT_CENTER
+            textSize = 12f
+            includeFontPadding = true
             contentDescription = "مساعد Google"
             background = centeredIconBackground(
                 Color.rgb(24, 23, 20), accentColor,
-                assistantIconDrawable(46), radius = 44, iconSize = 46
+                assistantIconDrawable(52), radius = 56, iconSize = 52,
+                iconTopInsetDp = 16, doubleRing = true
             )
-            setTextColor(accentColor)
+            setTextColor(whiteColor)
             // Tap opens the assistant UI; press-and-hold is push-to-talk:
             // the phone microphone streams to the TV assistant.
             setOnClickListener(null)
@@ -709,24 +719,22 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
         }
         assistantColumn.addView(
-            assistantButton, LinearLayout.LayoutParams(dp(72), dp(72))
+            assistantButton, LinearLayout.LayoutParams(dp(112), dp(112))
         )
-        assistantColumn.addView(
-            makeText("مساعد Google", 12f, mutedColor).apply {
-                includeFontPadding = true
-                maxLines = 1
-            },
-            LinearLayout.LayoutParams(-1, dp(20))
+        // Picture sides: assistant on the right, power on the
+        // left (RTL: the first child sits at the right).
+        headerActions.addView(
+            assistantColumn, LinearLayout.LayoutParams(0, dp(112), 1f)
         )
         headerActions.addView(
-            assistantColumn, LinearLayout.LayoutParams(0, dp(92), 1f)
+            powerColumn, LinearLayout.LayoutParams(0, dp(112), 1f)
         )
         val shareHeaderButton = makeButton("") { showShareScreenDialog() }.apply {
             setPadding(0, 0, 0, 0)
             contentDescription = "Share Screen / TV Mirror"
             background = centeredIconBackground(
                 Color.rgb(24, 23, 20), goldStroke(),
-                shareIconDrawable(26), radius = 24, iconSize = 26
+                castIconDrawable(26), radius = 24, iconSize = 26
             )
         }
         headerTop.addView(shareHeaderButton, LinearLayout.LayoutParams(dp(44), dp(44)).apply {
@@ -745,8 +753,8 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         })
         header.addView(headerTop, LinearLayout.LayoutParams(-1, dp(48)))
-        header.addView(headerActions, LinearLayout.LayoutParams(-1, dp(92)).apply {
-            topMargin = dp(6)
+        header.addView(headerActions, LinearLayout.LayoutParams(-1, dp(112)).apply {
+            topMargin = dp(4)
         })
         root.addView(header)
 
@@ -764,11 +772,11 @@ class MainActivity : Activity() {
             background = shape(Color.rgb(24, 24, 28), 26, goldStroke())
             setPadding(dp(4), dp(4), dp(4), dp(4))
         }
-        modeTouchButton = makeButton("اللمس") { setControlMode(ControlMode.TOUCH) }
+        modeTouchButton = makeButton("لمس") { setControlMode(ControlMode.TOUCH) }
             .apply { contentDescription = "وضع اللمس" }
-        modeNavButton = makeButton("التنقّل") { setControlMode(ControlMode.NAV) }
+        modeNavButton = makeButton("تنقل") { setControlMode(ControlMode.NAV) }
             .apply { contentDescription = "وضع التنقّل" }
-        modeAirButton = makeButton("الهوائي") { setControlMode(ControlMode.AIR) }
+        modeAirButton = makeButton("هوائي") { setControlMode(ControlMode.AIR) }
             .apply { contentDescription = "وضع الهوائي" }
         for (button in listOf(modeTouchButton, modeNavButton, modeAirButton)) {
             button.textSize = 13f
@@ -783,7 +791,7 @@ class MainActivity : Activity() {
         }
         root.addView(modeSwitch, LinearLayout.LayoutParams(-1, dp(50)).apply {
             topMargin = dp(2)
-            bottomMargin = dp(6)
+            bottomMargin = dp(4)
         })
 
         // Main interactive surface, as large as possible.
@@ -858,30 +866,30 @@ class MainActivity : Activity() {
             }
             elevation = dp(8).toFloat()
         }
-        fun dialButton(symbol: String, action: () -> Unit): TextView {
-            return makeText(symbol, 25f, whiteColor, true).apply {
-                contentDescription = when (symbol) {
-                    "▲" -> "أعلى"
-                    "▼" -> "أسفل"
-                    "◀" -> "يسار"
-                    "▶" -> "يمين"
-                    else -> symbol
+        fun dialButton(direction: String, action: () -> Unit): TextView {
+            return makeText("", 25f, whiteColor, true).apply {
+                contentDescription = when (direction) {
+                    "up" -> "أعلى"
+                    "down" -> "أسفل"
+                    "left" -> "يسار"
+                    else -> "يمين"
                 }
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(Color.rgb(44, 43, 40))
-                    setStroke(dp(1), goldStroke())
-                }
-                elevation = dp(5).toFloat()
+                // Bare gold chevron on the dial, as in the picture;
+                // the 62dp touch target is unchanged.
+                background = centeredIconBackground(
+                    Color.TRANSPARENT, 0,
+                    chevronIconDrawable(direction, 30),
+                    radius = 31, iconSize = 30
+                )
                 isClickable = true
                 isFocusable = true
                 setOnClickListener { action() }
             }
         }
-        val dialUp = dialButton("▲") { sendKey(0x52) }
-        val dialLeft = dialButton("◀") { sendKey(0x50) }
-        val dialRight = dialButton("▶") { sendKey(0x4F) }
-        val dialDown = dialButton("▼") { sendKey(0x51) }
+        val dialUp = dialButton("up") { sendKey(0x52) }
+        val dialLeft = dialButton("left") { sendKey(0x50) }
+        val dialRight = dialButton("right") { sendKey(0x4F) }
+        val dialDown = dialButton("down") { sendKey(0x51) }
         dial.addView(dialUp, FrameLayout.LayoutParams(dp(62), dp(62), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
             topMargin = dp(10)
         })
@@ -973,19 +981,13 @@ class MainActivity : Activity() {
         }
         controlArea.addView(navPad, FrameLayout.LayoutParams(-1, -1))
 
-        // Media + volume in a single panel, with a vertical volume
-        // rocker like the physical Xiaomi remote.
-        val mediaPanel = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = shape(Color.rgb(20, 20, 22), 24, goldStroke())
-            setPadding(dp(8), dp(5), dp(8), dp(5))
-            elevation = dp(3).toFloat()
+        // Media transport (prev/play/next) is not on the main
+        // surface in the approved picture; the row lives inside
+        // the open «المزيد» drawer instead, still one tap away.
+        val mediaRow = horizontalRow().apply {
+            background = shape(Color.rgb(20, 20, 22), 20, goldStroke())
+            setPadding(dp(8), dp(2), dp(8), dp(2))
         }
-        val mediaColumn = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        val mediaRow = horizontalRow()
         fun mediaButton(symbol: String, usage: Int): TextView {
             return makeButton(symbol) { sendConsumer(usage) }.apply {
                 contentDescription = when (usage) {
@@ -1056,11 +1058,9 @@ class MainActivity : Activity() {
             visibility = View.GONE
             background = shape(Color.rgb(42, 42, 48), 16, goldStroke())
         }
-        // volumeLabel floats as an overlay above the media panel
-        // (added at setContentView) so it never shifts buttons.
-        mediaColumn.addView(mediaRow, LinearLayout.LayoutParams(-1, dp(44)))
+        // volumeLabel floats as an overlay (added at
+        // setContentView) so it never shifts buttons.
         refreshTvVolume()
-        mediaPanel.addView(mediaColumn, LinearLayout.LayoutParams(0, -2, 1f))
 
         // Vertical volume rocker beside the control surface, as in
         // the approved picture: + on top, speaker + the TV's real
@@ -1134,9 +1134,6 @@ class MainActivity : Activity() {
         root.addView(controlRow, LinearLayout.LayoutParams(-1, 0, 1f).apply {
             bottomMargin = dp(6)
         })
-        root.addView(mediaPanel, LinearLayout.LayoutParams(-1, -2).apply {
-            bottomMargin = dp(6)
-        })
 
         // Bottom capsule bar: actions only.
         root.addView(View(this).apply {
@@ -1159,7 +1156,7 @@ class MainActivity : Activity() {
             textSize = 11f
             contentDescription = "رجوع"
         }
-        bottomItems["apps"] = makeButton("APPS") {
+        bottomItems["apps"] = makeButton("APPS\nالتطبيقات") {
             openTvAppsDrawer()
         }.apply {
             textSize = 11f
@@ -1177,7 +1174,7 @@ class MainActivity : Activity() {
         val savedOrder = bottomPrefs.getString("bottom_bar_order", null)
             ?.split(",")?.filter { it in bottomItems }
             ?.takeIf { it.size == bottomItems.size }
-            ?: bottomItems.keys.toList()
+            ?: listOf("back", "home", "apps", "keyboard")
         val bottomOrder = savedOrder.toMutableList()
         fun renderBottomBar() {
             bottomBar.removeAllViews()
@@ -1186,26 +1183,22 @@ class MainActivity : Activity() {
                 (item.parent as? android.view.ViewGroup)?.removeView(item)
                 item.includeFontPadding = true
                 item.gravity = Gravity.CENTER
-                item.maxLines = 1
+                item.maxLines = 2
+                item.setLineSpacing(0f, 1.0f)
                 item.background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
                     setColor(Color.rgb(24, 23, 20))
                     setStroke(dp(1), goldStroke())
                 }
-                item.textSize = 10.5f
+                item.textSize = if (id == "apps") 9f else 10.5f
                 item.setPadding(dp(2), dp(7), dp(2), dp(3))
                 item.compoundDrawablePadding = dp(2)
                 item.setCompoundDrawablesWithIntrinsicBounds(
                     null,
-                    bottomIconDrawable(
-                        id,
-                        if (id == "home") accentColor else whiteColor
-                    ),
+                    bottomIconDrawable(id, accentColor),
                     null, null
                 )
-                item.setTextColor(
-                    if (id == "home") accentColor else whiteColor
-                )
+                item.setTextColor(whiteColor)
                 bottomBar.addView(
                     item,
                     LinearLayout.LayoutParams(dp(70), dp(70)).apply {
@@ -1264,27 +1257,52 @@ class MainActivity : Activity() {
             showFileTransferDirectionDialog()
         }
         moreItem("📺", "عكس الشاشة") { showShareScreenDialog() }
-        moreItem("🎬", "بث Cast") { requestNativeCast() }
         moreItem("📷", "الكاميرا") { requestCameraCast() }
         moreItem("🎙", "الميكروفون") { requestMicCast() }
         moreItem("🛠", "الصيانة") { showMaintenanceDialog() }
+        val moreContent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        moreContent.addView(moreItems, LinearLayout.LayoutParams(-1, -2))
+        moreContent.addView(mediaRow, LinearLayout.LayoutParams(-1, dp(44)).apply {
+            topMargin = dp(4)
+        })
         lateinit var moreHandle: TextView
-        moreHandle = makeButton("المزيد  ⌄") {
-            val open = moreItems.visibility != View.VISIBLE
-            moreItems.visibility =
+        moreHandle = makeButton("المزيد  ⌃") {
+            val open = moreContent.visibility != View.VISIBLE
+            moreContent.visibility =
                 if (open) View.VISIBLE else View.GONE
             moreHandle.text =
-                if (open) "المزيد  ⌄" else "المزيد  ⌃"
+                if (open) "المزيد  ⌃" else "المزيد  ⌄"
         }.apply {
             textSize = 13f
             background = null
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            setPadding(dp(8), 0, 0, 0)
             setTextColor(accentColor)
             contentDescription = "المزيد"
         }
-        morePanel.addView(
-            moreHandle, LinearLayout.LayoutParams(-1, dp(32))
+        // Handle row as in the picture: «المزيد ⌃» at the right,
+        // a small gold pill in the centre.
+        val moreHandleRow = android.widget.FrameLayout(this)
+        moreHandleRow.addView(
+            moreHandle,
+            android.widget.FrameLayout.LayoutParams(-2, dp(32)).apply {
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            }
         )
-        morePanel.addView(moreItems, LinearLayout.LayoutParams(-1, -2))
+        moreHandleRow.addView(
+            View(this).apply {
+                background = shape(accentColor, 3)
+            },
+            android.widget.FrameLayout.LayoutParams(dp(44), dp(5)).apply {
+                gravity = Gravity.CENTER
+            }
+        )
+        morePanel.addView(
+            moreHandleRow, LinearLayout.LayoutParams(-1, dp(32))
+        )
+        morePanel.addView(moreContent, LinearLayout.LayoutParams(-1, -2))
         root.addView(bottomBar, LinearLayout.LayoutParams(-1, dp(74)))
         root.addView(morePanel, LinearLayout.LayoutParams(-1, -2).apply {
             topMargin = dp(4)
@@ -1299,7 +1317,7 @@ class MainActivity : Activity() {
                         // Above the media panel so the bubble never
                         // covers the +/- volume buttons.
                         gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                        bottomMargin = dp(252)
+                        bottomMargin = dp(238)
                     }
                 )
             }
@@ -1407,7 +1425,7 @@ class MainActivity : Activity() {
             textAlignment = View.TEXT_ALIGNMENT_VIEW_START
             maxLines = 1
         }, LinearLayout.LayoutParams(0, dp(24), 1f))
-        header.addView(makeButton("تعديل", { showManageShortcutsDialog() }).apply {
+        header.addView(makeButton("تعديل ✎", { showManageShortcutsDialog() }).apply {
             textSize = 12f
             background = null
             setTextColor(accentColor)
@@ -1631,7 +1649,15 @@ class MainActivity : Activity() {
             contentDescription = "إضافة تطبيق للمفضلة"
             setOnClickListener { showAddTvAppsDialog() }
             addView(makeText("+", 26f, accentColor, true).apply {
-                background = shape(Color.rgb(24, 23, 20), 16, goldStroke())
+                // Dashed circle, as in the approved picture.
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.rgb(24, 23, 20))
+                    setStroke(
+                        dp(1), goldStroke(),
+                        dp(5).toFloat(), dp(4).toFloat()
+                    )
+                }
             }, LinearLayout.LayoutParams(dp(52), dp(52)))
             addView(makeText("إضافة", 9.5f, mutedColor, true),
                 LinearLayout.LayoutParams(dp(74), dp(19)).apply {

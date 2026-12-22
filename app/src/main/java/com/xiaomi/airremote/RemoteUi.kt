@@ -46,14 +46,37 @@ internal fun Context.shape(
  */
 internal fun Context.centeredIconBackground(
     color: Int, stroke: Int, icon: BitmapDrawable,
-    radius: Int = 16, iconSize: Int = 26
+    radius: Int = 16, iconSize: Int = 26,
+    iconTopInsetDp: Int = 0, doubleRing: Boolean = false
 ): android.graphics.drawable.LayerDrawable {
     icon.gravity = Gravity.CENTER
-    return android.graphics.drawable.LayerDrawable(
+    val layers = if (doubleRing) {
+        // Outer ring + inner disc, like the approved picture's
+        // power/assistant circles.
+        arrayOf(
+            shape(color, radius, stroke),
+            shape(color, radius, stroke),
+            icon
+        )
+    } else {
         arrayOf(shape(color, radius, stroke), icon)
-    ).apply {
-        setLayerGravity(1, Gravity.CENTER)
-        setLayerSize(1, dp(iconSize), dp(iconSize))
+    }
+    val iconLayer = layers.lastIndex
+    return android.graphics.drawable.LayerDrawable(layers).apply {
+        if (doubleRing) {
+            setLayerInset(1, dp(5), dp(5), dp(5), dp(5))
+        }
+        if (iconTopInsetDp > 0) {
+            // Icon sits above centre so the label can live inside
+            // the bottom of the circle, as in the picture.
+            setLayerGravity(
+                iconLayer, Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            )
+            setLayerInset(iconLayer, 0, dp(iconTopInsetDp), 0, 0)
+        } else {
+            setLayerGravity(iconLayer, Gravity.CENTER)
+        }
+        setLayerSize(iconLayer, dp(iconSize), dp(iconSize))
     }
 }
 

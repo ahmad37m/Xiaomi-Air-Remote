@@ -51,7 +51,24 @@ internal fun Context.appIconView(packageName: String, size: Int): ImageView {
         }.getOrNull()
         if (bitmap != null) setImageBitmap(bitmap)
         else setImageBitmap(fallbackIconBitmap(packageName))
-        scaleType = ImageView.ScaleType.FIT_CENTER
+        scaleType = ImageView.ScaleType.CENTER_CROP
+        // Circular favorite icons with a gold ring, as in the
+        // approved picture (the cached TV icon is clipped round).
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.rgb(24, 23, 20))
+            setStroke(dp(1), goldStroke())
+        }
+        setPadding(dp(2), dp(2), dp(2), dp(2))
+        outlineProvider = object : android.view.ViewOutlineProvider() {
+            override fun getOutline(
+                view: android.view.View,
+                outline: android.graphics.Outline
+            ) {
+                outline.setOval(0, 0, view.width, view.height)
+            }
+        }
+        clipToOutline = true
         layoutParams = LinearLayout.LayoutParams(dp(size), dp(size))
     }
 }

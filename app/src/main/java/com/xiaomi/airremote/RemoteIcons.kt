@@ -163,13 +163,18 @@ internal fun Context.speakerIconDrawable(iconDp: Int = 26, kind: Int): BitmapDra
         canvas.drawPath(body, paint)
         when (kind) {
             1 -> {
-                canvas.drawLine(
-                    size * 0.66f, size * 0.50f,
-                    size * 0.88f, size * 0.50f, paint
+                // Sound waves, as in the picture's rocker speaker.
+                canvas.drawArc(
+                    android.graphics.RectF(
+                        size * 0.52f, size * 0.34f,
+                        size * 0.84f, size * 0.66f
+                    ), -55f, 110f, false, paint
                 )
-                canvas.drawLine(
-                    size * 0.77f, size * 0.39f,
-                    size * 0.77f, size * 0.61f, paint
+                canvas.drawArc(
+                    android.graphics.RectF(
+                        size * 0.58f, size * 0.24f,
+                        size * 0.98f, size * 0.76f
+                    ), -55f, 110f, false, paint
                 )
             }
             -1 -> canvas.drawLine(
@@ -409,4 +414,66 @@ internal fun Context.assistantIconDrawable(iconDp: Int = 26): BitmapDrawable {
         paint(RemoteTheme.white, android.graphics.Paint.Style.STROKE)
     )
     return BitmapDrawable(resources, bitmap)
+}
+
+/** Cast/screen icon for the header, as in the approved picture. */
+internal fun Context.castIconDrawable(iconDp: Int = 26): BitmapDrawable =
+    iconBitmap(iconDp) { canvas, size ->
+        val paint = strokePaint(RemoteTheme.accent, 2)
+        canvas.drawRoundRect(
+            android.graphics.RectF(
+                size * 0.08f, size * 0.16f,
+                size * 0.92f, size * 0.84f
+            ), dp(4).toFloat(), dp(4).toFloat(), paint
+        )
+        val fill = android.graphics.Paint(
+            android.graphics.Paint.ANTI_ALIAS_FLAG
+        ).apply { color = RemoteTheme.accent }
+        canvas.drawCircle(size * 0.24f, size * 0.68f, dp(2).toFloat(), fill)
+        canvas.drawArc(
+            android.graphics.RectF(
+                size * 0.08f, size * 0.36f,
+                size * 0.56f, size * 0.84f
+            ), -90f, 90f, false, paint
+        )
+        canvas.drawArc(
+            android.graphics.RectF(
+                size * 0.08f, size * 0.20f,
+                size * 0.74f, size * 0.86f
+            ), -90f, 90f, false, paint
+        )
+    }
+
+/** Gold chevron for the nav dial, as in the approved picture. */
+internal fun Context.chevronIconDrawable(
+    direction: String, iconDp: Int = 30
+): BitmapDrawable = iconBitmap(iconDp) { canvas, size ->
+    val paint = strokePaint(RemoteTheme.accent, 3)
+    val c = size / 2f
+    val a = size * 0.24f
+    val b = size * 0.76f
+    val path = android.graphics.Path()
+    when (direction) {
+        "up" -> {
+            path.moveTo(a, b - size * 0.10f)
+            path.lineTo(c, a + size * 0.10f)
+            path.lineTo(b, b - size * 0.10f)
+        }
+        "down" -> {
+            path.moveTo(a, a + size * 0.10f)
+            path.lineTo(c, b - size * 0.10f)
+            path.lineTo(b, a + size * 0.10f)
+        }
+        "left" -> {
+            path.moveTo(b - size * 0.10f, a)
+            path.lineTo(a + size * 0.10f, c)
+            path.lineTo(b - size * 0.10f, b)
+        }
+        else -> {
+            path.moveTo(a + size * 0.10f, a)
+            path.lineTo(b - size * 0.10f, c)
+            path.lineTo(a + size * 0.10f, b)
+        }
+    }
+    canvas.drawPath(path, paint)
 }
