@@ -23,8 +23,8 @@ class TvDiscoveryTest {
     }
 
     @Test
-    fun discoveryCoversPairingRemoteCastAndCompanionServices() {
-        assertTrue(TvDiscovery.SERVICE_TYPES.contains("_adb-tls-pairing._tcp"))
+    fun discoveryCoversRemoteCastAndCompanionServicesOnly() {
+        assertFalse(TvDiscovery.SERVICE_TYPES.any { it.contains("adb") })
         assertTrue(TvDiscovery.SERVICE_TYPES.contains("_androidtvremote2._tcp"))
         assertTrue(TvDiscovery.SERVICE_TYPES.contains("_googlecast._tcp"))
         assertTrue(TvDiscovery.SERVICE_TYPES.contains("_mi-remote._tcp"))

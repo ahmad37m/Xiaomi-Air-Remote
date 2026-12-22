@@ -32,6 +32,44 @@ object KnownTvApps {
 /** Pure favorites-list logic (unit-testable, no Android dependencies). */
 object FavoritesLogic {
 
+    private val packagePattern =
+        Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
+
+    /**
+     * Parse the persisted favorites safely. A corrupt element is
+     * dropped, never fatal: a bad saved value once crashed the app
+     * on every reopen. Accepts both the newline separator and the
+     * literal backslash-n an older build wrote by mistake, so a
+     * list saved by that build is recovered instead of lost.
+     * Returns null only when raw data exists but nothing in it is
+     * usable, so the caller can restore the defaults.
+     */
+    fun parseSaved(raw: String?): List<String>? {
+        if (raw.isNullOrBlank()) return emptyList()
+        val parsed = raw.split(Regex("\\r?\\n|\\\\n|,|;"))
+            .map { it.trim() }
+            .filter { it.matches(packagePattern) }
+            .distinct()
+            .take(50)
+        return parsed.ifEmpty { null }
+    }
+
+    /** Move [packageName] to [targetIndex]; no-op on any bad index. */
+    fun moveTo(
+        current: List<String>,
+        packageName: String,
+        targetIndex: Int
+    ): List<String> {
+        val from = current.indexOf(packageName)
+        if (from < 0 || current.isEmpty()) return current
+        val target = targetIndex.coerceIn(0, current.lastIndex)
+        if (target == from) return current
+        val result = current.toMutableList()
+        result.removeAt(from)
+        result.add(target, packageName)
+        return result
+    }
+
     /**
      * Seeds the default favorites once, ahead of any saved order, without
      * duplicating packages that are already saved (including aliases).
@@ -84,7 +122,8 @@ object TvLaunchCommands {
         val commands = mutableListOf<String>()
         val safeComponent = component?.takeIf { it.matches(componentRegex) }
         if (safeComponent != null) {
-            commands += "am start -n $packageName/$safeComponent"
+            commands += "am start -n " +
+                AdbCommands.shellQuote("$packageName/$safeComponent")
         }
         commands += "monkey -p $packageName " +
             "-c android.intent.category.LEANBACK_LAUNCHER 1"

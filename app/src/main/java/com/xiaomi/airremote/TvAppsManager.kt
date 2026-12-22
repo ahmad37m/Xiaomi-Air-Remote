@@ -205,7 +205,10 @@ class TvAppsManager(context: Context) {
                         "settings get secure enabled_accessibility_services"
                     ).stdoutText
                 }.getOrDefault("")
-                if (services.contains(COMPANION_PACKAGE)) {
+                if (AccessibilityServices.isPackageEnabled(
+                        services, COMPANION_PACKAGE
+                    )
+                ) {
                     CompanionState.ENABLED
                 } else {
                     CompanionState.INSTALLED_DISABLED
@@ -216,7 +219,7 @@ class TvAppsManager(context: Context) {
     /**
      * Installs the companion APK embedded in this app onto the TV over
      * the existing Wireless ADB connection (push + pm install). ADB
-     * installs bypass the Play Protect sideload block Ahmad hit when
+     * installs bypass the Play Protect sideload block the user hit when
      * installing manually on the TV. Returns the pm output.
      */
     suspend fun installCompanion(
@@ -224,6 +227,19 @@ class TvAppsManager(context: Context) {
         apk: java.io.InputStream
     ): String = withContext(Dispatchers.IO) {
         connect(host).use { client ->
+            // Snapshot the enabled accessibility services BEFORE the
+            // install: updating a package can prune its entry, and
+            // toggling ours from the TV settings screen rewrites the
+            // list with a single entry on this firmware, switching
+            // off other apps' services (MONET, TVSERVICE). After the
+            // install we write back the FULL list -- every service
+            // that was on, plus the companion appended -- never just
+            // our own component.
+            val servicesBefore = runCatching {
+                client.shell(
+                    "settings get secure enabled_accessibility_services"
+                ).stdoutText
+            }.getOrDefault("")
             val remote = "/data/local/tmp/mi-remote-companion.apk"
             apk.use { input -> client.sync.push(input, remote) }
             val result = client.shell(
@@ -237,7 +253,29 @@ class TvAppsManager(context: Context) {
                             .orEmpty()
                 )
             }
-            // Open it once so Ahmad sees the address/token and the
+            // Re-read (the install may have changed the list), merge
+            // both snapshots so nothing that was on is lost, append
+            // the companion, and write the complete list back.
+            val servicesAfter = runCatching {
+                client.shell(
+                    "settings get secure enabled_accessibility_services"
+                ).stdoutText
+            }.getOrDefault("")
+            val preserved = (
+                AccessibilityServices.parse(servicesBefore) +
+                    AccessibilityServices.parse(servicesAfter)
+                ).distinct().joinToString(":")
+            val merged = AccessibilityServices.mergedWith(
+                preserved, AccessibilityServices.COMPANION_COMPONENT
+            )
+            runCatching {
+                client.shell(
+                    "settings put secure " +
+                        "enabled_accessibility_services '$merged'" +
+                        " && settings put secure accessibility_enabled 1"
+                )
+            }
+            // Open it once so the user sees the address/token and the
             // accessibility activation button on the TV.
             runCatching {
                 client.shell(
@@ -251,7 +289,7 @@ class TvAppsManager(context: Context) {
     /**
      * Reads the companion pairing token over ADB (debug build, so
      * run-as works) so the phone can configure itself after install
-     * instead of Ahmad copying address + code by hand.
+     * instead of the user copying address + code by hand.
      */
     suspend fun companionToken(host: String): String? =
         withContext(Dispatchers.IO) {

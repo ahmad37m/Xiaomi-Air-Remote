@@ -77,7 +77,7 @@ class FavoritesTest {
     fun launchAttemptsAreOrdered() {
         assertEquals(
             listOf(
-                "am start -n com.netflix.ninja/.MainActivity",
+                "am start -n 'com.netflix.ninja/.MainActivity'",
                 "monkey -p com.netflix.ninja " +
                     "-c android.intent.category.LEANBACK_LAUNCHER 1",
                 "monkey -p com.netflix.ninja 1"
@@ -87,6 +87,11 @@ class FavoritesTest {
         assertEquals(
             2,
             TvLaunchCommands.attempts("com.netflix.ninja", "bad;rm").size
+        )
+        // A $ in an inner-class component must not expand in the shell.
+        assertEquals(
+            "am start -n 'com.example/.Main\$Inner'",
+            TvLaunchCommands.attempts("com.example", ".Main\$Inner").first()
         )
     }
 
@@ -121,5 +126,37 @@ class FavoritesTest {
         assertFalse(
             TvLaunchCommands.isPackageForeground(unrelated, "com.netflix.ninja")
         )
+    }
+
+    @Test
+    fun parseSavedRecoversLiteralSeparatorAndDropsCorrupt() {
+        // Older build saved with a literal backslash-n separator.
+        val raw = "com.netflix.ninja\\nnet.mbc.shahidTV\\n!!corrupt!!\\ncom.netflix.ninja"
+        assertEquals(
+            listOf("com.netflix.ninja", "net.mbc.shahidTV"),
+            FavoritesLogic.parseSaved(raw)
+        )
+        assertEquals(
+            listOf("com.netflix.ninja"),
+            FavoritesLogic.parseSaved("com.netflix.ninja\n@@@")
+        )
+    }
+
+    @Test
+    fun parseSavedWhollyCorruptReturnsNullForDefaults() {
+        assertEquals(null, FavoritesLogic.parseSaved("!!@@##"))
+        assertEquals(emptyList<String>(), FavoritesLogic.parseSaved(""))
+        assertEquals(emptyList<String>(), FavoritesLogic.parseSaved(null))
+    }
+
+    @Test
+    fun moveToIsSafeOnBadIndices() {
+        val list = listOf("a.b", "c.d", "e.f")
+        assertEquals(listOf("c.d", "e.f", "a.b"),
+            FavoritesLogic.moveTo(list, "a.b", 99))
+        assertEquals(list, FavoritesLogic.moveTo(list, "x.y", 1))
+        assertEquals(list, FavoritesLogic.moveTo(list, "a.b", -5))
+        assertEquals(emptyList<String>(),
+            FavoritesLogic.moveTo(emptyList(), "a.b", 0))
     }
 }

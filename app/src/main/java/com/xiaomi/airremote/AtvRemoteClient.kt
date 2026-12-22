@@ -520,6 +520,18 @@ class AtvRemoteClient(context: Context) {
         }
     }
 
+    /**
+     * Opens an app on the TV by direct launch link over the
+     * paired Wi-Fi remote session; no companion required.
+     * Blocking; call from IO.
+     */
+    fun launchAppLink(appLink: String) {
+        ensureConnected()
+        val session = socket
+            ?: throw IllegalStateException("انقطع الاتصال بالشاشة")
+        send(session, AtvRemoteProtocol.remoteAppLinkLaunch(appLink))
+    }
+
     fun startVoice(): Int {
         ensureConnected(requireVoice = true)
         val session = socket

@@ -30,8 +30,8 @@ import kotlin.coroutines.resume
  * resolve failure -- on Samsung phones that routinely misses the TV
  * (multicast is filtered while the radio dozes), and it can never find
  * a TV whose companion is not advertising yet. This discovery listens
- * for every service a Xiaomi/Google TV advertises (ADB pairing/connect,
- * Android TV Remote, Cast, and the Mi Remote companion), holds a
+ * for the Wi-Fi services a Xiaomi/Google TV advertises (Android TV
+ * Remote, Cast, and the Mi Remote companion), holds a
  * multicast lock, retries, and finally falls back to probing the local
  * subnet for the companion/remote ports.
  */
@@ -39,8 +39,6 @@ object TvDiscovery {
 
     val SERVICE_TYPES = listOf(
         "_mi-remote._tcp",
-        "_adb-tls-pairing._tcp",
-        "_adb-tls-connect._tcp",
         "_androidtvremote2._tcp",
         "_googlecast._tcp"
     )

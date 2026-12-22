@@ -9,13 +9,12 @@ import android.content.Intent
 import android.os.Bundle
 import android.util.SizeF
 import android.widget.RemoteViews
-import kotlinx.coroutines.runBlocking
 import kotlin.concurrent.thread
 
 /**
  * Home-screen mini remote, resizable with adaptive content.
- * Everything works over Wi-Fi through the companion (ADB keyevents
- * for arrows/power when paired) without opening the app. The
+ * Everything works over Wi-Fi through the companion without
+ * opening the app. The
  * pitch-black option applies to this widget only; the app itself
  * stays charcoal.
  */
@@ -54,70 +53,105 @@ class RemoteWidgetProvider : AppWidgetProvider() {
     }
 
     private fun handleAction(context: Context, name: String) {
+        runCatching { CompanionClient.init(context) }
+        ErrorLog.init(context)
         val prefs = context.getSharedPreferences(
             "xiaomi_air_remote", Context.MODE_PRIVATE
         )
-        val host = prefs.getString("companion_host", null)
-        val token = prefs.getString("companion_token", null)
-        val adbHost = prefs.getString("wifi_host", null)
-            ?.takeIf { prefs.getBoolean("wifi_adb_paired", false) }
+        var host = prefs.getString("companion_host", null)
+        var token = prefs.getString("companion_token", null)
 
+        // The widget used to depend entirely on a saved host/token:
+        // with the companion running on the TV but nothing saved,
+        // every button silently did nothing. Discover and pair
+        // from the widget itself on first use, then act.
+        if (host.isNullOrBlank() || (token?.length ?: 0) < 32) {
+            val found = runCatching {
+                kotlinx.coroutines.runBlocking {
+                    TvDiscovery.discover(context)
+                }
+            }.getOrNull()
+            if (found != null) {
+                host = found.host
+                prefs.edit()
+                    .putString("companion_host", found.host)
+                    .putString("wifi_host", found.host)
+                    .apply()
+                if ((token?.length ?: 0) < 32 && found.viaCompanion) {
+                    val result = runCatching {
+                        CompanionClient.autoPair(found.host)
+                    }.getOrNull()
+                    if (result is CompanionClient.AutoPairResult.Paired) {
+                        token = result.token
+                        prefs.edit()
+                            .putString("companion_token", result.token)
+                            .apply()
+                    }
+                }
+            }
+            ErrorLog.record(
+                "الويدجت",
+                "زر $name: اكتشاف المرافق=" +
+                    "${found != null}، رمز جاهز=${(token?.length ?: 0) >= 32}"
+            )
+        }
+
+        var acted = false
         fun companion(cmd: String, text: String? = null, pkg: String? = null): Boolean {
             if (host.isNullOrBlank() || (token?.length ?: 0) < 32) return false
-            return runCatching {
+            val ok = runCatching {
                 CompanionClient.isOk(
                     CompanionClient.commandWithRetry(
-                        host, token!!,
+                        host!!, token!!,
                         CompanionClient.buildCommand(cmd, text = text, pkg = pkg),
-                        attempts = 1
+                        attempts = 2
                     )
                 )
             }.getOrDefault(false)
+            if (ok) acted = true
+            return ok
         }
 
-        fun adbKey(code: Int): Boolean {
-            if (adbHost.isNullOrBlank()) return false
-            return runCatching {
-                runBlocking {
-                    TvAppsManager(context)
-                        .shellCommand(adbHost, "input keyevent $code")
-                }
-                true
-            }.getOrDefault(false)
-        }
 
         when {
             name.startsWith("fav") -> {
                 val index = name.removePrefix("fav").toIntOrNull() ?: return
                 val packages = favoritePackages(context)
                 val pkg = packages.getOrNull(index) ?: return
-                if (!companion("launch", pkg = pkg) && !adbHost.isNullOrBlank()) {
-                    runCatching {
-                        runBlocking {
-                            TvAppsManager(context).shellCommand(
-                                adbHost,
-                                "monkey -p $pkg -c " +
-                                    "android.intent.category.LEANBACK_LAUNCHER 1"
-                            )
-                        }
-                    }
-                }
+                companion("launch", pkg = pkg)
             }
-            name == "power" -> if (!adbKey(26)) companion("key", "power")
-            name == "assistant" ->
-                if (!adbKey(231)) companion("key", "assistant")
-            name == "up" -> if (!adbKey(19)) companion("key", "up")
-            name == "down" -> if (!adbKey(20)) companion("key", "down")
-            name == "left" -> if (!adbKey(21)) companion("key", "left")
-            name == "right" -> if (!adbKey(22)) companion("key", "right")
+            name == "power" -> companion("key", "power")
+name == "assistant" -> companion("key", "assistant")
+            name == "up" -> companion("key", "up")
+            name == "down" -> companion("key", "down")
+            name == "left" -> companion("key", "left")
+            name == "right" -> companion("key", "right")
             name == "ok" -> if (!companion("cursor_tap")) {
-                if (!adbKey(23)) companion("key", "ok")
+                companion("key", "ok")
             }
-            name == "back" -> if (!companion("key", "back")) adbKey(4)
-            name == "home" -> if (!companion("key", "home")) adbKey(3)
+            name == "back" -> companion("key", "back")
+            name == "home" -> companion("key", "home")
             name == "vol_up" -> companion("volume_up")
             name == "vol_down" -> companion("volume_down")
             name == "mute" -> companion("mute")
+        }
+        if (!acted) {
+            // One notice naming the needed connection, and the
+            // reason in the error report -- never silent death.
+            ErrorLog.record(
+                "الويدجت",
+                "زر $name لم يعمل: عنوان محفوظ=" +
+                    "${!host.isNullOrBlank()}، رمز جاهز=" +
+                    "${(token?.length ?: 0) >= 32}"
+            )
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                runCatching {
+                    android.widget.Toast.makeText(
+                        context, "اتصل بالوايفاي",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
         }
     }
 

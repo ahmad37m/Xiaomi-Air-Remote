@@ -17,22 +17,43 @@ import android.view.accessibility.AccessibilityNodeInfo
 class TypingAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
-        // Keep this minimal and never let it throw: if binding fails the
-        // system flips the accessibility toggle straight back off.
+        // Absolutely nothing but publishing the instance. This runs
+        // on the main thread the moment the user flips the toggle;
+        // any work here (threads, server, BLE, keystore) risks the
+        // bind being torn down and the toggle flipping straight
+        // back off -- "I enable it and it closes by itself". The
+        // server is started by CompanionApp on process start,
+        // delayed and staggered, never from this callback.
         instance = this
-        // The server is in-process now: starting it here cannot throw
-        // a background-service restriction or get the process killed,
-        // and this bound service keeps it alive. Fully guarded anyway
-        // so a failure can never break the accessibility binding.
-        runCatching { CompanionService.start(this) }
-            .onFailure {
-                CompanionPrefs.recordError(this, "بدء خادم المرافق", it)
-            }
+    }
+
+    override fun onUnbind(intent: android.content.Intent?): Boolean {
+        // Record every disconnect with its time so the TV screen
+        // shows exactly when the system dropped the service,
+        // instead of the toggle silently flipping off.
+        runCatching {
+            CompanionPrefs.recordError(
+                applicationContext,
+                "فصل خدمة إمكانية الوصول",
+                IllegalStateException(
+                    "النظام فصل الخدمة؛ أعد تفعيلها من زر " +
+                        "«تثبيت/تحديث المساعد» في تطبيق الجوال"
+                )
+            )
+        }
+        if (instance === this) instance = null
+        return super.onUnbind(intent)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            event.packageName?.toString()?.let { foregroundPackage = it }
+        runCatching {
+            if (event?.eventType ==
+                AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+            ) {
+                event.packageName?.toString()?.let {
+                    foregroundPackage = it
+                }
+            }
         }
     }
 
@@ -58,6 +79,20 @@ class TypingAccessibilityService : AccessibilityService() {
      */
     @android.annotation.SuppressLint("NewApi")
     fun screenshotJpegBase64(callback: (String?) -> Unit) {
+        screenshotJpegBytes { bytes ->
+            callback(
+                bytes?.let {
+                    android.util.Base64.encodeToString(
+                        it, android.util.Base64.NO_WRAP
+                    )
+                }
+            )
+        }
+    }
+
+    /** Raw JPEG screenshot for the persistent mirror stream. */
+    @android.annotation.SuppressLint("NewApi")
+    fun screenshotJpegBytes(callback: (ByteArray?) -> Unit) {
         if (android.os.Build.VERSION.SDK_INT < 30) {
             callback(null); return
         }
@@ -91,11 +126,7 @@ class TypingAccessibilityService : AccessibilityService() {
                         scaled.compress(
                             android.graphics.Bitmap.CompressFormat.JPEG, 60, out
                         )
-                        callback(
-                            android.util.Base64.encodeToString(
-                                out.toByteArray(), android.util.Base64.NO_WRAP
-                            )
-                        )
+                        callback(out.toByteArray())
                     }
 
                     override fun onFailure(errorCode: Int) {
@@ -372,8 +403,15 @@ class TypingAccessibilityService : AccessibilityService() {
         "next" -> mediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
         "prev" -> mediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
         "stop" -> mediaKey(KeyEvent.KEYCODE_MEDIA_STOP)
-        "assistant" -> mediaKey(KeyEvent.KEYCODE_VOICE_ASSIST)
-        "power" -> mediaKey(KeyEvent.KEYCODE_POWER)
+        // dispatchMediaKeyEvent cannot inject these two; use the
+        // real routes and report failure honestly instead of ok.
+        "assistant" -> openAssistant()
+        "power" -> if (android.os.Build.VERSION.SDK_INT >= 28) {
+            performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
+        } else {
+            false
+        }
+        "apps" -> openAllApps()
         else -> false
     }
 
@@ -461,21 +499,29 @@ class TypingAccessibilityService : AccessibilityService() {
         completed
     }.getOrDefault(false)
 
-    private fun tapCenter(): Boolean {
-        val metrics = resources.displayMetrics
-        val path = Path().apply {
-            moveTo(metrics.widthPixels / 2f, metrics.heightPixels / 2f)
+    private fun openAssistant(): Boolean {
+        val intent = android.content.Intent(
+            android.content.Intent.ACTION_VOICE_COMMAND
+        ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching { startActivity(intent); true }
+            .getOrDefault(false) ||
+            mediaKey(KeyEvent.KEYCODE_VOICE_ASSIST)
+    }
+
+    /**
+     * APPS drawer: the accessibility all-apps global action where
+     * the platform offers it, else the ALL_APPS key event. Either
+     * way the drawer opens from the companion alone, so the phone's
+     * APPS button works over Wi-Fi without Bluetooth.
+     */
+    private fun openAllApps(): Boolean {
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            val done = runCatching {
+                performGlobalAction(GLOBAL_ACTION_ACCESSIBILITY_ALL_APPS)
+            }.getOrDefault(false)
+            if (done) return true
         }
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 60))
-            .build()
-        // Prefer clicking the focused node when available.
-        val focused = rootInActiveWindow
-            ?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-        if (focused?.isClickable == true &&
-            focused.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-        ) return true
-        return dispatchGesture(gesture, null, null)
+        return mediaKey(KeyEvent.KEYCODE_ALL_APPS)
     }
 
     private fun mediaKey(code: Int): Boolean {

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.media.AudioManager
 import java.net.ServerSocket
 import java.net.Socket
+import javax.net.ssl.SSLSocket
 import kotlin.concurrent.thread
 
 /**
@@ -31,6 +32,10 @@ class CompanionService private constructor(private val appContext: Context) {
 
     @Volatile private var running = false
     private var serverSocket: ServerSocket? = null
+    // Bounded pool for accepted connections: no thread per socket,
+    // and a flood queues/rejects instead of exhausting the TV.
+    @Volatile private var connectionExecutor:
+        java.util.concurrent.ThreadPoolExecutor? = null
     private var nsdManager: android.net.nsd.NsdManager? = null
     private var nsdListener: android.net.nsd.NsdManager.RegistrationListener? =
         null
@@ -42,22 +47,52 @@ class CompanionService private constructor(private val appContext: Context) {
             running = true
         }
         state = "جارٍ بدء خادم المرافق…"
+        if (connectionExecutor == null ||
+            connectionExecutor?.isShutdown == true
+        ) {
+            connectionExecutor =
+                java.util.concurrent.ThreadPoolExecutor(
+                    4, 8, 60L, java.util.concurrent.TimeUnit.SECONDS,
+                    java.util.concurrent.ArrayBlockingQueue(32),
+                    { runnable ->
+                        Thread(runnable, "companion-conn").apply {
+                            isDaemon = true
+                        }
+                    },
+                    java.util.concurrent.ThreadPoolExecutor.AbortPolicy()
+                )
+        }
         runCatching { advertiseOnLocalNetwork() }
             .onFailure {
                 CompanionPrefs.recordError(appContext, "إعلان المرافق على الشبكة", it)
             }
         thread(name = "companion-http", isDaemon = true) { serve() }
-        // Bluetooth data channel alongside Wi-Fi, both together.
-        runCatching { BleCompanionServer.start(appContext) }
+        // Bluetooth data channel alongside Wi-Fi, both together --
+        // but staggered several seconds behind the Wi-Fi server.
+        // Starting TLS + NSD + BLE advertising in the same moment
+        // on this box gets the process killed, which unbinds the
+        // accessibility service and flips its toggle off.
+        thread(name = "companion-ble-start", isDaemon = true) {
+            runCatching { Thread.sleep(6_000) }
+            if (running) {
+                runCatching { BleCompanionServer.start(appContext) }
+            }
+        }
     }
 
     fun stopServer() {
         running = false
         runCatching { serverSocket?.close() }
+        serverSocket = null
         runCatching {
             nsdListener?.let { nsdManager?.unregisterService(it) }
         }
         nsdListener = null
+        // BLE channel too: close the GATT server, stop advertising
+        // and drop authenticated mic sessions, not just Wi-Fi.
+        runCatching { BleCompanionServer.stop() }
+        connectionExecutor?.shutdownNow()
+        connectionExecutor = null
         state = "خدمة المرافق متوقفة"
     }
 
@@ -132,6 +167,11 @@ class CompanionService private constructor(private val appContext: Context) {
                     @Suppress("DEPRECATION")
                     android.app.Notification.Builder(appContext)
                 }
+                if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                    appContext.checkSelfPermission(
+                        android.Manifest.permission.POST_NOTIFICATIONS
+                    ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                ) return@runCatching
                 manager.notify(
                     (System.currentTimeMillis() % 100000).toInt(),
                     builder
@@ -166,7 +206,8 @@ class CompanionService private constructor(private val appContext: Context) {
         var delayMs = 1_000L
         while (running) {
             try {
-                ServerSocket(Protocol.PORT).use { server ->
+                SecureChannel.serverSocket(appContext, Protocol.PORT)
+                    .use { server ->
                     serverSocket = server
                     state = "الخدمة تعمل وتستقبل أوامر الريموت"
                     CompanionPrefs.clearError(appContext)
@@ -174,17 +215,34 @@ class CompanionService private constructor(private val appContext: Context) {
                     while (running) {
                         val client = runCatching { server.accept() }.getOrNull()
                             ?: break
-                        thread(isDaemon = true) {
-                            runCatching { handle(client) }
-                                .onFailure {
-                                    CompanionPrefs.recordError(
-                                        appContext, "معالجة أمر من الريموت", it,
-                                    )
+                        val executor = connectionExecutor
+                        try {
+                            if (executor == null) {
+                                runCatching { client.close() }
+                            } else {
+                                executor.execute {
+                                    runCatching { handle(client) }
+                                        .onFailure {
+                                            CompanionPrefs.recordError(
+                                                appContext,
+                                                "معالجة أمر من الريموت", it,
+                                            )
+                                        }
                                 }
+                            }
+                        } catch (
+                            _: java.util.concurrent.RejectedExecutionException
+                        ) {
+                            // Pool + queue full: refuse the extra
+                            // connection instead of spawning a thread.
+                            runCatching { client.close() }
                         }
                     }
                 }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // Throwable, not just Exception: a linkage or keystore
+                // Error on this thread used to kill the whole process
+                // (accessibility binding included) with no record.
                 if (!running) return
                 state = "المنفذ ${Protocol.PORT} مشغول أو تعذر فتحه، إعادة محاولة…"
                 CompanionPrefs.recordError(appContext, "فتح منفذ المرافق", e)
@@ -196,9 +254,32 @@ class CompanionService private constructor(private val appContext: Context) {
         }
     }
 
+    private fun respond(socket: Socket, status: Int, payload: String) {
+        val bytes = payload.toByteArray(Charsets.UTF_8)
+        val head = "HTTP/1.1 $status OK\r\n" +
+            "Content-Type: application/json; charset=utf-8\r\n" +
+            "Content-Length: ${bytes.size}\r\n" +
+            "Connection: close\r\n\r\n"
+        socket.getOutputStream().apply {
+            write(head.toByteArray(Charsets.UTF_8))
+            write(bytes); flush()
+        }
+    }
+
     private fun handle(socket: Socket) {
-        socket.use { s ->
-            s.soTimeout = 60_000
+        socket.use { raw ->
+            // Mutual TLS only: a plain-HTTP probe (discovery scan,
+            // old app version) fails the handshake and is dropped
+            // silently, without an auth-failure record.
+            val s = raw as? SSLSocket ?: return
+            s.soTimeout = 15_000
+            try {
+                s.startHandshake()
+            } catch (error: Exception) {
+                return
+            }
+            val peerFingerprint = SecureChannel.peerFingerprint(s)
+            val address = s.inetAddress?.hostAddress ?: "?"
             val input = java.io.BufferedInputStream(s.getInputStream())
             // Read headers byte-wise so a binary upload body stays intact.
             val headerBytes = java.io.ByteArrayOutputStream()
@@ -226,73 +307,269 @@ class CompanionService private constructor(private val appContext: Context) {
                     line.substring(i + 1).trim()
             }.toMap()
             val contentLength = headers["content-length"]?.toLongOrNull() ?: 0L
-            val path = requestLine.split(' ').getOrNull(1).orEmpty()
-            val queryToken = path.substringAfter("token=", "")
-                .substringBefore('&').ifEmpty { null }
-            val presented = headers["x-token"] ?: queryToken
-            val tokenMatches = presented != null &&
-                java.security.MessageDigest.isEqual(
-                    presented.toByteArray(Charsets.UTF_8),
-                    CompanionPrefs.token(appContext).toByteArray(Charsets.UTF_8)
-                )
-            val authorized = tokenMatches &&
-                !authLockedOut(s.inetAddress?.hostAddress)
-            if (path.startsWith("/pair")) {
-                val (status, payload) =
-                    if (CompanionPrefs.pairingWindowOpen(appContext) &&
-                        !authLockedOut(s.inetAddress?.hostAddress)
-                    ) {
+            val target = requestLine.split(' ').getOrNull(1).orEmpty()
+            val path = target.substringBefore('?')
+            val query = target.substringAfter('?', "")
+                .split('&').mapNotNull { pair ->
+                    val i = pair.indexOf('=')
+                    if (i <= 0) null
+                    else pair.substring(0, i) to runCatching {
+                        java.net.URLDecoder.decode(
+                            pair.substring(i + 1), "UTF-8"
+                        )
+                    }.getOrDefault("")
+                }.toMap()
+            val now = System.currentTimeMillis()
+            if (!rateLimiter.allow(address, now)) {
+                respond(s, 429, Protocol.errorJson("طلبات كثيرة؛ انتظر قليلاً"))
+                return
+            }
+            if (path == "/pair") {
+                // The only place the token is ever sent: inside TLS,
+                // only while the pairing window is open AND the
+                // caller presents the short confirmation code shown
+                // on the TV screen (typed on the phone), so the
+                // first LAN device to reach /pair cannot take over
+                // pairing. Code via ?code=XXXXXX or X-Pair-Code
+                // header. The phone certificate fingerprint is
+                // pinned at this moment.
+                if (peerFingerprint == null ||
+                    !CompanionPrefs.pairingWindowOpen(appContext) ||
+                    !pairRateLimiter.allow(address, now) ||
+                    authLockedOut(address)
+                ) {
+                    recordAuthFailure(address)
+                    respond(
+                        s, 403, Protocol.errorJson(
+                            "افتح تطبيق المرافق على الشاشة أولاً للإقران"
+                        )
+                    )
+                    return
+                }
+                val presentedCode = query["code"]
+                    ?: headers["x-pair-code"]
+                when (CompanionPrefs.verifyPairCode(
+                    appContext, presentedCode
+                )) {
+                    CompanionPrefs.PairCodeResult.OK -> {
+                        SecureChannel.pinClient(
+                            appContext, peerFingerprint
+                        )
                         CompanionPrefs.markPaired(appContext)
-                        200 to "{\"ok\":true,\"token\":\"" +
-                            CompanionPrefs.token(appContext) + "\"}"
-                    } else {
-                        recordAuthFailure(s.inetAddress?.hostAddress)
-                        403 to Protocol.errorJson(
-                            "افتح تطبيق المرافق على الشاشة أولاً للإقران التلقائي"
+                        SecureChannel.audit(
+                            appContext, address, "pair", ""
+                        )
+                        respond(
+                            s, 200,
+                            "{\"ok\":true,\"token\":\"" +
+                                CompanionPrefs.token(appContext) + "\"}"
                         )
                     }
-                val bytes = payload.toByteArray(Charsets.UTF_8)
-                val head = "HTTP/1.1 $status OK\r\n" +
-                    "Content-Type: application/json; charset=utf-8\r\n" +
-                    "Content-Length: ${bytes.size}\r\n" +
-                    "Connection: close\r\n\r\n"
-                s.getOutputStream().apply {
-                    write(head.toByteArray(Charsets.UTF_8))
-                    write(bytes); flush()
+                    CompanionPrefs.PairCodeResult.REQUIRED ->
+                        // No code yet: tell the phone to ask the user
+                        // for the code on the TV. Not an auth failure
+                        // and burns no attempt.
+                        respond(
+                            s, 403,
+                            "{\"ok\":false,\"error\":\"code_required\"," +
+                                "\"code_required\":true,\"message\":\"" +
+                                Protocol.escape(
+                                    "أدخل رمز الاقتران الظاهر على الشاشة"
+                                ) + "\"}"
+                        )
+                    CompanionPrefs.PairCodeResult.WRONG -> {
+                        recordAuthFailure(address)
+                        SecureChannel.audit(
+                            appContext, address, "pair_wrong_code", ""
+                        )
+                        respond(
+                            s, 403,
+                            "{\"ok\":false,\"error\":\"wrong_code\"," +
+                                "\"code_required\":true," +
+                                "\"attemptsRemaining\":" +
+                                CompanionPrefs.pairAttemptsRemaining(
+                                    appContext
+                                ) + ",\"message\":\"" +
+                                Protocol.escape(
+                                    "رمز الاقتران غير صحيح؛ " +
+                                        "تحقق من الرمز على الشاشة"
+                                ) + "\"}"
+                        )
+                    }
+                    CompanionPrefs.PairCodeResult.LOCKED,
+                    CompanionPrefs.PairCodeResult.CLOSED -> {
+                        recordAuthFailure(address)
+                        SecureChannel.audit(
+                            appContext, address, "pair_locked", ""
+                        )
+                        respond(
+                            s, 403,
+                            "{\"ok\":false,\"error\":\"pairing_locked\"," +
+                                "\"message\":\"" +
+                                Protocol.escape(
+                                    "أُغلق الاقتران لكثرة المحاولات؛ " +
+                                        "افتح تطبيق المرافق على الشاشة " +
+                                        "لرمز جديد"
+                                ) + "\"}"
+                        )
+                    }
                 }
                 return
             }
-            if (!tokenMatches) {
-                recordAuthFailure(s.inetAddress?.hostAddress)
-            }
-            if (authorized && path.startsWith("/mic")) {
-                playMicStream(input)
+            if (authLockedOut(address)) {
+                respond(
+                    s, 429,
+                    Protocol.errorJson("محاولات فاشلة كثيرة؛ انتظر قليلاً")
+                )
                 return
             }
-            if (authorized && path.startsWith("/download")) {
-                streamDownload(
-                    s,
-                    java.net.URLDecoder.decode(
-                        headers["x-file-name"].orEmpty(), "UTF-8"
+            // Mutual authentication, step 1: pinned phone certificate.
+            val pinned = SecureChannel.pinnedClientFingerprint(appContext)
+            if (peerFingerprint == null ||
+                (pinned != null && pinned != peerFingerprint)
+            ) {
+                recordAuthFailure(address)
+                respond(
+                    s, 403,
+                    Protocol.errorJson("شهادة الجوال غير مقترنة بهذه الشاشة")
+                )
+                return
+            }
+            // Command/frame bodies are read (bounded) before auth
+            // because the signature covers their hash. Upload and
+            // mic bodies are only consumed after auth succeeds.
+            var bodyBytes = ByteArray(0)
+            if (path == "/command" || path == "/frame") {
+                bodyBytes = readBodyBytes(input, contentLength) ?: run {
+                    respond(s, 413, Protocol.errorJson("الطلب كبير جداً"))
+                    return
+                }
+            }
+            val fileName = java.net.URLDecoder.decode(
+                headers["x-file-name"].orEmpty(), "UTF-8"
+            )
+            // Mutual authentication, step 2: nonce + HMAC signature.
+            // The token itself is never accepted on the wire.
+            // Resume parameters, when present, are bound into the
+            // signature (v2 material); a legacy request without
+            // them keeps signing the bare file name exactly as
+            // before, so older phone builds keep working.
+            val offsetHeader = headers["x-offset"]?.toLongOrNull()
+            val totalHeader = headers["x-file-size"]?.toLongOrNull()
+            val shaHeader = headers["x-file-sha256"]?.lowercase()
+            val material = when {
+                path == "/command" || path == "/frame" ->
+                    HmacAuth.bodyHash(bodyBytes)
+                path == "/upload" && offsetHeader != null &&
+                    totalHeader != null && shaHeader != null ->
+                    TransferResume.uploadMaterial(
+                        fileName, offsetHeader, totalHeader, shaHeader
                     )
-                )
+                path == "/upload-status" && totalHeader != null &&
+                    shaHeader != null ->
+                    TransferResume.uploadStatusMaterial(
+                        fileName, totalHeader, shaHeader
+                    )
+                path == "/download" && offsetHeader != null ->
+                    TransferResume.downloadMaterial(
+                        fileName, offsetHeader
+                    )
+                path == "/upload" || path == "/download" ||
+                    path == "/update-apk" -> fileName
+                // /status, /mic, /frame-stream, /mirror-stream:
+                // body-less or streaming, signed over empty material.
+                else -> HmacAuth.EMPTY_BODY_HASH
+            }
+            val nonce = headers["x-nonce"].orEmpty()
+            val expectedSig = HmacAuth.requestSignature(
+                CompanionPrefs.token(appContext), nonce, path, material
+            )
+            if (nonce.isBlank() ||
+                !HmacAuth.verify(expectedSig, headers["x-sig"])
+            ) {
+                recordAuthFailure(address)
+                respond(s, 401, Protocol.errorJson("توقيع طلب غير صحيح"))
                 return
             }
-            val (status, payload) = when {
-                !authorized -> 401 to Protocol.errorJson("رمز إقران غير صحيح")
-                path.startsWith("/status") -> 200 to statusJson()
-                path.startsWith("/upload") -> receiveUpload(
-                    input, contentLength,
-                    java.net.URLDecoder.decode(
-                        headers["x-file-name"].orEmpty(), "UTF-8"
-                    ),
-                    headers["x-overwrite"] == "1",
-                    headers["content-type"] ?: "application/octet-stream"
+            if (!replayGuard.checkAndRecord(nonce, now)) {
+                respond(s, 401, Protocol.errorJson("طلب مكرر مرفوض"))
+                return
+            }
+            if (pinned == null) {
+                // One-time migration: a phone that already holds the
+                // token from the pre-TLS version pins its certificate
+                // on its first validly signed request. After unpair
+                // pinRequired blocks this; pairing is the only way.
+                if (SecureChannel.pinRequired(appContext)) {
+                    respond(
+                        s, 403, Protocol.errorJson(
+                            "افتح تطبيق المرافق على الشاشة أولاً للإقران التلقائي"
+                        )
+                    )
+                    return
+                }
+                SecureChannel.pinClient(appContext, peerFingerprint)
+            }
+            authFailures.remove(address)
+            s.soTimeout = 60_000
+            if (path == "/mic") {
+                WifiLockGuard.withLock(appContext) {
+                    playMicStream(input)
+                }
+                return
+            }
+            if (path == "/download") {
+                SecureChannel.audit(
+                    appContext, address, "download",
+                    Protocol.sanitizeFileName(fileName)
                 )
-                path.startsWith("/frame") -> {
-                    val body = readBody(input, contentLength)
-                    FrameStore.base64 = body.trim()
+                WifiLockGuard.withLock(appContext) {
+                    streamDownload(s, fileName, offsetHeader)
+                }
+                return
+            }
+            if (path == "/frame-stream") {
+                receiveFrameStream(input)
+                return
+            }
+            if (path == "/mirror-stream") {
+                streamMirror(s)
+                return
+            }
+            val (status, payload) = when (path) {
+                "/status" -> 200 to statusJson()
+                "/update-apk" -> receiveSelfUpdate(
+                    input, contentLength
+                ).also { result ->
+                    SecureChannel.audit(
+                        appContext, address, "self_update",
+                        "bytes=$contentLength status=${result.first}"
+                    )
+                }
+                "/upload-status" -> uploadStatus(
+                    fileName, totalHeader, shaHeader
+                )
+                "/upload" -> WifiLockGuard.withLock(appContext) {
+                    receiveUpload(
+                        input, contentLength, fileName,
+                        headers["x-overwrite"] == "1",
+                        headers["content-type"]
+                            ?: "application/octet-stream",
+                        offsetHeader, totalHeader, shaHeader
+                    )
+                }.also { result ->
+                    SecureChannel.audit(
+                        appContext, address, "upload",
+                        "${Protocol.sanitizeFileName(fileName)} " +
+                            "bytes=$contentLength status=${result.first}"
+                    )
+                }
+                "/frame" -> {
+                    FrameStore.base64 =
+                        bodyBytes.toString(Charsets.UTF_8).trim()
+                    FrameStore.jpeg = null
                     FrameStore.version++
+                    holdFrameWifiLock()
                     val wasStopped = FrameStore.stopped
                     FrameStore.stopped = false
                     if (wasStopped) {
@@ -305,22 +582,38 @@ class CompanionService private constructor(private val appContext: Context) {
                     }
                     200 to Protocol.okJson()
                 }
-                path.startsWith("/command") -> {
-                    val body = readBody(input, contentLength)
-                    val (code, result) = execute(body)
-                    code to Protocol.withAck(
-                        result, Protocol.parseCommand(body)?.seq
-                    )
+                "/command" -> {
+                    val body = bodyBytes.toString(Charsets.UTF_8)
+                    val command = Protocol.parseCommand(body)
+                    when {
+                        command == null ->
+                            400 to Protocol.errorJson("أمر غير صالح")
+                        command.id.isNullOrBlank() ->
+                            400 to Protocol.errorJson("أمر بلا معرّف")
+                        !HmacAuth.isTimestampFresh(command.ts, now) ->
+                            400 to Protocol.errorJson(
+                                "وقت الأمر خارج النافذة المسموحة"
+                            )
+                        else -> {
+                            val result = commandDedupe.execute(
+                                command.id, now
+                            ) {
+                                val executed = execute(body)
+                                auditSensitive(
+                                    appContext, address, command,
+                                    executed.first
+                                )
+                                executed
+                            }
+                            result.first to Protocol.withAck(
+                                result.second, command.seq
+                            )
+                        }
+                    }
                 }
                 else -> 404 to Protocol.errorJson("غير معروف")
             }
-            val bytes = payload.toByteArray(Charsets.UTF_8)
-            val head = "HTTP/1.1 $status OK\r\nContent-Type: application/json; " +
-                "charset=utf-8\r\nContent-Length: ${bytes.size}\r\n" +
-                "Connection: close\r\n\r\n"
-            s.getOutputStream().apply {
-                write(head.toByteArray(Charsets.UTF_8)); write(bytes); flush()
-            }
+            respond(s, status, payload)
         }
     }
 
@@ -340,10 +633,16 @@ class CompanionService private constructor(private val appContext: Context) {
             if (next >= 10) now + 5 * 60_000L else 0L
     }
 
-    private fun readBody(input: java.io.InputStream, length: Long): String {
-        // Cap command/frame bodies: an unbounded Content-Length must not
-        // OOM the companion (frames are the largest legit body).
-        if (length <= 0 || length > 8L * 1024 * 1024) return ""
+    /**
+     * Raw command/frame body bytes (the HMAC covers exactly these),
+     * or null when the declared length exceeds the cap: an unbounded
+     * Content-Length must not OOM the companion (frames are the
+     * largest legit body).
+     */
+    private fun readBodyBytes(
+        input: java.io.InputStream, length: Long
+    ): ByteArray? {
+        if (length < 0 || length > 8L * 1024 * 1024) return null
         val bytes = ByteArray(length.toInt())
         var read = 0
         while (read < bytes.size) {
@@ -351,7 +650,109 @@ class CompanionService private constructor(private val appContext: Context) {
             if (n < 0) break
             read += n
         }
-        return String(bytes, 0, read, Charsets.UTF_8)
+        return bytes.copyOf(read)
+    }
+
+    /**
+     * Self-update over Wi-Fi: the paired phone sends the new companion
+     * APK on the authenticated channel; the companion verifies it is
+     * its own package signed with its own certificate, then hands it
+     * to the system installer on the TV. No wireless debugging, no
+     * manual file transfer. The user confirms once on the TV screen.
+     */
+    private fun receiveSelfUpdate(
+        input: java.io.InputStream, length: Long
+    ): Pair<Int, String> {
+        if (length <= 0 || length > 64L * 1024 * 1024) {
+            return 413 to Protocol.errorJson("ملف التحديث غير صالح الحجم")
+        }
+        val dir = java.io.File(appContext.cacheDir, "update").apply { mkdirs() }
+        val file = java.io.File(dir, "companion-update.apk")
+        var received = 0L
+        try {
+            java.io.FileOutputStream(file).use { out ->
+                val buffer = ByteArray(64 * 1024)
+                while (received < length) {
+                    val n = input.read(
+                        buffer, 0,
+                        minOf(buffer.size.toLong(), length - received).toInt()
+                    )
+                    if (n < 0) break
+                    out.write(buffer, 0, n)
+                    received += n
+                }
+            }
+        } catch (e: Exception) {
+            file.delete()
+            return 500 to Protocol.errorJson("انقطع نقل التحديث؛ أعد المحاولة")
+        }
+        if (received != length) {
+            file.delete()
+            return 500 to Protocol.errorJson("انقطع نقل التحديث؛ أعد المحاولة")
+        }
+        val pm = packageManager
+        val archive = runCatching {
+            pm.getPackageArchiveInfo(
+                file.absolutePath,
+                android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+            )
+        }.getOrNull()
+        if (archive == null || archive.packageName != appContext.packageName) {
+            file.delete()
+            return 400 to Protocol.errorJson("ملف التحديث ليس للمرافق")
+        }
+        fun fingerprints(info: android.content.pm.SigningInfo?): Set<String> {
+            val signers = info?.apkContentsSigners?.toList().orEmpty()
+                .ifEmpty { info?.signingCertificateHistory?.toList().orEmpty() }
+            return signers.map { cert ->
+                java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(cert.toByteArray())
+                    .joinToString("") { "%02x".format(it) }
+            }.toSet()
+        }
+        val own = runCatching {
+            pm.getPackageInfo(
+                appContext.packageName,
+                android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+            ).signingInfo
+        }.getOrNull()
+        val ownPrints = fingerprints(own)
+        if (ownPrints.isEmpty() ||
+            fingerprints(archive.signingInfo).intersect(ownPrints).isEmpty()
+        ) {
+            file.delete()
+            return 400 to Protocol.errorJson("توقيع التحديث لا يطابق المرافق")
+        }
+        return try {
+            val installer = pm.packageInstaller
+            val params = android.content.pm.PackageInstaller.SessionParams(
+                android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL
+            ).apply { setAppPackageName(appContext.packageName) }
+            val sessionId = installer.createSession(params)
+            installer.openSession(sessionId).use { session ->
+                session.openWrite("companion-update", 0, file.length())
+                    .use { out ->
+                        java.io.FileInputStream(file).use { it.copyTo(out) }
+                        session.fsync(out)
+                    }
+                val intent = Intent(
+                    appContext, InstallResultReceiver::class.java
+                ).setAction(InstallResultReceiver.ACTION)
+                val pending = android.app.PendingIntent.getBroadcast(
+                    appContext, sessionId, intent,
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or
+                        android.app.PendingIntent.FLAG_MUTABLE
+                )
+                session.commit(pending.intentSender)
+            }
+            200 to Protocol.okJson()
+        } catch (e: Exception) {
+            CompanionPrefs.recordError(appContext, "تحديث المرافق", e)
+            500 to Protocol.errorJson(
+                "تعذر بدء تثبيت التحديث على الشاشة: " +
+                    (e.message ?: "خطأ غير معروف")
+            )
+        }
     }
 
     /** Existing received file with this name, if any (Downloads/Mi Remote). */
@@ -385,108 +786,302 @@ class CompanionService private constructor(private val appContext: Context) {
             ), "Mi Remote"
         ).apply { mkdirs() }
 
+    // One upload at a time: two retries of the same file must
+    // never append to the same partial concurrently.
+    private val uploadLock = Any()
+
+    /** Private partials, never visible in Downloads until complete. */
+    private fun partialDir(): java.io.File =
+        java.io.File(appContext.filesDir, "partial-uploads")
+            .apply { mkdirs() }
+
+    private fun partialFile(
+        name: String, total: Long, sha256: String
+    ): java.io.File = java.io.File(
+        partialDir(),
+        TransferResume.partialKey(name, total, sha256) + ".part"
+    )
+
+    private fun cleanupStalePartials() {
+        val now = System.currentTimeMillis()
+        runCatching {
+            partialDir().listFiles()?.forEach { file ->
+                if (TransferResume.isStalePartial(
+                        file.lastModified(), now
+                    )
+                ) runCatching { file.delete() }
+            }
+        }
+    }
+
     /**
-     * Stream an uploaded file into Downloads/Mi Remote on the TV internal
-     * storage. Never overwrites an existing file unless the phone sent
-     * X-Overwrite after the user confirmed.
+     * How many bytes of this exact file (name+size+SHA-256) are
+     * already held in the private partial, so the phone streams
+     * only the remainder. A partial longer than the declared total
+     * cannot belong to this file and is discarded.
+     */
+    private fun uploadStatus(
+        rawName: String, total: Long?, sha256: String?
+    ): Pair<Int, String> {
+        val name = Protocol.sanitizeFileName(rawName)
+        if (total == null || total <= 0 ||
+            total > Protocol.MAX_UPLOAD_BYTES ||
+            !TransferResume.isSha256Hex(sha256)
+        ) {
+            return 400 to Protocol.errorJson("بيانات ملف غير صالحة")
+        }
+        cleanupStalePartials()
+        val partial = partialFile(name, total, sha256!!)
+        val held = if (partial.isFile) partial.length() else 0L
+        val offset = TransferResume.resumeOffset(held, total)
+        if (offset != held) runCatching { partial.delete() }
+        return 200 to Protocol.okJson(
+            "\"offset\":$offset,\"bytes\":$offset," +
+                "\"exists\":${existingDownload(name) != null}," +
+                "\"sha256\":\"$sha256\""
+        )
+    }
+
+    /**
+     * Receive one upload chunk into the private partial and, once
+     * the assembled file matches the declared size and SHA-256,
+     * publish it into Downloads/Mi Remote. An interrupted chunk
+     * keeps its partial for resume; an existing file is replaced
+     * only at publish time, never before, so it cannot be
+     * corrupted by a dropped transfer. Legacy requests (no resume
+     * headers) are a single chunk from offset 0, size-checked and
+     * published the same safe way.
      */
     private fun receiveUpload(
         input: java.io.InputStream, length: Long, rawName: String,
-        overwrite: Boolean, mimeType: String
-    ): Pair<Int, String> {
+        overwrite: Boolean, mimeType: String,
+        offset: Long? = null, total: Long? = null,
+        sha256: String? = null
+    ): Pair<Int, String> = synchronized(uploadLock) {
         val name = Protocol.sanitizeFileName(rawName)
-        if (length <= 0) return 400 to Protocol.errorJson("الملف فارغ")
-        val existing = existingDownload(name)
-        if (existing != null && !overwrite) {
-            return 409 to Protocol.errorJson(
-                "يوجد ملف بنفس الاسم على الشاشة: $name"
+        val effectiveTotal = total ?: length
+        val effectiveOffset = offset ?: 0L
+        if (effectiveTotal <= 0) {
+            return@synchronized 400 to Protocol.errorJson("الملف فارغ")
+        }
+        // Hard cap, rejected before writing anything: an unbounded
+        // Content-Length must not fill the TV storage.
+        if (effectiveTotal > Protocol.MAX_UPLOAD_BYTES) {
+            return@synchronized 413 to Protocol.errorJson(
+                "الملف أكبر من الحد الأقصى " +
+                    "(${Protocol.MAX_UPLOAD_BYTES / (1024 * 1024)} ميغابايت)"
             )
         }
-        return try {
-            val output: java.io.OutputStream
-            var pendingUri: android.net.Uri? = null
-            if (android.os.Build.VERSION.SDK_INT >= 29) {
-                if (existing != null) {
-                    runCatching { contentResolver.delete(existing, null, null) }
-                }
-                val values = android.content.ContentValues().apply {
-                    put(
-                        android.provider.MediaStore.MediaColumns.DISPLAY_NAME,
-                        name
-                    )
-                    put(
-                        android.provider.MediaStore.MediaColumns.MIME_TYPE,
-                        mimeType
-                    )
-                    put(
-                        android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
-                        android.os.Environment.DIRECTORY_DOWNLOADS +
-                            "/Mi Remote"
-                    )
-                    put(
-                        android.provider.MediaStore.MediaColumns.IS_PENDING, 1
-                    )
-                }
-                val uri = contentResolver.insert(
-                    android.provider.MediaStore.Downloads.getContentUri(
-                        android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY
-                    ), values
-                ) ?: return 500 to Protocol.errorJson(
-                    "تعذر إنشاء الملف على الشاشة"
-                )
-                pendingUri = uri
-                output = contentResolver.openOutputStream(uri)
-                    ?: return 500 to Protocol.errorJson(
-                        "تعذر فتح الملف على الشاشة للكتابة"
-                    )
-            } else {
-                output = java.io.FileOutputStream(
-                    java.io.File(downloadDir(), name)
-                )
-            }
-            var received = 0L
-            output.use { out ->
+        if (sha256 != null && !TransferResume.isSha256Hex(sha256)) {
+            return@synchronized 400 to
+                Protocol.errorJson("بصمة ملف غير صالحة")
+        }
+        if (!TransferResume.isCoherentChunk(
+                effectiveOffset, effectiveTotal, length
+            )
+        ) {
+            return@synchronized 400 to
+                Protocol.errorJson("طلب نقل غير متسق؛ أعد المحاولة")
+        }
+        val freeBytes = runCatching {
+            android.os.StatFs(
+                android.os.Environment.getDataDirectory().path
+            ).availableBytes
+        }.getOrDefault(Long.MAX_VALUE)
+        // Keep a reserve so an upload cannot wedge the TV at 0
+        // free. Only the remainder needs new space; the partial
+        // already on disk is counted in used space.
+        if (length > freeBytes - 256L * 1024 * 1024) {
+            return@synchronized 507 to Protocol.errorJson(
+                "مساحة الشاشة غير كافية لهذا الملف"
+            )
+        }
+        cleanupStalePartials()
+        // Legacy uploads have no declared hash: key the partial by
+        // name+total and never resume onto it (offset is 0).
+        val keySha = sha256 ?: HmacAuth.sha256Hex(
+            "legacy\n$name\n$effectiveTotal".toByteArray(Charsets.UTF_8)
+        )
+        val partial = partialFile(name, effectiveTotal, keySha)
+        val held = if (partial.isFile) partial.length() else 0L
+        if (effectiveOffset > held) {
+            // The phone believes we hold bytes we do not: make it
+            // re-ask /upload-status and resume from the truth.
+            return@synchronized 409 to Protocol.errorJson(
+                "انقطع النقل؛ أعد المحاولة للاستئناف من حيث توقف"
+            )
+        }
+        var received = 0L
+        try {
+            java.io.RandomAccessFile(partial, "rw").use { file ->
+                file.setLength(effectiveOffset)
+                file.seek(effectiveOffset)
                 val buffer = ByteArray(64 * 1024)
                 while (received < length) {
                     val n = input.read(
                         buffer, 0,
-                        minOf(buffer.size.toLong(), length - received).toInt()
+                        minOf(buffer.size.toLong(), length - received)
+                            .toInt()
                     )
                     if (n < 0) break
-                    out.write(buffer, 0, n)
+                    file.write(buffer, 0, n)
                     received += n
                 }
+                file.channel.force(false)
             }
-            if (received != length) {
-                pendingUri?.let {
-                    runCatching { contentResolver.delete(it, null, null) }
-                }
-                return 500 to Protocol.errorJson(
-                    "انقطع النقل قبل اكتمال الملف؛ أعد المحاولة"
-                )
-            }
-            pendingUri?.let { uri ->
-                val done = android.content.ContentValues().apply {
-                    put(
-                        android.provider.MediaStore.MediaColumns.IS_PENDING, 0
-                    )
-                }
-                runCatching { contentResolver.update(uri, done, null, null) }
-            }
-            notifyFileReceived(name)
-            200 to Protocol.okJson(
-                "\"name\":\"${Protocol.escape(name)}\",\"bytes\":$received," +
-                    "\"path\":\"Download/Mi Remote/${
-                        Protocol.escape(name)
-                    }\""
-            )
         } catch (e: Exception) {
-            CompanionPrefs.recordError(appContext, "استقبال ملف من الجوال", e)
-            500 to Protocol.errorJson(
-                "تعذر حفظ الملف على الشاشة: ${e.message ?: "خطأ"}"
+            // Keep whatever arrived: the next attempt resumes.
+            CompanionPrefs.recordError(
+                appContext, "استقبال ملف من الجوال", e
+            )
+            return@synchronized 500 to Protocol.errorJson(
+                "انقطع النقل قبل اكتمال الملف؛ أعد المحاولة " +
+                    "وسيُستأنف من حيث توقف"
             )
         }
+        if (received != length) {
+            return@synchronized 500 to Protocol.errorJson(
+                "انقطع النقل قبل اكتمال الملف؛ أعد المحاولة " +
+                    "وسيُستأنف من حيث توقف"
+            )
+        }
+        val assembledSha = runCatching {
+            java.io.FileInputStream(partial).use {
+                TransferResume.sha256Hex(it)
+            }
+        }.getOrNull()
+        if (sha256 != null && !TransferResume.isComplete(
+                partial.length(), effectiveTotal, assembledSha, sha256
+            )
+        ) {
+            // Corrupt assembly: never resume onto these bytes.
+            runCatching { partial.delete() }
+            return@synchronized 422 to Protocol.errorJson(
+                "لم تتطابق بصمة الملف؛ أعد النقل من البداية"
+            )
+        }
+        if (partial.length() != effectiveTotal) {
+            return@synchronized 500 to Protocol.errorJson(
+                "انقطع النقل قبل اكتمال الملف؛ أعد المحاولة"
+            )
+        }
+        val existing = existingDownload(name)
+        if (existing != null && !overwrite) {
+            // Complete partial is kept: confirming overwrite later
+            // publishes instantly with a zero-byte resume chunk.
+            return@synchronized 409 to Protocol.errorJson(
+                "يوجد ملف بنفس الاسم على الشاشة: $name"
+            )
+        }
+        val published = publishPartial(partial, name, mimeType, existing)
+        if (!published) {
+            return@synchronized 500 to Protocol.errorJson(
+                "تعذر حفظ الملف على الشاشة؛ أعد المحاولة " +
+                    "وسيُستأنف من حيث توقف"
+            )
+        }
+        runCatching { partial.delete() }
+        notifyFileReceived(name)
+        200 to Protocol.okJson(
+            "\"name\":\"${Protocol.escape(name)}\"," +
+                "\"bytes\":$effectiveTotal," +
+                "\"sha256\":\"${assembledSha.orEmpty()}\"," +
+                "\"resumedFrom\":$effectiveOffset," +
+                "\"path\":\"Download/Mi Remote/" +
+                "${Protocol.escape(name)}\""
+        )
     }
+
+    /**
+     * Move a verified partial into Downloads/Mi Remote. The new
+     * content lands under a temporary name first and the existing
+     * file is removed only once the copy is complete, so a failure
+     * here leaves the previous file intact.
+     */
+    private fun publishPartial(
+        partial: java.io.File, name: String, mimeType: String,
+        existing: android.net.Uri?
+    ): Boolean = runCatching {
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            val tmpName = name + ".mi-remote-" +
+                (System.currentTimeMillis() % 1_000_000) + ".tmp"
+            val values = android.content.ContentValues().apply {
+                put(
+                    android.provider.MediaStore.MediaColumns.DISPLAY_NAME,
+                    tmpName
+                )
+                put(
+                    android.provider.MediaStore.MediaColumns.MIME_TYPE,
+                    mimeType
+                )
+                put(
+                    android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
+                    android.os.Environment.DIRECTORY_DOWNLOADS +
+                        "/Mi Remote"
+                )
+                put(
+                    android.provider.MediaStore.MediaColumns.IS_PENDING, 1
+                )
+            }
+            val uri = contentResolver.insert(
+                android.provider.MediaStore.Downloads.getContentUri(
+                    android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY
+                ), values
+            ) ?: return@runCatching false
+            try {
+                val output = contentResolver.openOutputStream(uri)
+                    ?: return@runCatching false.also {
+                        runCatching {
+                            contentResolver.delete(uri, null, null)
+                        }
+                    }
+                output.use { out ->
+                    java.io.FileInputStream(partial).use { input ->
+                        input.copyTo(out, 64 * 1024)
+                    }
+                    out.flush()
+                }
+                if (existing != null) {
+                    runCatching {
+                        contentResolver.delete(existing, null, null)
+                    }
+                }
+                val done = android.content.ContentValues().apply {
+                    put(
+                        android.provider.MediaStore.MediaColumns
+                            .DISPLAY_NAME, name
+                    )
+                    put(
+                        android.provider.MediaStore.MediaColumns
+                            .IS_PENDING, 0
+                    )
+                }
+                contentResolver.update(uri, done, null, null) > 0
+            } catch (e: Exception) {
+                runCatching { contentResolver.delete(uri, null, null) }
+                false
+            }
+        } else {
+            val dir = downloadDir()
+            val tmp = java.io.File(
+                dir, name + ".mi-remote-" +
+                    (System.currentTimeMillis() % 1_000_000) + ".tmp"
+            )
+            java.io.FileOutputStream(tmp).use { out ->
+                java.io.FileInputStream(partial).use { it.copyTo(out) }
+                out.flush()
+                runCatching { out.channel.force(false) }
+            }
+            val target = java.io.File(dir, name)
+            if (target.exists()) target.delete()
+            if (tmp.renameTo(target)) {
+                true
+            } else {
+                runCatching { tmp.delete() }
+                false
+            }
+        }
+    }.getOrDefault(false)
 
     private data class DownloadEntry(
         val name: String, val size: Long, val mime: String,
@@ -547,53 +1142,211 @@ class CompanionService private constructor(private val appContext: Context) {
             .sortedBy { it.name.lowercase() }
     }
 
-    /** TV -> phone: stream one stored file back to the remote app. */
-    private fun streamDownload(socket: Socket, rawName: String) {
+    /**
+     * TV -> phone: stream one stored file back to the remote app.
+     * With an offset (resumable client) only the remainder is sent
+     * and the total size + SHA-256 ride in headers so the phone can
+     * verify the assembled file before publishing it. Without an
+     * offset the legacy whole-file response is unchanged.
+     */
+    private fun streamDownload(
+        socket: Socket, rawName: String, offset: Long? = null
+    ) {
         val name = Protocol.sanitizeFileName(rawName)
         val entry = downloadEntries().firstOrNull { it.name == name }
         val out = socket.getOutputStream()
-        if (entry?.uri == null) {
-            val body = Protocol.errorJson(
-                "الملف غير موجود على الشاشة: $name"
-            ).toByteArray(Charsets.UTF_8)
+        fun fail(status: Int, message: String, extra: String = "") {
+            val body = Protocol.errorJson(message)
+                .toByteArray(Charsets.UTF_8)
             out.write(
-                ("HTTP/1.1 404 OK\r\nContent-Type: application/json; " +
-                    "charset=utf-8\r\nContent-Length: ${body.size}\r\n" +
-                    "Connection: close\r\n\r\n").toByteArray(Charsets.UTF_8)
+                ("HTTP/1.1 $status OK\r\n" +
+                    "Content-Type: application/json; charset=utf-8\r\n" +
+                    extra +
+                    "Content-Length: ${body.size}\r\n" +
+                    "Connection: close\r\n\r\n")
+                    .toByteArray(Charsets.UTF_8)
             )
             out.write(body); out.flush()
+        }
+        if (entry?.uri == null) {
+            fail(404, "الملف غير موجود على الشاشة: $name")
             return
         }
+        // For a resumable client, hash first so the headers carry
+        // the true total + fingerprint of what will be assembled.
+        var total = entry.size
+        var sha256: String? = null
+        if (offset != null) {
+            val counted = runCatching {
+                contentResolver.openInputStream(entry.uri)?.use { input ->
+                    val digest = java.security.MessageDigest
+                        .getInstance("SHA-256")
+                    var bytes = 0L
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        digest.update(buffer, 0, n)
+                        bytes += n
+                    }
+                    bytes to digest.digest()
+                        .joinToString("") { "%02x".format(it) }
+                }
+            }.getOrNull()
+            if (counted == null) {
+                fail(500, "تعذر قراءة الملف من الشاشة: $name")
+                return
+            }
+            total = counted.first
+            sha256 = counted.second
+            if (offset < 0 || offset > total) {
+                fail(
+                    416, "تغيّر الملف على الشاشة",
+                    "X-Total-Size: $total\r\n" +
+                        "X-File-Sha256: $sha256\r\n"
+                )
+                return
+            }
+        }
+        val from = offset ?: 0L
         val input = contentResolver.openInputStream(entry.uri)
         if (input == null) {
-            val body = Protocol.errorJson(
-                "تعذر قراءة الملف من الشاشة: $name"
-            ).toByteArray(Charsets.UTF_8)
-            out.write(
-                ("HTTP/1.1 500 OK\r\nContent-Type: application/json; " +
-                    "charset=utf-8\r\nContent-Length: ${body.size}\r\n" +
-                    "Connection: close\r\n\r\n").toByteArray(Charsets.UTF_8)
-            )
-            out.write(body); out.flush()
+            fail(500, "تعذر قراءة الملف من الشاشة: $name")
             return
         }
         val encoded = java.net.URLEncoder.encode(name, "UTF-8")
         out.write(
             ("HTTP/1.1 200 OK\r\nContent-Type: ${entry.mime}\r\n" +
                 "X-File-Name: $encoded\r\n" +
-                "Content-Length: ${entry.size}\r\n" +
+                "X-Offset: $from\r\n" +
+                "X-Total-Size: $total\r\n" +
+                (sha256?.let { "X-File-Sha256: $it\r\n" } ?: "") +
+                "Content-Length: ${total - from}\r\n" +
                 "Connection: close\r\n\r\n").toByteArray(Charsets.UTF_8)
         )
         input.use { stream ->
+            if (from > 0 && !TransferResume.skipFully(stream, from)) {
+                return
+            }
             val buffer = ByteArray(64 * 1024)
-            while (true) {
-                val n = stream.read(buffer)
+            var left = total - from
+            while (left > 0) {
+                val n = stream.read(
+                    buffer, 0, minOf(buffer.size.toLong(), left).toInt()
+                )
                 if (n < 0) break
                 out.write(buffer, 0, n)
+                left -= n
             }
         }
         out.flush()
         notifyFileSent(name)
+    }
+
+    // Wi-Fi lock held while legacy /frame posts are arriving;
+    // released by frame_stop or after inactivity, never leaked.
+    @Volatile private var frameWifiLock: WifiLockGuard.Handle? = null
+    @Volatile private var lastFrameAtMs = 0L
+
+    private fun holdFrameWifiLock() {
+        lastFrameAtMs = System.currentTimeMillis()
+        if (frameWifiLock == null) {
+            frameWifiLock = WifiLockGuard.acquire(appContext)
+            scheduleFrameWifiLockCheck()
+        }
+    }
+
+    private fun scheduleFrameWifiLockCheck() {
+        android.os.Handler(android.os.Looper.getMainLooper())
+            .postDelayed({
+                if (frameWifiLock == null) return@postDelayed
+                if (System.currentTimeMillis() - lastFrameAtMs >
+                    15_000
+                ) {
+                    releaseFrameWifiLock()
+                } else {
+                    scheduleFrameWifiLockCheck()
+                }
+            }, 16_000)
+    }
+
+    private fun releaseFrameWifiLock() {
+        runCatching { frameWifiLock?.release() }
+        frameWifiLock = null
+    }
+
+    /**
+     * Persistent phone -> TV frame stream: length-prefixed raw
+     * JPEG over one signed TLS connection (no per-frame handshake
+     * or base64). Ends when the phone closes the socket; the
+     * legacy /frame posts remain as fallback.
+     */
+    private fun receiveFrameStream(input: java.io.InputStream) {
+        WifiLockGuard.withLock(appContext) {
+            try {
+                while (true) {
+                    val frame = TransferResume.readFrame(input)
+                        ?: break
+                    FrameStore.jpeg = frame
+                    FrameStore.base64 = null
+                    FrameStore.version++
+                    val wasStopped = FrameStore.stopped
+                    FrameStore.stopped = false
+                    if (wasStopped) {
+                        runCatching {
+                            startActivity(
+                                Intent(
+                                    appContext,
+                                    FrameActivity::class.java
+                                ).addFlags(
+                                    Intent.FLAG_ACTIVITY_NEW_TASK
+                                )
+                            )
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                // Timeout / dropped connection ends the stream.
+            } finally {
+                FrameStore.stopped = true
+            }
+        }
+    }
+
+    /**
+     * Persistent TV -> phone mirror: push raw JPEG screenshots as
+     * fast as accessibility capture allows over one signed TLS
+     * connection. The phone closing the socket ends the stream;
+     * the per-frame "screenshot" command remains as fallback.
+     */
+    private fun streamMirror(socket: Socket) {
+        val service = TypingAccessibilityService.instance ?: return
+        WifiLockGuard.withLock(appContext) {
+            val out = socket.getOutputStream()
+            var failures = 0
+            while (true) {
+                val latch = java.util.concurrent.CountDownLatch(1)
+                var image: ByteArray? = null
+                service.screenshotJpegBytes {
+                    image = it
+                    latch.countDown()
+                }
+                latch.await(3, java.util.concurrent.TimeUnit.SECONDS)
+                val frame = image
+                if (frame == null) {
+                    if (++failures > 5) break
+                    Thread.sleep(300)
+                    continue
+                }
+                failures = 0
+                try {
+                    TransferResume.writeFrame(out, frame)
+                } catch (e: Exception) {
+                    break
+                }
+                Thread.sleep(80)
+            }
+        }
     }
 
     /** Phone microphone live on the TV speakers (PCM16 mono 16 kHz). */
@@ -652,6 +1405,25 @@ class CompanionService private constructor(private val appContext: Context) {
         }
     }
 
+    /**
+     * Packages with an enabled accessibility service right now,
+     * read from the secure setting (readable without permission).
+     * Maintenance must never stop these apps: killing one switches
+     * its accessibility service off (MONET, TVSERVICE on this box).
+     */
+    private fun enabledAccessibilityPackages(): Set<String> =
+        runCatching {
+            android.provider.Settings.Secure.getString(
+                contentResolver,
+                android.provider.Settings.Secure
+                    .ENABLED_ACCESSIBILITY_SERVICES
+            ).orEmpty()
+                .split(':')
+                .map { it.trim().substringBefore('/') }
+                .filter { it.isNotEmpty() && it != "null" }
+                .toSet()
+        }.getOrDefault(emptySet())
+
     private fun audio(): AudioManager =
         getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
@@ -682,13 +1454,25 @@ class CompanionService private constructor(private val appContext: Context) {
                 .firstOrNull { !it.isLoopbackAddress && it is java.net.Inet4Address }
                 ?.hostAddress.orEmpty()
         }.getOrDefault("")
-        val wirelessDebugging = runCatching {
-            android.provider.Settings.Global.getInt(
-                contentResolver, "adb_wifi_enabled", 0
-            ) == 1
-        }.getOrDefault(false)
+        // The phone remembers this while the TV is awake so it can
+        // wake the box later (Wake-on-LAN) when it stops answering.
+        val mac = runCatching {
+            java.net.NetworkInterface.getNetworkInterfaces().toList()
+                .firstOrNull { iface ->
+                    iface.isUp && !iface.isLoopback &&
+                        iface.inetAddresses.toList().any {
+                            !it.isLoopbackAddress &&
+                                it is java.net.Inet4Address
+                        } &&
+                        (iface.hardwareAddress?.size ?: 0) == 6
+                }
+                ?.hardwareAddress
+                ?.joinToString(":") { "%02X".format(it) }
+                .orEmpty()
+        }.getOrDefault("")
         return Protocol.okJson(
-            "\"app\":\"mi-remote-companion\",\"version\":\"1.0.7\"," +
+            "\"app\":\"mi-remote-companion\",\"version\":\"" +
+                Protocol.escape(companionVersion()) + "\"," +
                 "\"model\":\"${Protocol.escape(
                     android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL
                 )}\"," +
@@ -696,8 +1480,8 @@ class CompanionService private constructor(private val appContext: Context) {
                 "\"width\":${resources.displayMetrics.widthPixels}," +
                 "\"height\":${resources.displayMetrics.heightPixels}," +
                 "\"accessibility\":${TypingAccessibilityService.instance != null}," +
-                "\"wirelessDebugging\":$wirelessDebugging," +
                 "\"ip\":\"${Protocol.escape(ip)}\"," +
+                "\"mac\":\"${Protocol.escape(mac)}\"," +
                 "\"storageFreeMb\":$storage,\"memoryFreeMb\":$memory," +
                 "\"lastError\":\"${Protocol.escape(
                     CompanionPrefs.lastError(appContext).orEmpty()
@@ -707,6 +1491,12 @@ class CompanionService private constructor(private val appContext: Context) {
                 )}\"," + volumeExtra()
         )
     }
+
+    private fun companionVersion(): String = runCatching {
+        @Suppress("DEPRECATION")
+        appContext.packageManager
+            .getPackageInfo(appContext.packageName, 0).versionName
+    }.getOrNull() ?: "unknown"
 
     private fun execute(body: String): Pair<Int, String> {
         val command = Protocol.parseCommand(body)
@@ -771,6 +1561,113 @@ class CompanionService private constructor(private val appContext: Context) {
                     )
                     200 to Protocol.okJson(volumeExtra())
                 }
+                "apps_list" -> {
+                    // Launchable TV apps from the companion itself, so
+                    // favorites discovery never needs anything else.
+                    val seen = linkedMapOf<String, String>()
+                    for (category in listOf(
+                        Intent.CATEGORY_LEANBACK_LAUNCHER,
+                        Intent.CATEGORY_LAUNCHER
+                    )) {
+                        val query = Intent(Intent.ACTION_MAIN)
+                            .addCategory(category)
+                        @Suppress("DEPRECATION")
+                        val resolved = runCatching {
+                            packageManager.queryIntentActivities(query, 0)
+                        }.getOrDefault(emptyList())
+                        for (info in resolved) {
+                            val pkg = info.activityInfo.packageName
+                            if (pkg == appContext.packageName) continue
+                            val label = info.loadLabel(packageManager)
+                                .toString().replace(";", " ").replace("|", " ")
+                            seen.putIfAbsent(pkg, label)
+                        }
+                    }
+                    val apps = seen.entries
+                        .sortedBy { it.value.lowercase() }
+                        .joinToString(";") { "${it.key}|${it.value}" }
+                    200 to Protocol.okJson(
+                        "\"apps\":\"${Protocol.escape(apps)}\""
+                    )
+                }
+                "bg_apps" -> {
+                    val am = getSystemService(
+                        Context.ACTIVITY_SERVICE
+                    ) as android.app.ActivityManager
+                    @Suppress("DEPRECATION")
+                    val running = runCatching {
+                        am.getRunningAppProcesses().orEmpty()
+                    }.getOrDefault(emptyList())
+                    val foreground =
+                        TypingAccessibilityService.foregroundPackage
+                    // Never offer to stop an app whose accessibility
+                    // service is enabled (e.g. the MONET launcher or
+                    // TVSERVICE): killing it switches its service
+                    // off, which is exactly the reported breakage.
+                    val accessibilityPackages =
+                        enabledAccessibilityPackages()
+                    val apps = running
+                        .flatMap { it.pkgList?.toList().orEmpty() }
+                        .distinct()
+                        .filter {
+                            it != appContext.packageName &&
+                                it != foreground &&
+                                it !in accessibilityPackages
+                        }
+                        .mapNotNull { pkg ->
+                            val info = runCatching {
+                                packageManager.getApplicationInfo(pkg, 0)
+                            }.getOrNull() ?: return@mapNotNull null
+                            if (info.flags and
+                                android.content.pm.ApplicationInfo.FLAG_SYSTEM != 0
+                            ) return@mapNotNull null
+                            val label = packageManager
+                                .getApplicationLabel(info).toString()
+                                .replace(";", " ").replace("|", " ")
+                            "$pkg|$label"
+                        }
+                        .sorted()
+                        .joinToString(";")
+                    200 to Protocol.okJson(
+                        "\"apps\":\"${Protocol.escape(apps)}\""
+                    )
+                }
+                "kill_app" -> {
+                    val pkg = command.pkg.orEmpty()
+                    if (pkg.isBlank() || pkg == appContext.packageName ||
+                        pkg in enabledAccessibilityPackages()
+                    ) {
+                        // Refuse to stop an app with an enabled
+                        // accessibility service (MONET, TVSERVICE):
+                        // killing it turns that service off.
+                        400 to Protocol.errorJson("تطبيق غير صالح")
+                    } else {
+                        val am = getSystemService(
+                            Context.ACTIVITY_SERVICE
+                        ) as android.app.ActivityManager
+                        runCatching { am.killBackgroundProcesses(pkg) }
+                        200 to Protocol.okJson()
+                    }
+                }
+                "trim_cache" -> {
+                    // Own cache only: Android gives no app the right
+                    // to trim other apps' caches, and no data is
+                    // deleted. Report free space before/after.
+                    fun freeMb() = runCatching {
+                        android.os.StatFs(
+                            android.os.Environment.getDataDirectory().path
+                        ).availableBytes / (1024 * 1024)
+                    }.getOrDefault(-1L)
+                    val before = freeMb()
+                    runCatching {
+                        appContext.cacheDir.deleteRecursively()
+                        appContext.externalCacheDir?.deleteRecursively()
+                    }
+                    200 to Protocol.okJson(
+                        "\"freeBeforeMb\":$before," +
+                            "\"freeAfterMb\":${freeMb()}"
+                    )
+                }
                 "launch" -> {
                     val pkg = command.pkg.orEmpty()
                     val intent = packageManager.getLaunchIntentForPackage(pkg)
@@ -832,6 +1729,7 @@ class CompanionService private constructor(private val appContext: Context) {
                 }
                 "frame_stop" -> {
                     FrameStore.stopped = true
+                    releaseFrameWifiLock()
                     200 to Protocol.okJson()
                 }
                 "click_focused" -> {
@@ -963,7 +1861,10 @@ class CompanionService private constructor(private val appContext: Context) {
                                 java.io.ByteArrayInputStream(data),
                                 data.size.toLong(), name,
                                 overwrite = command.percent == 1,
-                                mimeType = "application/octet-stream"
+                                mimeType = "application/octet-stream",
+                                offset = 0L,
+                                total = data.size.toLong(),
+                                sha256 = HmacAuth.sha256Hex(data)
                             )
                             result
                         }
@@ -995,6 +1896,14 @@ class CompanionService private constructor(private val appContext: Context) {
                             "\"mime\":\"${Protocol.escape(e.mime)}\"}"
                     }
                     200 to Protocol.okJson("\"files\":[$files]")
+                }
+                "unpair" -> {
+                    // Wipe the pairing secret and the pinned phone
+                    // certificate. The next token() call mints a
+                    // fresh token; re-pairing needs the window.
+                    CompanionPrefs.resetPairing(appContext)
+                    SecureChannel.clearPairingPins(appContext)
+                    200 to Protocol.okJson()
                 }
                 else -> 400 to Protocol.errorJson("أمر غير معروف")
             }
@@ -1028,28 +1937,185 @@ class CompanionService private constructor(private val appContext: Context) {
             CompanionPrefs.recordError(context, "طلب بدء خدمة المرافق", it)
         }.getOrDefault(false)
 
+        // Shared protocol guards: Wi-Fi and BLE dedupe/replay/rate
+        // state is one, so the same command id executes at most once
+        // across both channels.
+        private val commandDedupe = CommandDedupe()
+        private val replayGuard = ReplayGuard()
+        // Generous: cursor moves / share-screen frames are frequent.
+        private val rateLimiter = RateLimiter(60_000L, 6_000)
+        private val pairRateLimiter = RateLimiter(60_000L, 30)
+
+        /** Audit-log a sensitive command (never its typed content). */
+        internal fun auditSensitive(
+            context: Context, source: String,
+            command: Protocol.Command, status: Int
+        ) {
+            if (command.cmd !in Protocol.SENSITIVE_COMMANDS) return
+            val detail = when (command.cmd) {
+                "launch" -> command.pkg.orEmpty()
+                "type" -> "len=${command.text?.length ?: 0}"
+                "tap", "cursor_tap" -> command.text.orEmpty()
+                "cast_media" -> runCatching {
+                    val uri = java.net.URI(command.text.orEmpty())
+                    uri.host?.let { host -> "${uri.scheme}://$host" } ?: ""
+                }.getOrDefault("")
+                "upload_small" -> command.pkg.orEmpty()
+                else -> ""
+            }
+            SecureChannel.audit(
+                context, source, command.cmd, "$detail status=$status"
+            )
+        }
+
+        // Authenticated BLE device addresses (recent valid signed
+        // command). The unsigned mic characteristic is gated on this.
+        private val bleAuthSessions = BleAuthSessions()
+
+        /** True while [address] may stream mic audio over BLE. */
+        fun isBleAuthenticated(address: String?): Boolean =
+            bleAuthSessions.isAuthenticated(
+                address, System.currentTimeMillis()
+            )
+
+        fun clearBleAuthSession(address: String?) {
+            bleAuthSessions.clear(address)
+            if (!address.isNullOrBlank()) micSessions.remove(address)
+        }
+
+        fun clearBleAuthSessions() {
+            bleAuthSessions.clearAll()
+            micSessions.clear()
+        }
+
+        // Authenticated mic sessions: opened only by a signed
+        // mic_begin command, each packet carries an 8-byte HMAC tag
+        // bound to the session id and its sequence header, replayed
+        // sequence numbers are rejected, and the session dies on
+        // mic_end, disconnect, or expiry.
+        private class MicSession(
+            val id: String,
+            val expiresAtMs: Long,
+        ) {
+            val seenSeq = HashSet<Int>()
+        }
+
+        private val micSessions =
+            java.util.concurrent.ConcurrentHashMap<String, MicSession>()
+        private const val MIC_SESSION_TTL_MS = 5 * 60_000L
+        const val MIC_TAG_SIZE = 8
+
         /**
-         * Bluetooth-channel command: same command set as Wi-Fi, but
-         * the paired token travels inside the JSON and is verified
-         * before anything executes.
+         * Verify one mic packet's trailing HMAC tag and sequence.
+         * Returns the packet without its tag, or null to drop it.
          */
-        fun executeBleCommand(context: Context, body: String): String {
-            val presented = Regex("\"token\"\\s*:\\s*\"([^\"]*)\"")
-                .find(body)?.groupValues?.get(1).orEmpty()
-            val expected = CompanionPrefs.token(context)
-            val ok = presented.isNotEmpty() &&
-                java.security.MessageDigest.isEqual(
-                    presented.toByteArray(Charsets.UTF_8),
-                    expected.toByteArray(Charsets.UTF_8)
-                )
-            if (!ok) return Protocol.errorJson("رمز إقران غير صحيح")
+        fun verifyMicPacket(
+            context: Context, address: String, value: ByteArray
+        ): ByteArray? {
+            val session = micSessions[address] ?: return null
+            val now = System.currentTimeMillis()
+            if (now >= session.expiresAtMs) {
+                micSessions.remove(address)
+                return null
+            }
+            if (value.size <= MIC_TAG_SIZE) return null
+            val packet = value.copyOf(value.size - MIC_TAG_SIZE)
+            val presented = value.copyOfRange(
+                value.size - MIC_TAG_SIZE, value.size
+            )
+            val expected = HmacAuth.micTag(
+                CompanionPrefs.token(context), session.id, packet
+            )
+            if (!java.security.MessageDigest.isEqual(expected, presented)) {
+                return null
+            }
+            val header = BleAudioCodec.parseHeader(packet) ?: return null
+            synchronized(session) {
+                if (!session.seenSeq.add(header.seq)) return null
+                if (session.seenSeq.size > 4096) {
+                    // Bound memory: forget seqs far behind current.
+                    session.seenSeq.removeAll {
+                        ((header.seq - it) and 0xFFFF) > 2048
+                    }
+                }
+            }
+            return packet
+        }
+
+        /**
+         * Bluetooth-channel command: same command set and guards as
+         * Wi-Fi. Authentication is "sig" = HMAC over the complete body
+         * derived from the pairing token; the token itself is never
+         * accepted on this channel. The command id doubles as the
+         * replay key through the shared dedupe. A valid signature
+         * also (re)authenticates [deviceAddress] for the unsigned
+         * mic characteristic for BleAuthSessions.DEFAULT_TTL_MS.
+         */
+        fun executeBleCommand(
+            context: Context, body: String, deviceAddress: String?
+        ): String {
+            val command = Protocol.parseCommand(body)
+                ?: return Protocol.errorJson("أمر غير صالح")
+            val id = command.id
+            val ts = command.ts
+            val now = System.currentTimeMillis()
+            if (id.isNullOrBlank() ||
+                !HmacAuth.isTimestampFresh(ts, now)
+            ) {
+                return Protocol.errorJson("أمر بلا معرّف أو خارج النافذة")
+            }
+            val expected = HmacAuth.bleSignature(
+                CompanionPrefs.token(context),
+                HmacAuth.canonicalBleBody(body)
+            )
+            if (!HmacAuth.verify(expected, command.sig)) {
+                return Protocol.errorJson("توقيع غير صحيح")
+            }
+            // Signature proven: this device address may now use the
+            // unsigned mic characteristic until the session expires
+            // or it disconnects.
+            bleAuthSessions.recordAuthenticated(deviceAddress, now)
+            // Mic session lifecycle over signed commands only: the
+            // session id is covered by the full-body signature, and
+            // every mic packet must carry its HMAC tag (see
+            // BleCompanionServer.onMicWrite).
+            when (command.cmd) {
+                "mic_begin" -> {
+                    val sessionId = Protocol.stringField(body, "session")
+                    if (!sessionId.isNullOrBlank() &&
+                        !deviceAddress.isNullOrBlank()
+                    ) {
+                        micSessions[deviceAddress] =
+                            MicSession(sessionId, now + MIC_SESSION_TTL_MS)
+                    }
+                    return Protocol.withAck(
+                        Protocol.okJson(), command.seq
+                    )
+                }
+                "mic_end" -> {
+                    if (!deviceAddress.isNullOrBlank()) {
+                        micSessions.remove(deviceAddress)
+                    }
+                    return Protocol.withAck(
+                        Protocol.okJson(), command.seq
+                    )
+                }
+            }
+            if (!rateLimiter.allow("ble", now)) {
+                return Protocol.errorJson("طلبات كثيرة؛ انتظر قليلاً")
+            }
             val server = instance ?: synchronized(this) {
                 instance ?: CompanionService(
                     context.applicationContext
                 ).also { instance = it }
             }
             server.startServer()
-            return server.execute(body).second
+            val result = commandDedupe.execute(id, now) {
+                val executed = server.execute(body)
+                auditSensitive(context, "ble", command, executed.first)
+                executed
+            }.second
+            return Protocol.withAck(result, command.seq)
         }
 
         @Volatile private var micTrack: android.media.AudioTrack? = null
