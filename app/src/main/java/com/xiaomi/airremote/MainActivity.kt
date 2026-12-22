@@ -1112,9 +1112,12 @@ class MainActivity : Activity() {
                 item.includeFontPadding = true
                 item.gravity = Gravity.CENTER
                 item.maxLines = 1
-                item.background = shape(
-                    Color.rgb(24, 23, 20), 18, goldStroke()
-                )
+                item.background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.rgb(24, 23, 20))
+                    setStroke(dp(1), goldStroke())
+                }
+                item.setPadding(dp(2), dp(6), dp(2), dp(4))
                 item.compoundDrawablePadding = dp(3)
                 item.setCompoundDrawables(
                     null,
@@ -1129,8 +1132,8 @@ class MainActivity : Activity() {
                 )
                 bottomBar.addView(
                     item,
-                    LinearLayout.LayoutParams(0, -1, 1f).apply {
-                        setMargins(dp(2), 0, dp(2), 0)
+                    LinearLayout.LayoutParams(dp(72), dp(72)).apply {
+                        setMargins(dp(6), 0, dp(6), 0)
                     }
                 )
             }
@@ -1211,7 +1214,7 @@ class MainActivity : Activity() {
             bottomMargin = dp(6)
         })
 
-        root.addView(bottomBar, LinearLayout.LayoutParams(-1, dp(68)))
+        root.addView(bottomBar, LinearLayout.LayoutParams(-1, dp(76)))
 
         val frame = android.widget.FrameLayout(this).apply {
             addView(root)
@@ -2617,8 +2620,11 @@ class MainActivity : Activity() {
                         view.performHapticFeedback(
                             HapticFeedbackConstants.LONG_PRESS
                         )
-                        item.background =
-                            shape(accentColor, 18, accentColor)
+                        item.background = GradientDrawable().apply {
+                            shape = GradientDrawable.OVAL
+                            setColor(accentColor)
+                            setStroke(dp(1), accentColor)
+                        }
                         item.setTextColor(Color.rgb(24, 20, 10))
                         show("اسحب لترتيب الزر ثم اتركه")
                     }
